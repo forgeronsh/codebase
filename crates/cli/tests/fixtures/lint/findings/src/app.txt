@@ -1,0 +1,2 @@
+let total = 1;
+let name = "app"; // FIXME the name

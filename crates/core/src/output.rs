@@ -1,0 +1,417 @@
+//! Reading what a provider printed into diagnostics, as pure functions.
+//!
+//! A provider's output is untrusted. It reads as a result only when the provider ended normally
+//! and the whole of its output was read: an empty output, an output cut short, anything before
+//! or after the document, a record out of the grammar, a path that leaves the root or a position
+//! that cannot exist is an error, never fewer findings and never a clean result. A provider ends
+//! normally when it exits with 0 (nothing found) or 1 (findings); exiting with 1 while printing
+//! no finding is a contradiction, and refused too.
+//!
+//! The adapter's `output` names the format:
+//!
+//! - `json`: one document, `{"filesChecked": 3, "results": [...]}`, each result
+//!   `{"file", "line", "column", "endColumn"?, "severity", "ruleId", "message"}` with severity 2
+//!   for an error and 1 for a warning. No other key is accepted.
+//! - `lines`: one tab-separated record per line, `finding`, path, line, column, end column (`-`
+//!   when none), severity (`error`, `warning`, `info`), rule and message, then a last line
+//!   `checked`, files checked, number of findings, ended by a new line. The count must match.
+//! - `sarif`: a SARIF 2.1.0 log ([`crate::diagnostics::sarif::from_sarif`]) of at least one run,
+//!   none of whose invocations says `executionSuccessful: false`. The paths and regions of its
+//!   results and of their fixes are checked as those of the other formats (a fix's edit may be
+//!   empty: it inserts). It gives no number of files checked.
+//!
+//! Whatever the format, a finding's provider is the adapter's, not a name the output claims.
+
+use std::fmt;
+use std::num::NonZeroU32;
+
+use serde::Deserialize;
+
+use crate::adapter::OutputFormat;
+use crate::diagnostics::sarif::from_sarif;
+use crate::diagnostics::{Diagnostic, Fix, Location, Region, Severity};
+
+/// How the provider's process ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// It exited with this code.
+    Exited(i32),
+    /// It ended without an exit code: a signal stopped it.
+    Killed,
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exited(code) => write!(f, "exited with code {code}"),
+            Self::Killed => f.write_str("was stopped by a signal"),
+        }
+    }
+}
+
+/// What a provider found, read in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Findings {
+    /// The findings, in the order the provider printed them.
+    pub diagnostics: Vec<Diagnostic>,
+    /// How many files the provider says it checked; 0 when its format does not say.
+    pub files_checked: u32,
+}
+
+/// Why a provider's output gives no result.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OutputError {
+    /// The provider did not end normally, whatever it printed.
+    #[error("{0}: only 0 (nothing found) and 1 (findings) mean it ran to the end")]
+    Failed(Status),
+    /// Exit code 1 says the provider found something, and its output holds nothing.
+    #[error("exited with code 1, so it found something, but its output holds no finding")]
+    FindingsMissing,
+    /// Nothing but white space on stdout.
+    #[error("printed nothing on stdout, so there is no result to read")]
+    Empty,
+    /// Bytes that are not UTF-8.
+    #[error("printed output that is not UTF-8 (at byte {offset})")]
+    NotUtf8 {
+        /// Where the first invalid byte is.
+        offset: usize,
+    },
+    /// Text that is not the format the adapter declares, or not all of it.
+    #[error("printed {format} output that cannot be read: {reason}")]
+    Malformed {
+        /// The format the adapter declares.
+        format: OutputFormat,
+        /// What is wrong, and where.
+        reason: String,
+    },
+}
+
+/// Reads what a provider printed on stdout, given how it ended.
+///
+/// # Errors
+///
+/// An [`OutputError`] whenever the output cannot be trusted as the whole result.
+pub fn read(
+    format: OutputFormat,
+    provider: &str,
+    status: Status,
+    stdout: &[u8],
+) -> Result<Findings, OutputError> {
+    match status {
+        Status::Exited(0 | 1) => {}
+        Status::Exited(_) | Status::Killed => return Err(OutputError::Failed(status)),
+    }
+    let text = std::str::from_utf8(stdout).map_err(|error| OutputError::NotUtf8 {
+        offset: error.valid_up_to(),
+    })?;
+    if text.trim().is_empty() {
+        return Err(if status == Status::Exited(1) {
+            OutputError::FindingsMissing
+        } else {
+            OutputError::Empty
+        });
+    }
+    let malformed = |reason: String| OutputError::Malformed { format, reason };
+    let findings = match format {
+        OutputFormat::Json => read_json(provider, text).map_err(malformed)?,
+        OutputFormat::Lines => read_lines(provider, text).map_err(malformed)?,
+        OutputFormat::Sarif => read_sarif(provider, text).map_err(malformed)?,
+    };
+    if status == Status::Exited(1) && findings.diagnostics.is_empty() {
+        return Err(OutputError::FindingsMissing);
+    }
+    Ok(findings)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct JsonDocument {
+    files_checked: u32,
+    results: Vec<JsonResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct JsonResult {
+    file: String,
+    line: u32,
+    column: u32,
+    #[serde(default)]
+    end_column: Option<u32>,
+    severity: i64,
+    rule_id: String,
+    message: String,
+}
+
+fn read_json(provider: &str, text: &str) -> Result<Findings, String> {
+    // serde_json refuses anything but white space after the document.
+    let document: JsonDocument = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let mut diagnostics = Vec::with_capacity(document.results.len());
+    for (index, result) in document.results.into_iter().enumerate() {
+        let severity = match result.severity {
+            2 => Severity::Error,
+            1 => Severity::Warning,
+            other => {
+                return Err(format!(
+                    "result {}: severity {other} is neither 2 (error) nor 1 (warning)",
+                    index + 1
+                ));
+            }
+        };
+        diagnostics.push(
+            finding(
+                provider,
+                Record {
+                    path: &result.file,
+                    line: result.line,
+                    column: result.column,
+                    end_column: result.end_column,
+                    severity,
+                    rule: &result.rule_id,
+                    message: &result.message,
+                },
+            )
+            .map_err(|reason| format!("result {}: {reason}", index + 1))?,
+        );
+    }
+    Ok(Findings {
+        diagnostics,
+        files_checked: document.files_checked,
+    })
+}
+
+fn read_lines(provider: &str, text: &str) -> Result<Findings, String> {
+    let Some(body) = text.strip_suffix('\n') else {
+        return Err("the output does not end with a new line, so it may be cut short".to_owned());
+    };
+    let mut diagnostics = Vec::new();
+    let mut checked = None;
+    for (index, line) in body.split('\n').enumerate() {
+        let number = index + 1;
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if checked.is_some() {
+            return Err(format!(
+                "line {number}: nothing may follow the `checked` line"
+            ));
+        }
+        let fields: Vec<&str> = line.splitn(8, '\t').collect();
+        match fields.as_slice() {
+            ["checked", files, count] => {
+                let files = number_field(files, "files checked")
+                    .map_err(|reason| format!("line {number}: {reason}"))?;
+                let count: usize = number_field(count, "number of findings")
+                    .map_err(|reason| format!("line {number}: {reason}"))?;
+                checked = Some((files, count));
+            }
+            [
+                "finding",
+                path,
+                line_field,
+                column,
+                end_column,
+                severity,
+                rule,
+                message,
+            ] => {
+                let at = |reason: String| format!("line {number}: {reason}");
+                let severity = match *severity {
+                    "error" => Severity::Error,
+                    "warning" => Severity::Warning,
+                    "info" => Severity::Info,
+                    other => {
+                        return Err(at(format!(
+                            "the severity `{other}` is not `error`, `warning` or `info`"
+                        )));
+                    }
+                };
+                let end_column = match *end_column {
+                    "-" => None,
+                    written => Some(number_field(written, "end column").map_err(at)?),
+                };
+                let record = Record {
+                    path,
+                    line: number_field(line_field, "line").map_err(at)?,
+                    column: number_field(column, "column").map_err(at)?,
+                    end_column,
+                    severity,
+                    rule,
+                    message,
+                };
+                diagnostics.push(finding(provider, record).map_err(at)?);
+            }
+            _ => {
+                return Err(format!(
+                    "line {number} is neither a `finding` record of 8 fields nor a `checked` \
+                     line of 3"
+                ));
+            }
+        }
+    }
+    let Some((files_checked, count)) = checked else {
+        return Err("no `checked` line ends the output, so it may be cut short".to_owned());
+    };
+    if count != diagnostics.len() {
+        return Err(format!(
+            "the `checked` line counts {} but the output holds {}",
+            findings_phrase(count),
+            findings_phrase(diagnostics.len())
+        ));
+    }
+    Ok(Findings {
+        diagnostics,
+        files_checked,
+    })
+}
+
+/// The part of a SARIF log that says whether the analysis ran: unknown fields are ignored, as
+/// [`from_sarif`] ignores them.
+#[derive(Deserialize)]
+struct SarifRuns {
+    runs: Vec<SarifRun>,
+}
+
+#[derive(Deserialize)]
+struct SarifRun {
+    #[serde(default)]
+    invocations: Vec<SarifInvocation>,
+}
+
+/// `executionSuccessful` is required by SARIF 2.1.0: an invocation without it says nothing.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifInvocation {
+    execution_successful: bool,
+}
+
+fn read_sarif(provider: &str, text: &str) -> Result<Findings, String> {
+    let mut diagnostics = from_sarif(text).map_err(|error| error.to_string())?;
+    let log: SarifRuns = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    if log.runs.is_empty() {
+        return Err("the log holds no run, so no analysis is recorded".to_owned());
+    }
+    for (index, run) in log.runs.iter().enumerate() {
+        if run
+            .invocations
+            .iter()
+            .any(|invocation| !invocation.execution_successful)
+        {
+            return Err(format!(
+                "run {}: an invocation says the execution did not succeed",
+                index + 1
+            ));
+        }
+    }
+    for (index, diagnostic) in diagnostics.iter_mut().enumerate() {
+        let at = |reason: String| format!("result {}: {reason}", index + 1);
+        if let Some(location) = &diagnostic.location {
+            check_path(&location.path).map_err(at)?;
+            if let Some(region) = location.region {
+                check_region(region, false).map_err(at)?;
+            }
+        }
+        for edit in diagnostic.fix.iter().flat_map(Fix::edits) {
+            check_path(&edit.path).map_err(|reason| at(format!("a fix: {reason}")))?;
+            check_region(edit.region, true).map_err(|reason| at(format!("a fix: {reason}")))?;
+        }
+        provider.clone_into(&mut diagnostic.provider);
+    }
+    Ok(Findings {
+        diagnostics,
+        files_checked: 0,
+    })
+}
+
+/// A region that can exist: it does not end before it starts, and a finding's region is not
+/// empty (an edit's may be: it inserts).
+fn check_region(region: Region, may_be_empty: bool) -> Result<(), String> {
+    let start = region.start_line;
+    let end = region.end_line.unwrap_or(start);
+    if end < start {
+        return Err(format!(
+            "the region ends on line {end}, before its start line {start}"
+        ));
+    }
+    if end == start
+        && let (Some(first), Some(after)) = (region.start_column, region.end_column)
+        && (after < first || (after == first && !may_be_empty))
+    {
+        return Err(format!(
+            "the end column {after} is not after the column {first}"
+        ));
+    }
+    Ok(())
+}
+
+fn findings_phrase(count: usize) -> String {
+    if count == 1 {
+        "1 finding".to_owned()
+    } else {
+        format!("{count} findings")
+    }
+}
+
+fn number_field<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, String> {
+    text.parse()
+        .map_err(|_| format!("the {what} `{text}` is not a number in range"))
+}
+
+/// One finding as a format gives it, before it is checked.
+struct Record<'a> {
+    path: &'a str,
+    line: u32,
+    column: u32,
+    end_column: Option<u32>,
+    severity: Severity,
+    rule: &'a str,
+    message: &'a str,
+}
+
+fn finding(provider: &str, record: Record<'_>) -> Result<Diagnostic, String> {
+    check_path(record.path)?;
+    if record.rule.trim().is_empty() {
+        return Err("the rule is blank".to_owned());
+    }
+    let line = NonZeroU32::new(record.line).ok_or("line 0 does not exist: lines start at 1")?;
+    let column =
+        NonZeroU32::new(record.column).ok_or("column 0 does not exist: columns start at 1")?;
+    let mut region = Region::line(line).column(column);
+    if let Some(end) = record.end_column {
+        let end = NonZeroU32::new(end)
+            .filter(|end| *end > column)
+            .ok_or_else(|| format!("the end column {end} is not after the column {column}"))?;
+        region = region.columns(column, end);
+    }
+    Ok(
+        Diagnostic::new(provider, record.rule, record.severity, record.message)
+            .at(Location::file(record.path).region(region)),
+    )
+}
+
+/// A path relative to the root, with `/` separators, that stays under it.
+fn check_path(path: &str) -> Result<(), String> {
+    let refused = |why: &str| Err(format!("the path `{path}` {why}"));
+    if path.is_empty() {
+        return refused("is empty");
+    }
+    if path.contains('\\') {
+        return refused("has a `\\`: paths use `/`");
+    }
+    if path.starts_with('/')
+        || path
+            .split('/')
+            .next()
+            .is_some_and(|first| first.contains(':'))
+    {
+        return refused("is absolute: paths are relative to the root");
+    }
+    if path
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return refused("has an empty, `.` or `..` segment");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

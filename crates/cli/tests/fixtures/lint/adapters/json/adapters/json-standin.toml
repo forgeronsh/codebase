@@ -1,0 +1,9 @@
+# A stand-in provider built in the workspace: crates/cli/examples/standin_json.rs.
+name = "json-standin"
+provider = "standin-json"
+executable = "standin_json"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check", "position", "rule"]
+check = ["--check"]
