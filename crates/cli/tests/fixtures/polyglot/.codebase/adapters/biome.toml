@@ -1,0 +1,10 @@
+# A stand-in: the routing only reads the languages, no provider runs.
+name = "biome"
+provider = "biome"
+executable = "biome"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["--check"]
+languages = ["typescript", "javascript", "json"]

@@ -1,5 +1,6 @@
-//! The command line: `codebase config` shows which adapter serves which intention, and the
-//! projects of the repository with their facets;
+//! The command line: `codebase config` shows which adapter serves which intention, with the
+//! defaults per language and the exceptions per folder, and the projects of the repository with
+//! their facets;
 //! `codebase lint` runs the lint provider; `codebase [name]` greets.
 
 mod lint;
@@ -30,12 +31,28 @@ fn show_config() -> ExitCode {
     match loaded {
         Ok((loaded, projects)) => {
             println!("root: {}", loaded.root.display());
-            for (intention, adapter) in loaded.codebase.config().intentions() {
-                let provider = loaded
-                    .codebase
-                    .adapter_for(intention)
+            let codebase = &loaded.codebase;
+            let config = codebase.config();
+            // The provider an adapter drives, in parentheses after its name.
+            let named = |adapter: &str| {
+                let provider = codebase
+                    .adapter(adapter)
                     .map_or("", |adapter| adapter.provider());
-                println!("{intention}: {adapter} ({provider})");
+                format!("{adapter} ({provider})")
+            };
+            for intention in config.intention_names() {
+                if let Some(adapter) = config.adapter_for(intention) {
+                    println!("{intention}: {}", named(adapter));
+                }
+                for (language, adapter) in config.defaults(intention) {
+                    println!("{intention} default {language}: {}", named(adapter));
+                }
+                for (folder, language, adapter) in config.exceptions(intention) {
+                    println!(
+                        "{intention} exception {folder} {language}: {}",
+                        named(adapter)
+                    );
+                }
             }
             for project in &projects {
                 println!("project {}: {}", project.folder(), facets(project));

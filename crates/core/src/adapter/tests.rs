@@ -421,3 +421,99 @@ fn an_argument_with_spaces_around_a_word_is_kept() {
     let lint = adapter.require("lint", &[Capability::Fix]).unwrap();
     assert_eq!(lint.fix_args(), Some(&[" --fix ".to_owned()][..]));
 }
+
+const WITH_LANGUAGES: &str = r#"
+name = "biome"
+provider = "biome"
+executable = "biome"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["--reporter=json"]
+languages = ["typescript", "javascript", "json"]
+
+[intentions.format]
+output = "lines"
+capabilities = ["check"]
+check = ["--check"]
+languages = ["typescript"]
+"#;
+
+#[test]
+fn an_adapter_declares_its_languages_for_each_intention() {
+    use crate::filetype::FileType;
+
+    let adapter = Adapter::parse(WITH_LANGUAGES).unwrap();
+    let lint = adapter.intention("lint").unwrap();
+    assert_eq!(
+        lint.languages().collect::<Vec<_>>(),
+        [FileType::TypeScript, FileType::JavaScript, FileType::Json]
+    );
+    assert!(lint.covers(FileType::Json));
+    assert!(!lint.covers(FileType::Rust));
+    let format = adapter.intention("format").unwrap();
+    assert!(format.covers(FileType::TypeScript));
+    assert!(!format.covers(FileType::Json));
+}
+
+#[test]
+fn an_adapter_that_declares_no_language_covers_none() {
+    use crate::filetype::FileType;
+
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    let lint = adapter.intention("lint").unwrap();
+    assert_eq!(lint.languages().count(), 0);
+    for file_type in FileType::ALL {
+        assert!(!lint.covers(file_type), "{file_type}");
+    }
+}
+
+#[test]
+fn an_unknown_language_is_refused_with_its_field_and_the_known_ones() {
+    let source = WITH_LANGUAGES.replace("\"json\"]", "\"cobol\"]");
+    let error = Adapter::parse(&source).unwrap_err();
+    assert!(
+        matches!(&error, AdapterError::Invalid { field, .. } if field == "intentions.lint.languages"),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("`cobol`"), "{message}");
+    assert!(message.contains("`typescript`"), "{message}");
+}
+
+#[test]
+fn a_language_is_checked_by_require_language_before_any_provider_runs() {
+    use crate::filetype::FileType;
+
+    let adapter = Adapter::parse(WITH_LANGUAGES).unwrap();
+    assert_eq!(adapter.require_language("lint", FileType::Json), Ok(()));
+    let error = adapter
+        .require_language("lint", FileType::Rust)
+        .unwrap_err();
+    assert!(
+        matches!(&error, RequestError::LanguageNotDeclared { language, .. } if *language == FileType::Rust),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("`biome`"), "{message}");
+    assert!(message.contains("`rust`"), "{message}");
+    assert!(message.contains("`lint`"), "{message}");
+    assert!(message.contains("`typescript`"), "{message}");
+    assert!(matches!(
+        adapter.require_language("test", FileType::Rust),
+        Err(RequestError::IntentionNotServed { .. })
+    ));
+}
+
+#[test]
+fn an_adapter_with_no_language_names_that_in_the_refusal() {
+    use crate::filetype::FileType;
+
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    let message = adapter
+        .require_language("lint", FileType::Rust)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("declares no language"), "{message}");
+}

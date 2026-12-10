@@ -16,7 +16,12 @@
 //! capabilities = ["check", "fix", "files", "position", "rule"]
 //! check = ["--format=json"]
 //! fix = ["--fix"]
+//! languages = ["typescript", "javascript"]
 //! ```
+//!
+//! `languages` is what the adapter covers for the intention, in the vocabulary of
+//! [`FileType`]; routing sends a file to an adapter only if it declares the file's language
+//! ([`Adapter::require_language`]). Without it, the adapter covers no language.
 //!
 //! A provider's arguments are reached only through the [`Granted`] intention that
 //! [`Adapter::require`] returns once it has checked the capabilities a request needs:
@@ -53,6 +58,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::filetype::FileType;
 use crate::toml_path::{intention_path, shape_error};
 
 /// An adapter, parsed from its TOML document and checked.
@@ -72,6 +78,7 @@ pub struct Intention {
     capabilities: BTreeSet<Capability>,
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
+    languages: BTreeSet<FileType>,
 }
 
 /// An intention the adapter serves, granted by [`Adapter::require`] once it has checked the
@@ -224,6 +231,24 @@ pub enum RequestError {
         /// The capabilities needed and not declared, never empty.
         missing: Vec<Capability>,
     },
+    /// The adapter serves the intention but does not declare the language of the files it is
+    /// asked to cover.
+    #[error(
+        "adapter `{adapter}` does not declare the language `{language}` for the intention \
+         `{intention}` (it {declared}): choose an adapter that declares `{language}`, or add it \
+         to `languages` in the adapter"
+    )]
+    LanguageNotDeclared {
+        /// The adapter's name.
+        adapter: String,
+        /// The intention asked for.
+        intention: String,
+        /// The language asked for.
+        language: FileType,
+        /// What the adapter declares for the intention: `declares no language`, or
+        /// `declares` and the languages, quoted.
+        declared: String,
+    },
 }
 
 /// The document as written, before its values and the rules that span fields are checked.
@@ -249,6 +274,8 @@ struct IntentionDocument {
     check: Option<Vec<String>>,
     #[serde(default)]
     fix: Option<Vec<String>>,
+    #[serde(default)]
+    languages: Vec<String>,
 }
 
 impl Adapter {
@@ -318,6 +345,19 @@ impl Adapter {
                 })?;
                 capabilities.insert(known);
             }
+            let mut languages = BTreeSet::new();
+            for language in &written.languages {
+                let known = FileType::from_name(language).ok_or_else(|| {
+                    invalid(
+                        &format!("{path}.languages"),
+                        &format!(
+                            "has the unknown language `{language}`: use one of {}",
+                            quoted(FileType::ALL.iter().map(|known| known.as_str()))
+                        ),
+                    )
+                })?;
+                languages.insert(known);
+            }
             for (capability, args) in [
                 (Capability::Check, &written.check),
                 (Capability::Fix, &written.fix),
@@ -369,6 +409,7 @@ impl Adapter {
                     capabilities,
                     check: written.check,
                     fix: written.fix,
+                    languages,
                 },
             );
         }
@@ -447,9 +488,55 @@ impl Adapter {
             })
         }
     }
+
+    /// Checks that the adapter serves the intention and declares the language, so that no file
+    /// is routed to an adapter that does not cover it.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::IntentionNotServed`] or [`RequestError::LanguageNotDeclared`], whose
+    /// message names the adapter, the intention and the language.
+    pub fn require_language(
+        &self,
+        intention: &str,
+        language: FileType,
+    ) -> Result<(), RequestError> {
+        let served = self
+            .require(intention, &[])
+            .map(|granted| granted.intention)?;
+        if served.covers(language) {
+            return Ok(());
+        }
+        let declared = if served.languages.is_empty() {
+            "declares no language".to_owned()
+        } else {
+            format!(
+                "declares {}",
+                quoted(served.languages().map(FileType::as_str))
+            )
+        };
+        Err(RequestError::LanguageNotDeclared {
+            adapter: self.name.clone(),
+            intention: intention.to_owned(),
+            language,
+            declared,
+        })
+    }
 }
 
 impl Intention {
+    /// The languages the adapter declares for this intention, in the order of the vocabulary.
+    /// An adapter that declares none covers no file when files are routed by type.
+    pub fn languages(&self) -> impl Iterator<Item = FileType> + '_ {
+        self.languages.iter().copied()
+    }
+
+    /// Whether the adapter declares the language for this intention.
+    #[must_use]
+    pub fn covers(&self, language: FileType) -> bool {
+        self.languages.contains(&language)
+    }
+
     /// The format of what the provider prints for this intention.
     #[must_use]
     pub const fn output(&self) -> OutputFormat {

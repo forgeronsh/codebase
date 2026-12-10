@@ -1,0 +1,10 @@
+# A stand-in: the routing only reads the languages, no provider runs.
+name = "oxlint"
+provider = "oxlint"
+executable = "oxlint"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["--check"]
+languages = ["typescript", "javascript"]

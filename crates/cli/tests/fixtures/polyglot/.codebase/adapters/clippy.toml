@@ -1,0 +1,10 @@
+# A stand-in: the routing only reads the languages, no provider runs.
+name = "clippy"
+provider = "clippy"
+executable = "clippy"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["--check"]
+languages = ["rust"]

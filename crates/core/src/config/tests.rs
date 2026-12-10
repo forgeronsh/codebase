@@ -305,3 +305,251 @@ fn an_unknown_limit_is_refused_at_its_line() {
     let error = config_err("limits = 3\n");
     assert_eq!(error.line(), Some(1), "{error}");
 }
+
+const ROUTED: &str = r#"
+[intentions.lint]
+adapter = "biome"
+
+[intentions.lint.default]
+rust = "clippy"
+typescript = "oxlint"
+
+[intentions.lint.folders."packages/ui"]
+typescript = "biome"
+
+[intentions.lint.folders.packages]
+typescript = "oxlint"
+json = "biome"
+"#;
+
+fn language_adapter(name: &str, intention: &str, languages: &str) -> String {
+    format!(
+        "name = \"{name}\"\nprovider = \"{name}\"\nexecutable = \"{name}\"\n\n\
+         [intentions.{intention}]\noutput = \"json\"\ncapabilities = [\"check\"]\n\
+         check = [\"--check\"]\nlanguages = [{languages}]\n"
+    )
+}
+
+#[test]
+fn parses_defaults_per_language_and_exceptions_per_folder() {
+    use crate::filetype::FileType;
+
+    let config = Config::parse(ROUTED).unwrap();
+    assert_eq!(config.adapter_for("lint"), Some("biome"));
+    assert_eq!(
+        config.defaults("lint").collect::<Vec<_>>(),
+        [(FileType::Rust, "clippy"), (FileType::TypeScript, "oxlint")]
+    );
+    assert_eq!(
+        config.exceptions("lint").collect::<Vec<_>>(),
+        [
+            ("packages", FileType::TypeScript, "oxlint"),
+            ("packages", FileType::Json, "biome"),
+            ("packages/ui", FileType::TypeScript, "biome"),
+        ]
+    );
+    assert_eq!(config.defaults("format").count(), 0);
+    assert_eq!(config.exceptions("format").count(), 0);
+    assert_eq!(
+        config.adapters().collect::<Vec<_>>(),
+        ["biome", "clippy", "oxlint"]
+    );
+}
+
+#[test]
+fn an_intention_may_have_defaults_and_no_adapter_of_its_own() {
+    let config = Config::parse("[intentions.lint.default]\nrust = \"clippy\"\n").unwrap();
+    assert_eq!(config.adapter_for("lint"), None);
+    assert_eq!(config.intentions().count(), 0);
+    assert_eq!(config.intention_names().collect::<Vec<_>>(), ["lint"]);
+    assert_eq!(config.adapters().collect::<Vec<_>>(), ["clippy"]);
+}
+
+#[test]
+fn an_unknown_language_is_refused_at_its_line_with_the_known_ones() {
+    let error = config_err("[intentions.lint.default]\nrust = \"clippy\"\ncobol = \"x\"\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+    let message = error.message();
+    assert!(message.contains("`intentions.lint.default`"), "{message}");
+    assert!(message.contains("`cobol`"), "{message}");
+    assert!(message.contains("`typescript`"), "{message}");
+
+    let error = config_err("[intentions.lint.folders.a]\n\nbasic = \"x\"\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+    assert!(
+        error.message().contains("`intentions.lint.folders.a`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_folder_that_is_not_a_clean_relative_path_is_refused_at_its_line() {
+    for folder in [
+        "", " ", "/abs", "a/", "a//b", "../x", "a/../b", ".", "./a", "a/./b", "a\\\\b", "..",
+    ] {
+        let source = format!(
+            "[intentions.lint.default]\nrust = \"clippy\"\n\n[intentions.lint.folders.\"{folder}\"]\nrust = \"clippy\"\n"
+        );
+        let error = config_err(&source);
+        assert_eq!(error.line(), Some(4), "{folder:?}: {error}");
+        assert!(error.message().contains("folder"), "{folder:?}: {error}");
+    }
+}
+
+#[test]
+fn a_folder_without_a_language_is_refused() {
+    let error = config_err("\n[intentions.lint.folders.a]\n");
+    assert_eq!(error.line(), Some(2), "{error}");
+    assert!(error.message().contains("language"), "{error}");
+}
+
+#[test]
+fn an_intention_naming_nothing_is_still_refused() {
+    for source in [
+        "\n[intentions.lint.default]\n",
+        "\n[intentions.lint]\n[intentions.lint.folders]\n",
+    ] {
+        let error = config_err(source);
+        assert_eq!(error.line(), Some(2), "{error}");
+        assert!(error.message().contains("adapter"), "{error}");
+    }
+}
+
+#[test]
+fn an_adapter_name_that_is_not_a_file_name_is_refused_in_a_default_and_a_folder() {
+    let error = config_err("[intentions.lint.default]\n\nrust = \"../clippy\"\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+    assert!(
+        error.message().contains("`intentions.lint.default.rust`"),
+        "{error}"
+    );
+
+    let error = config_err("[intentions.lint.folders.\"a/b\"]\nrust = \"x y\"\n");
+    assert_eq!(error.line(), Some(2), "{error}");
+    assert!(
+        error
+            .message()
+            .contains("`intentions.lint.folders.\"a/b\".rust`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_misshapen_default_or_folders_shows_no_rust_name() {
+    for source in [
+        "[intentions.lint]\ndefault = 3\n",
+        "[intentions.lint]\nfolders = [\"a\"]\n",
+        "[intentions.lint.default]\nrust = 3\n",
+        "[intentions.lint.folders]\na = \"clippy\"\n",
+    ] {
+        assert_no_rust_name(config_err(source).message());
+    }
+}
+
+#[test]
+fn assembles_when_every_adapter_declares_the_languages_it_is_given() {
+    let config = Config::parse(ROUTED).unwrap();
+    let codebase = Codebase::assemble(
+        config,
+        adapters(&[
+            (
+                "biome",
+                &language_adapter("biome", "lint", "\"typescript\", \"json\""),
+            ),
+            ("clippy", &language_adapter("clippy", "lint", "\"rust\"")),
+            (
+                "oxlint",
+                &language_adapter("oxlint", "lint", "\"typescript\""),
+            ),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        codebase.adapter("clippy").map(Adapter::name),
+        Some("clippy")
+    );
+}
+
+#[test]
+fn a_language_given_to_an_adapter_that_does_not_declare_it_is_refused_with_its_line() {
+    // A default.
+    let source = "[intentions.lint.default]\nrust = \"clippy\"\ntypescript = \"clippy\"\n";
+    let error = Codebase::assemble(
+        Config::parse(source).unwrap(),
+        adapters(&[("clippy", &language_adapter("clippy", "lint", "\"rust\""))]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, AssembleError::NotServed { line: 3, .. }),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.starts_with("line 3: "), "{message}");
+    assert!(message.contains("`clippy`"), "{message}");
+    assert!(message.contains("`typescript`"), "{message}");
+
+    // An exception for a folder.
+    let source = "[intentions.lint.default]\nrust = \"clippy\"\n\n\
+                  [intentions.lint.folders.\"packages/ui\"]\n\
+                  rust = \"clippy\"\njson = \"clippy\"\n";
+    let error = Codebase::assemble(
+        Config::parse(source).unwrap(),
+        adapters(&[("clippy", &language_adapter("clippy", "lint", "\"rust\""))]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, AssembleError::NotServed { line: 6, .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().starts_with("line 6: "), "{error}");
+}
+
+#[test]
+fn an_adapter_that_declares_no_language_is_refused_for_a_default() {
+    let error = Codebase::assemble(
+        Config::parse("[intentions.lint.default]\nrust = \"oxlint\"\n").unwrap(),
+        adapters(&[("oxlint", OXLINT)]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, AssembleError::NotServed { line: 2, .. }),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("declares no language"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_adapter_named_alone_needs_no_language() {
+    let codebase = Codebase::assemble(
+        Config::parse("[intentions.lint]\nadapter = \"oxlint\"\n").unwrap(),
+        adapters(&[("oxlint", OXLINT)]),
+    )
+    .unwrap();
+    assert_eq!(
+        codebase.adapter_for("lint").map(Adapter::name),
+        Some("oxlint")
+    );
+}
+
+#[test]
+fn a_default_or_folder_adapter_that_is_missing_or_serves_another_intention_is_refused() {
+    let source = "[intentions.lint.default]\nrust = \"clippy\"\n";
+    let error = Codebase::assemble(Config::parse(source).unwrap(), BTreeMap::new()).unwrap_err();
+    assert!(
+        matches!(&error, AssembleError::Missing { adapter, line: 2 } if adapter == "clippy"),
+        "{error:?}"
+    );
+
+    let error = Codebase::assemble(
+        Config::parse(source).unwrap(),
+        adapters(&[("clippy", &language_adapter("clippy", "format", "\"rust\""))]),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, AssembleError::NotServed { line: 2, .. }),
+        "{error:?}"
+    );
+}
