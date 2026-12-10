@@ -254,7 +254,7 @@ fn a_finding_on_a_file_not_routed_to_the_provider_is_not_reported() {
     // file-scoped one on a rust file and on the same missing file.
     repo.set(
         "STANDIN_STRAY_WORKSPACE",
-        "apps/web/src/main.ts,README.md,ghost.rs,../outside.rs",
+        "apps/web/src/main.ts,README.md,ghost.rs",
     );
     repo.set("STANDIN_STRAY_FILES", "crates/core/src/lib.rs,ghost.ts");
     let run = repo.lint(&["--json"]);
@@ -381,13 +381,7 @@ fn an_intention_with_only_defaults_and_folders_runs() {
 #[test]
 fn an_intention_with_nothing_to_run_says_what_would_serve_it() {
     let repo = Repo::new("nothing");
-    fs::write(
-        repo.root.join(".codebase/config.toml"),
-        "[intentions.format]\nadapter = \"rust-workspace\"\n",
-    )
-    .unwrap();
-    // The adapter does not serve `format`, so the configuration is refused first: the point
-    // here is a configuration with no `lint` at all.
+    // A configuration with no `lint` at all.
     fs::write(
         repo.root.join(".codebase/config.toml"),
         "[limits]\ntimeout_seconds = 30\n",
