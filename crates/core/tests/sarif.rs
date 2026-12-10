@@ -342,7 +342,7 @@ fn every_emitted_uri_is_a_relative_reference_for_awkward_paths() {
         "c:d.rs",
         "C:\\temp\\x.rs",
         "my file.rs",
-        "caf\u{e9}/\u{1f600}.rs",
+        "\u{e9}\u{e8}/\u{1f600}.rs",
         "q?x=1.rs",
         "[x]@y!$&'()*+,;=.rs",
         "dir/sub/ok.rs",
