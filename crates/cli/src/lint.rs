@@ -414,10 +414,16 @@ fn with_sources(mut report: Report, root: &Path) -> Report {
     report
 }
 
-/// The command as a person would type it, an argument with white space quoted.
+/// How many arguments an error message shows: a file-scoped provider gets every file of the
+/// run on its command line, which would fill the terminal with paths.
+const SHOWN_ARGUMENTS: usize = 8;
+
+/// The command as a person would type it, an argument with white space quoted, cut after the
+/// first [`SHOWN_ARGUMENTS`] arguments with a count of those left out.
 fn command_line(executable: &str, args: &[String]) -> String {
-    std::iter::once(executable)
-        .chain(args.iter().map(String::as_str))
+    let shown = args.iter().take(SHOWN_ARGUMENTS).map(String::as_str);
+    let mut line = std::iter::once(executable)
+        .chain(shown)
         .map(|word| {
             if word.chars().any(char::is_whitespace) {
                 format!("\"{word}\"")
@@ -426,7 +432,12 @@ fn command_line(executable: &str, args: &[String]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    let left_out = args.len().saturating_sub(SHOWN_ARGUMENTS);
+    if left_out > 0 {
+        line.push_str(&format!(" ... ({left_out} more arguments)"));
+    }
+    line
 }
 
 fn config_file() -> PathBuf {
@@ -482,5 +493,26 @@ fn style() -> Style {
     Style {
         color,
         ascii: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_command_line_is_cut_and_counted() {
+        let args: Vec<String> = (0..20_000).map(|n| format!("src/file{n}.rs")).collect();
+        let line = command_line("tool", &args);
+        assert!(line.len() < 200, "{} bytes", line.len());
+        assert!(line.starts_with("tool src/file0.rs "), "{line}");
+        assert!(line.ends_with("(19992 more arguments)"), "{line}");
+        assert!(!line.contains("src/file8.rs"), "{line}");
+    }
+
+    #[test]
+    fn a_short_command_line_is_shown_whole() {
+        let args = vec!["check".to_owned(), "a b.rs".to_owned()];
+        assert_eq!(command_line("tool", &args), "tool check \"a b.rs\"");
     }
 }
