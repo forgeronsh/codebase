@@ -264,3 +264,100 @@ fn a_syntax_error_is_an_adapter_error() {
         Err(AdapterError::Syntax(_))
     ));
 }
+
+#[test]
+fn a_field_path_quotes_an_intention_name_that_is_not_a_bare_key() {
+    let source = OXLINT
+        .replace("[intentions.lint]", "[intentions.\"lint.x\"]")
+        .replace("output = \"json\"", "output = \"xml\"");
+    let error = Adapter::parse(&source).unwrap_err();
+    assert!(
+        matches!(&error, AdapterError::Invalid { field, .. } if field == "intentions.\"lint.x\".output"),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("intentions.\"lint.x\".output"),
+        "{message}"
+    );
+    assert!(!message.contains("intentions.lint.x"), "{message}");
+}
+
+#[test]
+fn a_field_path_escapes_what_a_quoted_key_escapes() {
+    let source = OXLINT
+        .replace("[intentions.lint]", "[intentions.'say \"hi\"\\now']")
+        .replace("output = \"json\"", "output = \"xml\"");
+    let message = parse_err(&source);
+    assert!(
+        message.contains(r#"intentions."say \"hi\"\\now".output"#),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_bare_intention_name_stays_unquoted() {
+    let source = OXLINT
+        .replace("[intentions.lint]", "[intentions.lint-fast_2]")
+        .replace("output = \"json\"", "output = \"xml\"");
+    let message = parse_err(&source);
+    assert!(
+        message.contains("intentions.lint-fast_2.output"),
+        "{message}"
+    );
+}
+
+/// Words that only the code knows: none may reach the person fixing their adapter.
+const RUST_NAMES: [&str; 6] = [
+    "IntentionDocument",
+    "Document",
+    "struct",
+    "BTreeMap",
+    "Vec<",
+    "String",
+];
+
+fn assert_no_rust_name(message: &str) {
+    for name in RUST_NAMES {
+        assert!(!message.contains(name), "`{name}` in: {message}");
+    }
+}
+
+#[test]
+fn an_intention_that_is_not_a_table_is_named_with_its_expected_shape() {
+    let source =
+        "name = \"x\"\nprovider = \"x\"\nexecutable = \"x\"\n\n[intentions]\nlint = \"json\"\n";
+    let error = Adapter::parse(source).unwrap_err();
+    assert!(matches!(error, AdapterError::Syntax(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains("`intentions.lint`"), "{message}");
+    assert!(message.contains("table"), "{message}");
+    assert!(message.contains("output"), "{message}");
+    assert!(message.contains("capabilities"), "{message}");
+    assert_no_rust_name(&message);
+
+    let message = parse_err(&source.replace("[intentions]\nlint", "[intentions]\n\"lint.x\""));
+    assert!(message.contains("`intentions.\"lint.x\"`"), "{message}");
+    assert_no_rust_name(&message);
+}
+
+#[test]
+fn intentions_that_are_not_a_table_are_named_with_their_expected_shape() {
+    let message = parse_err("name = \"x\"\nprovider = \"x\"\nexecutable = \"x\"\nintentions = 3\n");
+    assert!(message.contains("`intentions`"), "{message}");
+    assert!(message.contains("table"), "{message}");
+    assert_no_rust_name(&message);
+}
+
+#[test]
+fn a_wrongly_shaped_field_shows_no_rust_name() {
+    for source in [
+        OXLINT.replace("capabilities = [", "capabilities = 3 #["),
+        OXLINT.replace("output = \"json\"", "output = 3"),
+        OXLINT.replace("check = [\"--format=json\"]", "check = \"--format=json\""),
+        OXLINT.replace("name = \"oxlint\"", "name = []"),
+    ] {
+        assert_ne!(source, OXLINT);
+        assert_no_rust_name(&parse_err(&source));
+    }
+}
