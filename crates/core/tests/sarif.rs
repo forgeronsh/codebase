@@ -226,7 +226,7 @@ fn a_document_that_is_not_sarif_is_refused() {
 }
 
 // `uri-reference` is a format of draft 6 and later: under this draft-04 schema it is not checked,
-// so the writer's percent-encoding of paths is tested by reading back, not by the schema.
+// so `relative_uri_problem` checks the emitted URIs with the draft 2020-12 format instead.
 #[test]
 fn the_validation_refuses_what_the_schema_refuses() {
     let log = |result: &str| {
@@ -245,4 +245,115 @@ fn the_validation_refuses_what_the_schema_refuses() {
     for document in refused {
         assert!(!schema_errors(&document).is_empty(), "accepted: {document}");
     }
+}
+
+/// Why `uri` does not name a file under the root, or `None` when it does: it must be a valid
+/// URI reference (draft 2020-12 `uri-reference`, which draft-04 does not check) with no scheme,
+/// no authority and no absolute path, so that it resolves against the root and below it.
+fn relative_uri_problem(uri: &str) -> Option<&'static str> {
+    let validator = jsonschema::draft202012::options()
+        .should_validate_formats(true)
+        .build(&serde_json::json!({ "format": "uri-reference" }))
+        .unwrap();
+    let first_segment = uri.split('/').next().unwrap_or_default();
+    if !validator.is_valid(&Value::String(uri.to_owned())) {
+        Some("not a URI reference")
+    } else if uri.starts_with("//") {
+        Some("an authority")
+    } else if uri.starts_with('/') {
+        Some("an absolute path")
+    } else if first_segment.contains(':') {
+        Some("a scheme")
+    } else {
+        None
+    }
+}
+
+/// Every `artifactLocation.uri` of a SARIF document, wherever it is.
+fn artifact_uris(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .flat_map(|(key, field)| match (key.as_str(), field) {
+                ("artifactLocation", Value::Object(location)) => location
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                _ => artifact_uris(field),
+            })
+            .collect(),
+        Value::Array(items) => items.iter().flat_map(artifact_uris).collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
+    }
+}
+
+/// One diagnostic per path, located in it and fixed in it, so that both kinds of URI are emitted.
+fn located_in(paths: &[&str]) -> Vec<Diagnostic> {
+    paths
+        .iter()
+        .map(|path| {
+            Diagnostic::new("tool", "rule", Severity::Warning, "m")
+                .at(Location::file(*path))
+                .with_fix(Fix::new(
+                    Safety::Safe,
+                    Edit::new(*path, Region::line(n(1)), ""),
+                ))
+        })
+        .collect()
+}
+
+#[test]
+fn the_uri_check_refuses_what_does_not_name_a_file_under_the_root() {
+    for uri in [
+        "//host/x",
+        "/etc/passwd",
+        "file:a.rs",
+        "C:/temp",
+        "a b",
+        "%zz",
+        "a#b#c",
+    ] {
+        assert!(relative_uri_problem(uri).is_some(), "accepted: {uri}");
+    }
+    assert_eq!(relative_uri_problem("src/a%3Ab.rs"), None);
+}
+
+#[test]
+fn a_path_starting_with_slashes_never_reads_as_an_authority() {
+    let paths = ["//host/x", "///x", "/x", "//"];
+    let document = to_sarif(&located_in(&paths)).unwrap();
+    assert_valid(&document);
+    let uris = artifact_uris(&serde_json::from_str(&document).unwrap());
+    assert_eq!(uris.len(), paths.len() * 2, "{document}");
+    for uri in &uris {
+        assert_eq!(relative_uri_problem(uri), None, "{uri}");
+    }
+    assert_eq!(from_sarif(&document).unwrap(), located_in(&paths));
+}
+
+#[test]
+fn every_emitted_uri_is_a_relative_reference_for_awkward_paths() {
+    let paths = [
+        "100%.rs",
+        "%2F.rs",
+        "a#b.rs",
+        "c:d.rs",
+        "C:\\temp\\x.rs",
+        "my file.rs",
+        "caf\u{e9}/\u{1f600}.rs",
+        "q?x=1.rs",
+        "[x]@y!$&'()*+,;=.rs",
+        "dir/sub/ok.rs",
+        "tab\tnewline\n.rs",
+    ];
+    let document = to_sarif(&located_in(&paths)).unwrap();
+    assert_valid(&document);
+    let uris = artifact_uris(&serde_json::from_str(&document).unwrap());
+    assert_eq!(uris.len(), paths.len() * 2, "{document}");
+    for uri in &uris {
+        assert_eq!(relative_uri_problem(uri), None, "{uri}");
+    }
+    assert_eq!(from_sarif(&document).unwrap(), located_in(&paths));
 }
