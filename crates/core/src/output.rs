@@ -323,7 +323,7 @@ fn read_sarif(provider: &str, text: &str) -> Result<Findings, String> {
 
 /// A region that can exist: it does not end before it starts, and a finding's region is not
 /// empty (an edit's may be: it inserts).
-fn check_region(region: Region, may_be_empty: bool) -> Result<(), String> {
+pub(crate) fn check_region(region: Region, may_be_empty: bool) -> Result<(), String> {
     let start = region.start_line;
     let end = region.end_line.unwrap_or(start);
     if end < start {
@@ -388,7 +388,7 @@ fn finding(provider: &str, record: Record<'_>) -> Result<Diagnostic, String> {
 }
 
 /// A path relative to the root, with `/` separators, that stays under it.
-fn check_path(path: &str) -> Result<(), String> {
+pub(crate) fn check_path(path: &str) -> Result<(), String> {
     let refused = |why: &str| Err(format!("the path `{path}` {why}"));
     if path.is_empty() {
         return refused("is empty");

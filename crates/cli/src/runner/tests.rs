@@ -61,3 +61,53 @@ fn what_is_not_kept_is_still_read_to_the_end() {
     assert_eq!(read.bytes.len(), STDERR_KEPT);
     assert_eq!(pipe.limit(), 0, "{} bytes left unread", pipe.limit());
 }
+
+#[cfg(unix)]
+mod input {
+    use std::process::Command;
+    use std::time::Duration;
+
+    use super::super::{Limits, RunError, run_with_input};
+
+    const LIMITS: Limits = Limits {
+        timeout: Duration::from_secs(5),
+        output_bytes: 1024 * 1024,
+    };
+
+    #[test]
+    fn the_input_reaches_the_process_and_stdin_is_closed_after_it() {
+        let finished =
+            run_with_input(Command::new("cat"), Some(b"hello".to_vec()), LIMITS).unwrap();
+        assert_eq!(finished.stdout, b"hello");
+    }
+
+    #[test]
+    fn input_larger_than_a_pipe_reaches_a_process_that_reads_it_all() {
+        let input = vec![b'x'; 1024 * 1024];
+        let finished = run_with_input(Command::new("cat"), Some(input.clone()), LIMITS).unwrap();
+        assert_eq!(finished.stdout, input);
+    }
+
+    #[test]
+    fn a_process_that_never_reads_its_input_does_not_block_the_run() {
+        let mut command = Command::new("true");
+        command.arg("ignored");
+        let finished = run_with_input(command, Some(vec![b'x'; 4 * 1024 * 1024]), LIMITS).unwrap();
+        assert_eq!(finished.code, Some(0));
+    }
+
+    #[test]
+    fn a_process_that_sleeps_without_reading_is_stopped_at_the_timeout() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let limits = Limits {
+            timeout: Duration::from_millis(300),
+            ..LIMITS
+        };
+        let error = run_with_input(command, Some(vec![b'x'; 4 * 1024 * 1024]), limits).unwrap_err();
+        assert!(
+            matches!(error, RunError::TimedOut { exited: false }),
+            "{error:?}"
+        );
+    }
+}

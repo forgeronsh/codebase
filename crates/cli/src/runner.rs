@@ -6,7 +6,7 @@
 //! blocks the run nor outlives it. On Windows only the direct child is stopped; a run still
 //! returns at its timeout, since nothing waits for the pipes past it.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -83,9 +83,28 @@ enum Event {
 /// # Errors
 ///
 /// A [`RunError`] when the process cannot start, passes a limit, or cannot be followed.
-pub fn run(mut command: Command, limits: Limits) -> Result<Finished, RunError> {
+pub fn run(command: Command, limits: Limits) -> Result<Finished, RunError> {
+    run_with_input(command, None, limits)
+}
+
+/// Like [`run`], with `input` on the process's stdin when there is some: it is written, then
+/// stdin is closed. A process that reads none of it, or exits first, is not an error, and one
+/// that never reads cannot block the run: the write is on a thread nothing waits for.
+///
+/// # Errors
+///
+/// A [`RunError`] when the process cannot start, passes a limit, or cannot be followed.
+pub fn run_with_input(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    limits: Limits,
+) -> Result<Finished, RunError> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -95,7 +114,7 @@ pub fn run(mut command: Command, limits: Limits) -> Result<Finished, RunError> {
     }
     let started = Instant::now();
     let mut child = command.spawn().map_err(RunError::Start)?;
-    let result = follow(&mut child, started, limits);
+    let result = feed(&mut child, input).and_then(|()| follow(&mut child, started, limits));
     stop(&mut child);
     let code = child.wait().map_err(RunError::Io)?.code();
     let (stdout, stderr) = result?;
@@ -103,6 +122,19 @@ pub fn run(mut command: Command, limits: Limits) -> Result<Finished, RunError> {
         code,
         stdout,
         stderr,
+    })
+}
+
+/// Writes `input` to the process's stdin on a thread of its own, then closes it.
+fn feed(child: &mut Child, input: Option<Vec<u8>>) -> Result<(), RunError> {
+    let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) else {
+        return Ok(());
+    };
+    background(move || {
+        // The process may exit, or close its stdin, before it read everything: the write then
+        // fails, which says nothing about the run.
+        if stdin.write_all(&input).is_err() {}
+        true
     })
 }
 
@@ -116,7 +148,7 @@ fn follow(
     let (sender, events) = mpsc::channel();
     if let Some(pipe) = child.stdout.take() {
         let sender = sender.clone();
-        reader(move || {
+        background(move || {
             // A closed receiver means the run already ended: nothing waits for this.
             sender
                 .send(Event::Stdout(read_bounded(pipe, limits.output_bytes)))
@@ -125,7 +157,7 @@ fn follow(
     }
     if let Some(pipe) = child.stderr.take() {
         let sender = sender.clone();
-        reader(move || {
+        background(move || {
             sender
                 .send(Event::Stderr(read_kept(pipe, STDERR_KEPT)))
                 .is_ok()
@@ -164,11 +196,11 @@ fn follow(
     }
 }
 
-/// Starts a thread that reads a pipe. It is never joined: a pipe that a lingering process
+/// Starts a thread that reads or writes a pipe. It is never joined: a pipe that a lingering process
 /// holds open on Windows would block the join past the timeout.
-fn reader(read: impl FnOnce() -> bool + Send + 'static) -> Result<(), RunError> {
+fn background(work: impl FnOnce() -> bool + Send + 'static) -> Result<(), RunError> {
     std::thread::Builder::new()
-        .spawn(read)
+        .spawn(work)
         .map(drop)
         .map_err(RunError::Io)
 }
