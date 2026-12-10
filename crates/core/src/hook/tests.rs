@@ -261,3 +261,13 @@ fn a_fix_with_an_edit_outside_the_selection_loses_the_fix_and_keeps_the_finding(
     let kept = within(report().diagnostics, &both);
     assert!(kept.iter().find(|d| d.rule == "r1").unwrap().fix.is_some());
 }
+
+#[test]
+fn a_part_of_a_finding_that_is_an_array_is_refused_too() {
+    let mut bad = finding(json!(["a.txt", 1, null, null, null]));
+    assert!(read_after(&answer(json!([bad.clone()]))).is_err());
+    bad = finding(json!(null));
+    bad["fix"] = json!([true, null, []]);
+    assert!(read_after(&answer(json!([bad]))).is_err());
+    assert!(read_after(&answer(json!([["r", "error", "m", "p"]]))).is_err());
+}

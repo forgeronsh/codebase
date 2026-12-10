@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
+use serde::de::{DeserializeOwned, Deserializer, Error as _};
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::json::SCHEMA as DIAGNOSTICS_SCHEMA;
@@ -65,6 +66,27 @@ pub fn before_request(intention: &str, files: &[String]) -> Result<String, serde
     })
 }
 
+/// A JSON object read as `T`. serde reads a JSON array as a struct too, field by field in order
+/// (`[["README.txt"]]` would be `{"files": ["README.txt"]}`): the protocol says objects, so
+/// anything else is refused before `T` sees it.
+struct Object<T>(T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(D::Error::custom("it is not a JSON object"));
+        }
+        T::deserialize(value).map(Self).map_err(D::Error::custom)
+    }
+}
+
+fn read_object<T: DeserializeOwned>(answer: &[u8]) -> Result<T, AnswerError> {
+    serde_json::from_slice::<Object<T>>(answer)
+        .map(|object| object.0)
+        .map_err(|error| AnswerError::new(format!("the answer is not valid: {error}")))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BeforeAnswer {
@@ -80,8 +102,7 @@ struct BeforeAnswer {
 /// An [`AnswerError`] when the answer is not a JSON object with no key but `files`, when `files`
 /// is not a list of strings, or when it names a file that is not in `selection`.
 pub fn read_before(selection: &[String], answer: &[u8]) -> Result<Vec<String>, AnswerError> {
-    let answer: BeforeAnswer = serde_json::from_slice(answer)
-        .map_err(|error| AnswerError::new(format!("the answer is not valid: {error}")))?;
+    let answer: BeforeAnswer = read_object(answer)?;
     let Some(files) = answer.files else {
         return Ok(selection.to_vec());
     };
@@ -100,33 +121,28 @@ pub fn read_before(selection: &[String], answer: &[u8]) -> Result<Vec<String>, A
 }
 
 /// What is read of an `after` hook's answer: the schema and the findings. Everything else in the
-/// document (`ok`, `exit`, `summary`, ...) is ignored, since the caller recomputes it.
+/// document (`ok`, `exit`, `summary`, ...) is ignored, since the caller recomputes it, and so is
+/// a field of a finding that this version does not know: `codebase.diagnostics/v1` may gain
+/// fields, and a hook that passes the document through must not break on one.
 #[derive(Deserialize)]
 struct AfterAnswer {
     schema: String,
-    diagnostics: Vec<DiagnosticAnswer>,
+    diagnostics: Vec<Object<DiagnosticAnswer>>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct DiagnosticAnswer {
-    // The handle is derived from the rest: it is read so that a document `--json` printed
-    // reads back as it is, and not used.
-    #[serde(default)]
-    #[expect(dead_code, reason = "the handle is recomputed, never trusted")]
-    id: Option<String>,
     rule: String,
     severity: String,
     message: String,
     provider: String,
     #[serde(default)]
-    location: Option<LocationAnswer>,
+    location: Option<Object<LocationAnswer>>,
     #[serde(default)]
-    fix: Option<FixAnswer>,
+    fix: Option<Object<FixAnswer>>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct LocationAnswer {
     path: String,
     #[serde(default)]
@@ -140,16 +156,14 @@ struct LocationAnswer {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FixAnswer {
     safe: bool,
     #[serde(default)]
     summary: Option<String>,
-    edits: Vec<EditAnswer>,
+    edits: Vec<Object<EditAnswer>>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct EditAnswer {
     path: String,
     line: u32,
@@ -170,8 +184,7 @@ struct EditAnswer {
 /// provider's would be: a blank rule, a path that is absolute or leaves the root, a line or
 /// column that does not exist, a region that ends before it starts, a fix with no edit.
 pub fn read_after(answer: &[u8]) -> Result<Vec<Diagnostic>, AnswerError> {
-    let answer: AfterAnswer = serde_json::from_slice(answer)
-        .map_err(|error| AnswerError::new(format!("the answer is not valid: {error}")))?;
+    let answer: AfterAnswer = read_object(answer)?;
     if answer.schema != DIAGNOSTICS_SCHEMA {
         return Err(AnswerError::new(format!(
             "the answer has the schema `{}`, not `{DIAGNOSTICS_SCHEMA}`",
@@ -183,7 +196,7 @@ pub fn read_after(answer: &[u8]) -> Result<Vec<Diagnostic>, AnswerError> {
         .into_iter()
         .enumerate()
         .map(|(index, diagnostic)| {
-            diagnostic_from(diagnostic)
+            diagnostic_from(diagnostic.0)
                 .map_err(|reason| AnswerError::new(format!("finding {}: {reason}", index + 1)))
         })
         .collect()
@@ -207,7 +220,7 @@ fn diagnostic_from(answer: DiagnosticAnswer) -> Result<Diagnostic, String> {
         }
     };
     let mut diagnostic = Diagnostic::new(answer.provider, answer.rule, severity, answer.message);
-    if let Some(location) = answer.location {
+    if let Some(Object(location)) = answer.location {
         check_path(&location.path)?;
         let mut place = Location::file(location.path);
         if let Some(line) = location.line {
@@ -238,7 +251,7 @@ fn diagnostic_from(answer: DiagnosticAnswer) -> Result<Diagnostic, String> {
         }
         diagnostic = diagnostic.at(place);
     }
-    if let Some(fix) = answer.fix {
+    if let Some(Object(fix)) = answer.fix {
         diagnostic =
             diagnostic.with_fix(fix_from(fix).map_err(|reason| format!("a fix: {reason}"))?);
     }
@@ -251,7 +264,7 @@ fn fix_from(answer: FixAnswer) -> Result<Fix, String> {
     } else {
         Safety::Unsafe
     };
-    let mut edits = answer.edits.into_iter().map(edit_from);
+    let mut edits = answer.edits.into_iter().map(|edit| edit_from(edit.0));
     let first = edits.next().ok_or("it has no edit")??;
     let mut fix = Fix::new(safety, first);
     for edit in edits {
@@ -289,7 +302,8 @@ fn non_zero(number: u32, what: &str) -> Result<NonZeroU32, String> {
 }
 
 /// The findings that are not on a file outside `selection`. A finding with no file is kept: it
-/// is on no file the selection could exclude.
+/// is on no file the selection could exclude. A fix with an edit on a file outside it is
+/// dropped, the finding kept: applying it would change a file the run left out.
 #[must_use]
 pub fn within(diagnostics: Vec<Diagnostic>, selection: &BTreeSet<String>) -> Vec<Diagnostic> {
     diagnostics
@@ -299,6 +313,16 @@ pub fn within(diagnostics: Vec<Diagnostic>, selection: &BTreeSet<String>) -> Vec
                 .location
                 .as_ref()
                 .is_none_or(|location| selection.contains(&location.path))
+        })
+        .map(|mut diagnostic| {
+            if diagnostic.fix.as_ref().is_some_and(|fix| {
+                fix.edits()
+                    .iter()
+                    .any(|edit| !selection.contains(&edit.path))
+            }) {
+                diagnostic.fix = None;
+            }
+            diagnostic
         })
         .collect()
 }

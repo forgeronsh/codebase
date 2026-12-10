@@ -149,7 +149,7 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
         .adapter_for(INTENTION)
         .ok_or(LintError::NoAdapter)?;
     let limits = loaded.codebase.config().limits();
-    let hooks = Hooks::find(&loaded.root, INTENTION);
+    let hooks = Hooks::find(&loaded.root, INTENTION)?;
     // Listing the files runs git: only a run with a hook needs the selection.
     let mut selection = if hooks.any() {
         Some(repository::files(&loaded.root)?)

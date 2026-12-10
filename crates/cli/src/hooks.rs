@@ -35,23 +35,46 @@ pub struct Hooks {
 }
 
 impl Hooks {
-    /// Looks for the two hook files of `intention` under `root`. A name that is no file (a
-    /// folder, say) is no hook.
-    #[must_use]
-    pub fn find(root: &Path, intention: &str) -> Self {
+    /// Looks for the two hook files of `intention` under `root`. A name that is not there is no
+    /// hook; a name that is there and is no file (a folder, a link to nothing) is an error,
+    /// since a hook that may block a run must not be skipped in silence.
+    ///
+    /// # Errors
+    ///
+    /// A [`HookError`] naming the hook's file when it cannot be looked at, or is no file.
+    pub fn find(root: &Path, intention: &str) -> Result<Self, HookError> {
         let hook = |extension: &str| {
             let name = format!("{intention}.{extension}{}", std::env::consts::EXE_SUFFIX);
             let relative = Path::new(FOLDER).join(HOOKS).join(name);
             let path = root.join(&relative);
-            path.is_file().then(|| Hook {
-                path,
-                shown: relative.display().to_string(),
-            })
+            let shown = relative.display().to_string();
+            let refused = |why: &str| HookError::NotAFile {
+                file: shown.clone(),
+                why: why.to_owned(),
+            };
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => Ok(Some(Hook { path, shown })),
+                Ok(_) => Err(refused("it is a folder or another kind of file")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match std::fs::symlink_metadata(&path) {
+                        Ok(_) => Err(refused("it is a link to nothing")),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(source) => Err(HookError::Follow {
+                            file: shown.clone(),
+                            source,
+                        }),
+                    }
+                }
+                Err(source) => Err(HookError::Follow {
+                    file: shown.clone(),
+                    source,
+                }),
+            }
         };
-        Self {
-            before: hook(BEFORE_EXTENSION),
-            after: hook(AFTER_EXTENSION),
-        }
+        Ok(Self {
+            before: hook(BEFORE_EXTENSION)?,
+            after: hook(AFTER_EXTENSION)?,
+        })
     }
 
     /// Whether there is any hook.
@@ -92,6 +115,8 @@ pub enum HookError {
         config_file().display()
     )]
     OutputLimit { file: String, mib: u64 },
+    #[error("hook `{file}` is not a file: {why}; remove it, or make it the hook's executable")]
+    NotAFile { file: String, why: String },
     #[error("hook `{file}` cannot be followed: {source}")]
     Follow {
         file: String,
