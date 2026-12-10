@@ -1,6 +1,6 @@
 # codebase: instructions for agents
 
-The single entry point to a repository's tasks: Codebase orchestrates interchangeable tools through adapters that declare their capabilities, and gives one result shape whatever the tool.
+Run the tasks of any repository with one command
 
 Run `./scripts/check` before every commit: the CI runs the same script, and the git hooks
 (`pre-commit install`) run it before a push.
@@ -13,7 +13,7 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 
 ## Where things are
 
-- No `docs/` and no reports: every record of the work (product, architecture, research, spike reports, decisions, plans) is a Linear document or issue of team `CB`, never a file in git (Nanofactory NF-45).
+- No `docs/`: the product, the architecture and every other record of the work are Linear documents of team `CB`.
 - `crates/` the Cargo workspace (see Rust below).
 - `.prototools` the pinned versions of the tools (proto); `scripts/setup` installs them and the git hooks.
 - `scripts/lint`, `scripts/test`, `scripts/build` the steps of the CI; `scripts/check` runs them all; `scripts/banner.py` redraws `assets/banner.svg` and `assets/banner.png`.
@@ -32,4 +32,5 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 The work of this repository lives in Linear with the Nanofactory method, from the Claude Code plugin `nanofactory@nanofactory` (`forgeronsh/nanofactory`).
 
 - Linear: workspace `forgeronsh`, team `CB`.
+- Git holds only code: every record of the work (research, reports, decisions, plans, product, architecture) is a Linear document or issue of the team, never a file in this repository.
 - Use the plugin's skills: `nf-run` to work a ticket, `nf-next`, `nf-plan`, `nf-decide`, `nf-bench`, `nf-review`, `nf-orchestrate`, `nf-audit`, `nf-setup`. Without the plugin, read `plugin/reference/METHOD.md` of `forgeronsh/nanofactory` before any work.

@@ -1,9 +1,7 @@
 # Changes here are overwritten by `copier update`: never edit this file by hand.
-_commit: v0.2.0
+_commit: v0.4.0
 _src_path: gh:forgeronsh/template
-description: 'The single entry point to a repository''s tasks: Codebase orchestrates
-    interchangeable tools through adapters that declare their capabilities, and gives
-    one result shape whatever the tool.'
+description: Run the tasks of any repository with one command
 license: Apache-2.0
 linear_team: CB
 linear_workspace: forgeronsh
