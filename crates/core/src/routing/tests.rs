@@ -156,7 +156,11 @@ typescript = "biome"
             ),
             (
                 "oxlint",
-                vec!["packages/other/c.ts", "packages/d.ts", "packages/uikit/e.ts"]
+                vec![
+                    "packages/other/c.ts",
+                    "packages/d.ts",
+                    "packages/uikit/e.ts"
+                ]
             ),
         ]
     );
@@ -180,7 +184,12 @@ rust = "clippy"
     let routing = route(
         &codebase,
         "lint",
-        ["packages/ui/a.ts", "packages/ui/b.rs", "apps/c.ts", "apps/d.rs"],
+        [
+            "packages/ui/a.ts",
+            "packages/ui/b.rs",
+            "apps/c.ts",
+            "apps/d.rs",
+        ],
     );
     assert_eq!(
         routed(&routing),
@@ -196,8 +205,15 @@ rust = "clippy"
 #[test]
 fn an_adapter_named_alone_covers_the_languages_it_declares() {
     let codebase = codebase("[intentions.lint]\nadapter = \"biome\"\n");
-    let routing = route(&codebase, "lint", ["a.ts", "b.js", "c.json", "d.rs", "e.md"]);
-    assert_eq!(routed(&routing), [("biome", vec!["a.ts", "b.js", "c.json"])]);
+    let routing = route(
+        &codebase,
+        "lint",
+        ["a.ts", "b.js", "c.json", "d.rs", "e.md"],
+    );
+    assert_eq!(
+        routed(&routing),
+        [("biome", vec!["a.ts", "b.js", "c.json"])]
+    );
     assert_eq!(uncovered(&routing), ["d.rs", "e.md"]);
 }
 
@@ -266,7 +282,16 @@ typescript = "biome"
     );
     let folders = ["", "a/", "a/b/", "a/b/c/", "ab/", "x/a/b/"];
     let names = [
-        "m.rs", "m.ts", "m.tsx", "m.js", "m.json", "m.toml", "m.md", "m.yml", "Dockerfile", "LICENSE",
+        "m.rs",
+        "m.ts",
+        "m.tsx",
+        "m.js",
+        "m.json",
+        "m.toml",
+        "m.md",
+        "m.yml",
+        "Dockerfile",
+        "LICENSE",
     ];
     let files: Vec<String> = folders
         .iter()
@@ -289,7 +314,10 @@ typescript = "biome"
         }
     }
     for file in routing.uncovered() {
-        assert!(seen.insert(file.clone()), "{file} both routed and uncovered");
+        assert!(
+            seen.insert(file.clone()),
+            "{file} both routed and uncovered"
+        );
     }
     assert_eq!(seen, files.iter().cloned().collect());
 }

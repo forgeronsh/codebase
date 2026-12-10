@@ -338,10 +338,7 @@ fn parses_defaults_per_language_and_exceptions_per_folder() {
     assert_eq!(config.adapter_for("lint"), Some("biome"));
     assert_eq!(
         config.defaults("lint").collect::<Vec<_>>(),
-        [
-            (FileType::Rust, "clippy"),
-            (FileType::TypeScript, "oxlint")
-        ]
+        [(FileType::Rust, "clippy"), (FileType::TypeScript, "oxlint")]
     );
     assert_eq!(
         config.exceptions("lint").collect::<Vec<_>>(),
@@ -395,10 +392,7 @@ fn a_folder_that_is_not_a_clean_relative_path_is_refused_at_its_line() {
         );
         let error = config_err(&source);
         assert_eq!(error.line(), Some(4), "{folder:?}: {error}");
-        assert!(
-            error.message().contains("folder"),
-            "{folder:?}: {error}"
-        );
+        assert!(error.message().contains("folder"), "{folder:?}: {error}");
     }
 }
 
@@ -458,9 +452,15 @@ fn assembles_when_every_adapter_declares_the_languages_it_is_given() {
     let codebase = Codebase::assemble(
         config,
         adapters(&[
-            ("biome", &language_adapter("biome", "lint", "\"typescript\", \"json\"")),
+            (
+                "biome",
+                &language_adapter("biome", "lint", "\"typescript\", \"json\""),
+            ),
             ("clippy", &language_adapter("clippy", "lint", "\"rust\"")),
-            ("oxlint", &language_adapter("oxlint", "lint", "\"typescript\"")),
+            (
+                "oxlint",
+                &language_adapter("oxlint", "lint", "\"typescript\""),
+            ),
         ]),
     )
     .unwrap();
@@ -515,7 +515,10 @@ fn an_adapter_that_declares_no_language_is_refused_for_a_default() {
         matches!(error, AssembleError::NotServed { line: 2, .. }),
         "{error:?}"
     );
-    assert!(error.to_string().contains("declares no language"), "{error}");
+    assert!(
+        error.to_string().contains("declares no language"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -525,7 +528,10 @@ fn an_adapter_named_alone_needs_no_language() {
         adapters(&[("oxlint", OXLINT)]),
     )
     .unwrap();
-    assert_eq!(codebase.adapter_for("lint").map(Adapter::name), Some("oxlint"));
+    assert_eq!(
+        codebase.adapter_for("lint").map(Adapter::name),
+        Some("oxlint")
+    );
 }
 
 #[test]

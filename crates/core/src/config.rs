@@ -15,6 +15,23 @@
 //! timeout_seconds = 300
 //! output_mib = 32
 //! ```
+//!
+//! An intention can also be routed by the type of each file: a default adapter per language, and
+//! exceptions per folder. For a file, the exception of the nearest folder that names its language
+//! wins, then the default for its language, then the intention's own `adapter` when it declares
+//! that language. The languages are those of [`FileType`]; each adapter named must declare the
+//! language it is given ([`Codebase::assemble`] refuses it with its line), so that a file is
+//! routed to at most one adapter and that adapter covers it. A folder is written from the root of
+//! the repository, with `/` between names and no `.`, `..` or trailing `/`.
+//!
+//! ```toml
+//! [intentions.lint.default]
+//! rust = "clippy"
+//! typescript = "oxlint"
+//!
+//! [intentions.lint.folders."packages/ui"]
+//! typescript = "biome"
+//! ```
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,7 +42,8 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::adapter::{Adapter, RequestError};
-use crate::toml_path::{a_value, intention_path, shape_error};
+use crate::filetype::FileType;
+use crate::toml_path::{a_value, intention_path, shape_error, toml_key};
 
 /// The folder, at the root of a repository, that holds the files of Codebase.
 pub const FOLDER: &str = ".codebase";
@@ -97,11 +115,26 @@ impl Default for Limits {
     }
 }
 
-/// The adapter named for an intention, and where the configuration names it.
+/// An adapter name, and the line where the configuration writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Binding {
+struct Named {
     adapter: String,
     line: usize,
+}
+
+/// What the configuration says of one intention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Binding {
+    /// The adapter the intention names alone, which `codebase lint` runs.
+    adapter: Option<Named>,
+    defaults: BTreeMap<FileType, Named>,
+    folders: BTreeMap<String, Exceptions>,
+}
+
+/// The adapters one folder names, per language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Exceptions {
+    languages: BTreeMap<FileType, Named>,
 }
 
 /// Why a configuration is refused, with the line where the problem is when it has one.
@@ -158,9 +191,17 @@ struct LimitsDocument {
 
 // `expecting` keeps the name of this type out of the parser's messages.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, expecting = "a table with `adapter`")]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a table with `adapter`, `default` or `folders`"
+)]
 struct IntentionDocument {
-    adapter: Spanned<String>,
+    #[serde(default)]
+    adapter: Option<Spanned<String>>,
+    #[serde(default)]
+    default: Option<BTreeMap<Spanned<String>, Spanned<String>>>,
+    #[serde(default)]
+    folders: Option<BTreeMap<Spanned<String>, BTreeMap<Spanned<String>, Spanned<String>>>>,
 }
 
 impl Config {
@@ -187,21 +228,64 @@ impl Config {
                     message: "`intentions` has an intention with a blank name".to_owned(),
                 });
             }
-            let adapter = table.into_inner().adapter;
-            let line = line_of(source, &adapter.span());
-            let adapter = adapter.into_inner();
-            if !is_adapter_name(&adapter) {
-                let path = intention_path(&name);
+            let path = intention_path(&name);
+            let table = table.into_inner();
+            let adapter = match table.adapter {
+                Some(adapter) => Some(named(source, &format!("{path}.adapter"), adapter)?),
+                None => None,
+            };
+            let mut defaults = BTreeMap::new();
+            let default_path = format!("{path}.default");
+            for (language, adapter) in table.default.unwrap_or_default() {
+                let language = language_key(source, &default_path, &language)?;
+                let adapter = named(source, &format!("{default_path}.{language}"), adapter)?;
+                defaults.insert(language, adapter);
+            }
+            let mut folders = BTreeMap::new();
+            for (folder, written) in table.folders.unwrap_or_default() {
+                let folder_line = line_of(source, &folder.span());
+                let folder = folder.into_inner();
+                let folder_path = format!("{path}.folders.{}", toml_key(&folder));
+                if let Some(problem) = folder_problem(&folder) {
+                    return Err(ConfigError {
+                        line: Some(folder_line),
+                        message: format!("`{folder_path}` is not a folder: {problem}"),
+                    });
+                }
+                if written.is_empty() {
+                    return Err(ConfigError {
+                        line: Some(folder_line),
+                        message: format!(
+                            "`{folder_path}` names no language: give an adapter per language, \
+                             such as rust = \"clippy\""
+                        ),
+                    });
+                }
+                let mut languages = BTreeMap::new();
+                for (language, adapter) in written {
+                    let language = language_key(source, &folder_path, &language)?;
+                    let adapter = named(source, &format!("{folder_path}.{language}"), adapter)?;
+                    languages.insert(language, adapter);
+                }
+                folders.insert(folder, Exceptions { languages });
+            }
+            if adapter.is_none() && defaults.is_empty() && folders.is_empty() {
                 return Err(ConfigError {
                     line: Some(line),
                     message: format!(
-                        "`{path}.adapter` is `{adapter}`, which is not an adapter name: \
-                         use letters, digits, `-`, `_` or `.`, not first, since the adapter is \
-                         read from {FOLDER}/{ADAPTERS_FOLDER}/<adapter>.{ADAPTER_EXTENSION}"
+                        "`{path}` names no adapter: give `adapter`, or `default` and `folders` \
+                         with an adapter per language"
                     ),
                 });
             }
-            intentions.insert(name, Binding { adapter, line });
+            intentions.insert(
+                name,
+                Binding {
+                    adapter,
+                    defaults,
+                    folders,
+                },
+            );
         }
         let mut limits = Limits::default();
         if let Some(document) = document.limits {
@@ -226,29 +310,99 @@ impl Config {
         self.limits
     }
 
-    /// Each intention and the name of the adapter that serves it, in intention order.
+    /// Each intention that names an adapter alone and that adapter, in intention order.
     pub fn intentions(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.intentions
-            .iter()
-            .map(|(name, binding)| (name.as_str(), binding.adapter.as_str()))
+        self.intentions.iter().filter_map(|(name, binding)| {
+            binding
+                .adapter
+                .as_ref()
+                .map(|named| (name.as_str(), named.adapter.as_str()))
+        })
     }
 
-    /// The name of the adapter that serves the intention, if the configuration names one.
+    /// Every intention the configuration names, in name order, whether it names an adapter
+    /// alone, defaults, exceptions or several of them.
+    pub fn intention_names(&self) -> impl Iterator<Item = &str> {
+        self.intentions.keys().map(String::as_str)
+    }
+
+    /// The name of the adapter the intention names alone, if it names one. It is what
+    /// `codebase lint` runs; the defaults and exceptions are read by routing.
     #[must_use]
     pub fn adapter_for(&self, intention: &str) -> Option<&str> {
         self.intentions
             .get(intention)
-            .map(|binding| binding.adapter.as_str())
+            .and_then(|binding| binding.adapter.as_ref())
+            .map(|named| named.adapter.as_str())
+    }
+
+    /// The default adapter of each language of the intention, in the order of the vocabulary.
+    pub fn defaults(&self, intention: &str) -> impl Iterator<Item = (FileType, &str)> {
+        self.intentions
+            .get(intention)
+            .into_iter()
+            .flat_map(|binding| &binding.defaults)
+            .map(|(language, named)| (*language, named.adapter.as_str()))
+    }
+
+    /// The exceptions of the intention as folder, language and adapter, in folder order and,
+    /// within a folder, in the order of the vocabulary.
+    pub fn exceptions(&self, intention: &str) -> impl Iterator<Item = (&str, FileType, &str)> {
+        self.intentions
+            .get(intention)
+            .into_iter()
+            .flat_map(|binding| &binding.folders)
+            .flat_map(|(folder, exceptions)| {
+                exceptions.languages.iter().map(move |(language, named)| {
+                    (folder.as_str(), *language, named.adapter.as_str())
+                })
+            })
     }
 
     /// The names of the adapters the configuration uses, each once, in name order.
     pub fn adapters(&self) -> impl Iterator<Item = &str> {
         self.intentions
             .values()
-            .map(|binding| binding.adapter.as_str())
+            .flat_map(Binding::names)
+            .map(|named| named.adapter.as_str())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
     }
+}
+
+impl Binding {
+    /// Every adapter name the binding writes, with its line, in no set order.
+    fn names(&self) -> impl Iterator<Item = &Named> {
+        self.adapter.iter().chain(self.defaults.values()).chain(
+            self.folders
+                .values()
+                .flat_map(|exceptions| exceptions.languages.values()),
+        )
+    }
+}
+
+/// The adapter of `named`, taken from `given` the first time it is used, checked to carry the
+/// name it is used under.
+fn fetch<'a>(
+    adapters: &'a mut BTreeMap<String, Adapter>,
+    given: &mut BTreeMap<String, Adapter>,
+    named: &Named,
+) -> Result<&'a Adapter, AssembleError> {
+    let missing = || AssembleError::Missing {
+        adapter: named.adapter.clone(),
+        line: named.line,
+    };
+    if !adapters.contains_key(&named.adapter) {
+        let adapter = given.remove(&named.adapter).ok_or_else(missing)?;
+        if adapter.name() != named.adapter {
+            return Err(AssembleError::NameMismatch {
+                expected: named.adapter.clone(),
+                found: adapter.name().to_owned(),
+            });
+        }
+        adapters.insert(named.adapter.clone(), adapter);
+    }
+    adapters.get(&named.adapter).ok_or_else(missing)
 }
 
 /// A configuration together with the adapters it names, checked against each other.
@@ -308,32 +462,35 @@ impl Codebase {
     ) -> Result<Self, AssembleError> {
         let mut adapters = BTreeMap::new();
         for (intention, binding) in &config.intentions {
-            let adapter = match adapters.get(&binding.adapter) {
-                Some(adapter) => adapter,
-                None => {
-                    let Some(adapter) = given.remove(&binding.adapter) else {
-                        return Err(AssembleError::Missing {
-                            adapter: binding.adapter.clone(),
-                            line: binding.line,
-                        });
-                    };
-                    if adapter.name() != binding.adapter {
-                        return Err(AssembleError::NameMismatch {
-                            expected: binding.adapter.clone(),
-                            found: adapter.name().to_owned(),
-                        });
-                    }
-                    adapters.entry(binding.adapter.clone()).or_insert(adapter)
+            let languages = binding
+                .folders
+                .values()
+                .flat_map(|exceptions| &exceptions.languages);
+            let uses = binding
+                .adapter
+                .iter()
+                .map(|named| (named, None))
+                .chain(
+                    binding
+                        .defaults
+                        .iter()
+                        .map(|(language, named)| (named, Some(*language))),
+                )
+                .chain(languages.map(|(language, named)| (named, Some(*language))));
+            for (named, language) in uses {
+                let adapter = fetch(&mut adapters, &mut given, named)?;
+                // The check of the adapter, with no capability: only that it serves the
+                // intention, and declares the language it is given. What a request needs is
+                // checked when it is made.
+                match language {
+                    None => adapter.require(intention, &[]).map(drop),
+                    Some(language) => adapter.require_language(intention, language),
                 }
-            };
-            // The capability check of the adapter, with no capability: only that it serves
-            // the intention. What a request needs is checked when it is made.
-            adapter
-                .require(intention, &[])
                 .map_err(|source| AssembleError::NotServed {
-                    line: binding.line,
+                    line: named.line,
                     source,
                 })?;
+            }
         }
         Ok(Self { config, adapters })
     }
@@ -344,6 +501,12 @@ impl Codebase {
         &self.config
     }
 
+    /// The adapter of that name, if the configuration uses it.
+    #[must_use]
+    pub fn adapter(&self, name: &str) -> Option<&Adapter> {
+        self.adapters.get(name)
+    }
+
     /// The adapter that serves the intention, if the configuration names one. A request still
     /// goes through [`Adapter::require`] for the capabilities it needs.
     #[must_use]
@@ -352,6 +515,64 @@ impl Codebase {
             .adapter_for(intention)
             .and_then(|name| self.adapters.get(name))
     }
+}
+
+/// An adapter name of the configuration at `path`, checked to be one.
+fn named(source: &str, path: &str, adapter: Spanned<String>) -> Result<Named, ConfigError> {
+    let line = line_of(source, &adapter.span());
+    let adapter = adapter.into_inner();
+    if is_adapter_name(&adapter) {
+        return Ok(Named { adapter, line });
+    }
+    Err(ConfigError {
+        line: Some(line),
+        message: format!(
+            "`{path}` is `{adapter}`, which is not an adapter name: \
+             use letters, digits, `-`, `_` or `.`, not first, since the adapter is \
+             read from {FOLDER}/{ADAPTERS_FOLDER}/<adapter>.{ADAPTER_EXTENSION}"
+        ),
+    })
+}
+
+/// The language a key of `table` (the path of a `default` or a folder) names.
+fn language_key(
+    source: &str,
+    table: &str,
+    language: &Spanned<String>,
+) -> Result<FileType, ConfigError> {
+    FileType::from_name(language.get_ref()).ok_or_else(|| ConfigError {
+        line: Some(line_of(source, &language.span())),
+        message: format!(
+            "`{table}` has the unknown language `{}`: use one of {}",
+            language.get_ref(),
+            FileType::ALL
+                .iter()
+                .map(|known| format!("`{known}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    })
+}
+
+/// Why a folder of an exception cannot name a folder of the repository, if it cannot: it is
+/// written from the root, with `/`, and each name is a real one.
+fn folder_problem(folder: &str) -> Option<&'static str> {
+    if folder.trim().is_empty() {
+        return Some("it is blank");
+    }
+    if folder.contains('\\') {
+        return Some("write it with `/` between folder names, not `\\`");
+    }
+    if folder.starts_with('/') || folder.ends_with('/') {
+        return Some("write it from the root of the repository, with no `/` at either end");
+    }
+    if folder
+        .split('/')
+        .any(|part| part.trim().is_empty() || part == "." || part == "..")
+    {
+        return Some("it has an empty, `.` or `..` name: use the folder's real path");
+    }
+    None
 }
 
 /// Whether the name can name a file of the adapters' folder on every system: no separator, no

@@ -45,7 +45,7 @@ pub(crate) fn intention_path(name: &str) -> String {
 }
 
 /// A key as TOML writes it: bare when it can be, quoted and escaped otherwise.
-fn toml_key(key: &str) -> String {
+pub(crate) fn toml_key(key: &str) -> String {
     let bare = !key.is_empty()
         && key
             .chars()
