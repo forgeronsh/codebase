@@ -1,0 +1,174 @@
+use std::collections::BTreeMap;
+
+use super::{AssembleError, Codebase, Config, ConfigError};
+use crate::adapter::Adapter;
+
+const CONFIG: &str = r#"
+[intentions.lint]
+adapter = "oxlint"
+
+[intentions.format]
+adapter = "oxfmt"
+"#;
+
+const OXLINT: &str = r#"
+name = "oxlint"
+provider = "oxlint"
+executable = "oxlint"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check", "position", "rule"]
+check = ["--format=json"]
+"#;
+
+const OXFMT: &str = r#"
+name = "oxfmt"
+provider = "oxfmt"
+executable = "oxfmt"
+
+[intentions.format]
+output = "lines"
+capabilities = ["check", "fix"]
+check = ["--check"]
+fix = ["--write"]
+"#;
+
+fn config_err(source: &str) -> ConfigError {
+    match Config::parse(source) {
+        Ok(config) => panic!("expected a refusal, parsed {config:?}"),
+        Err(error) => error,
+    }
+}
+
+fn adapters(sources: &[(&str, &str)]) -> BTreeMap<String, Adapter> {
+    sources
+        .iter()
+        .map(|(name, source)| ((*name).to_owned(), Adapter::parse(source).unwrap()))
+        .collect()
+}
+
+#[test]
+fn parses_which_adapter_serves_which_intention() {
+    let config = Config::parse(CONFIG).unwrap();
+    assert_eq!(
+        config.intentions().collect::<Vec<_>>(),
+        [("format", "oxfmt"), ("lint", "oxlint")]
+    );
+    assert_eq!(config.adapter_for("lint"), Some("oxlint"));
+    assert_eq!(config.adapter_for("test"), None);
+    assert_eq!(config.adapters().collect::<Vec<_>>(), ["oxfmt", "oxlint"]);
+}
+
+#[test]
+fn an_empty_configuration_serves_nothing() {
+    let config = Config::parse("").unwrap();
+    assert_eq!(config.intentions().count(), 0);
+}
+
+#[test]
+fn a_syntax_error_names_its_line() {
+    let error = config_err("[intentions.lint]\nadapter = \"oxlint\"\nadapter = = 3\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+    assert!(error.to_string().starts_with("line 3: "), "{error}");
+}
+
+#[test]
+fn an_unknown_field_names_its_line_and_the_field() {
+    let error = config_err("[intentions.lint]\nadapter = \"oxlint\"\nprovider = \"x\"\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+    assert!(error.message().contains("provider"), "{error}");
+}
+
+#[test]
+fn a_missing_adapter_field_is_refused() {
+    let error = config_err("\n[intentions.lint]\n");
+    assert_eq!(error.line(), Some(2), "{error}");
+    assert!(error.message().contains("adapter"), "{error}");
+}
+
+#[test]
+fn an_adapter_name_that_is_not_a_file_name_is_refused_at_its_line() {
+    for name in ["", " ", "../oxlint", "a/b", "a\\\\b", ".hidden", "ox lint"] {
+        let source = format!("[intentions.lint]\n\nadapter = \"{name}\"\n");
+        let error = config_err(&source);
+        assert_eq!(error.line(), Some(3), "{name}: {error}");
+        assert!(
+            error.message().contains("intentions.lint.adapter"),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn crlf_line_endings_count_lines_the_same() {
+    let error = config_err("[intentions.lint]\r\nadapter = \"oxlint\"\r\nother = 1\r\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+}
+
+#[test]
+fn assembles_the_adapters_the_configuration_names() {
+    let config = Config::parse(CONFIG).unwrap();
+    let codebase =
+        Codebase::assemble(config, adapters(&[("oxlint", OXLINT), ("oxfmt", OXFMT)])).unwrap();
+    assert_eq!(
+        codebase.adapter_for("lint").map(Adapter::name),
+        Some("oxlint")
+    );
+    assert_eq!(
+        codebase.adapter_for("format").map(Adapter::name),
+        Some("oxfmt")
+    );
+    assert!(codebase.adapter_for("test").is_none());
+}
+
+#[test]
+fn swapping_a_provider_is_changing_the_configuration() {
+    const ESLINT: &str = r#"
+name = "eslint"
+provider = "eslint"
+executable = "eslint"
+
+[intentions.lint]
+output = "sarif"
+capabilities = ["check"]
+check = ["--format", "sarif"]
+"#;
+    let config = Config::parse("[intentions.lint]\nadapter = \"eslint\"\n").unwrap();
+    let codebase = Codebase::assemble(config, adapters(&[("eslint", ESLINT)])).unwrap();
+    assert_eq!(
+        codebase.adapter_for("lint").map(Adapter::provider),
+        Some("eslint")
+    );
+}
+
+#[test]
+fn an_adapter_that_is_not_given_is_refused_at_its_line() {
+    let config = Config::parse(CONFIG).unwrap();
+    let error = Codebase::assemble(config, adapters(&[("oxlint", OXLINT)])).unwrap_err();
+    assert!(
+        matches!(&error, AssembleError::Missing { adapter, line: 6 } if adapter == "oxfmt"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_adapter_whose_name_differs_from_its_file_is_refused() {
+    let config = Config::parse("[intentions.lint]\nadapter = \"lint\"\n").unwrap();
+    let error = Codebase::assemble(config, adapters(&[("lint", OXLINT)])).unwrap_err();
+    assert!(
+        matches!(&error, AssembleError::NameMismatch { expected, found } if expected == "lint" && found == "oxlint"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_adapter_that_does_not_serve_its_intention_is_refused_at_its_line() {
+    let config = Config::parse("[intentions.format]\nadapter = \"oxlint\"\n").unwrap();
+    let error = Codebase::assemble(config, adapters(&[("oxlint", OXLINT)])).unwrap_err();
+    assert!(
+        matches!(&error, AssembleError::NotServed { line: 2, .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("format"), "{error}");
+}

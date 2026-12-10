@@ -1,4 +1,6 @@
 # What `cargo deny check` accepts: no yanked crate, no GPL, AGPL or LGPL.
+# The `[licenses] allow` list is also the `allow-licenses` list of
+# .github/dependency-review-config.yml, the dependency review's register: change both together.
 
 [graph]
 all-features = false
