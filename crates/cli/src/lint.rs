@@ -75,6 +75,12 @@ enum LintError {
         Path::new(FOLDER).join(CONFIG_FILE).display()
     )]
     NoAdapter,
+    #[error(
+        "adapter `{adapter}` is the only one for `{INTENTION}` and takes a list of files, but it \
+         declares no `languages` for it, so no file is routed to it: add `languages` to {}",
+        adapter_file(adapter).display()
+    )]
+    NoLanguages { adapter: String },
     #[error("the adapter `{0}` is routed files but was not loaded")]
     NotLoaded(String),
     #[error(transparent)]
@@ -234,6 +240,18 @@ fn plan(codebase: &Codebase) -> Result<Plan<'_>, LintError> {
     match codebase.adapter_for(INTENTION) {
         Some(adapter) if !routes && scope_of(adapter) == Some(Scope::Workspace) => {
             Ok(Plan::Single(adapter))
+        }
+        // Named alone, it covers only the languages it declares: with none, nothing would run
+        // and the run would pass.
+        Some(adapter)
+            if !routes
+                && adapter
+                    .intention(INTENTION)
+                    .is_some_and(|served| served.languages().next().is_none()) =>
+        {
+            Err(LintError::NoLanguages {
+                adapter: adapter.name().to_owned(),
+            })
         }
         Some(_) => Ok(Plan::Routed),
         None if routes => Ok(Plan::Routed),

@@ -46,7 +46,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 A hook is an executable of `.codebase/hooks/` that runs around an intention. Only `lint` has hooks so far: `.codebase/hooks/lint.before` and `.codebase/hooks/lint.after`, one of each at most. On Windows the file carries `.exe` (`lint.before.exe`); a script needs a small launcher. A hook runs directly, never through a shell, with no argument, in the repository's root, and exchanges JSON: what it receives is on its stdin, its answer on its stdout. It runs under the same [limits](#limits-of-a-run) as a provider, and its whole process group is stopped at the timeout (on Unix).
 
-When the repository has a hook, the run has a selection: the files [discovery](#projects) lists, so those git does not ignore. Without a hook nothing is listed and nothing is filtered.
+When the repository has a hook, or the intention is routed (see [Several providers in one lint](#several-providers-in-one-lint)), the run has a selection: the files [discovery](#projects) lists, so those git does not ignore. Without either, nothing is listed and nothing is filtered. The hooks check against the selection, not against the routes: an `after` hook may add a finding on any file of the selection, even one that is uncovered or routed to another provider.
 
 - `before` receives `{"schema": "codebase.hook/v1", "hook": "before", "intention": "lint", "files": [...]}`, the selection as paths relative to the root with `/`. It answers a JSON object: `{}` changes nothing, `{"files": [...]}` narrows the selection to a subset of what it received. A file it did not receive, or any other key, is an invalid answer. Whatever the selection, the findings of files outside it never reach the result, even when the provider checked them.
 - `after` receives the result as `--json` prints it (`codebase.diagnostics/v1`) and answers a document of the same schema. Codebase takes only its `diagnostics`, checks them as it checks a provider's output (a path relative to the root and under it, a position that can exist; a field of a finding it does not know is ignored, since the schema may gain fields), drops those on files outside the selection, and recomputes everything else: the summary, `ok` and the exit code. A fix with an edit on a file outside the selection is dropped, the finding kept. An `after` hook can turn the errors of a rule into warnings, and the run then passes; setting `ok` to true, or rewriting the summary, changes nothing.
@@ -128,18 +128,6 @@ Listing files runs no program the repository chose. Checked against the document
 
 Discovery clears the variables that point git at a repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`): a git hook that runs Codebase sets them for its own repository, and git must find the root's. It lets the caller's configuration through: `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`, `HOME` and `XDG_CONFIG_HOME`. They are the caller's choice, not the repository's, and can change what is listed (excludes, `core.worktree`), but not start a program: the `-c` above still wins over them. Projects inside submodules are not discovered: `git ls-files` does not enter them.
 
-## Contributing
-
-Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.
-
-## Security
-
-Found a vulnerability? Do not open a public issue: report it privately as the [security policy](SECURITY.md) explains.
-
-## License
-
-Apache-2.0. See [LICENSE](LICENSE).
-
 ## Several providers in one lint
 
 A routed `codebase lint` lists the files git does not ignore (narrowed by the `before` hook, if any), routes them as above, runs each adapter that got at least one file exactly once, in name order, and merges what they found into one result: one document, one terminal view, one exit code. A repository with two Rust crates and three TypeScript projects costs one run of the Rust provider and one of the TypeScript provider, not five.
@@ -164,10 +152,22 @@ languages = ["typescript", "javascript"]
 ```
 
 - `scope = "workspace"` (the default) runs the provider at the root, once, with the `check` arguments and no file list. Its findings still count only on the files routed to it.
-- `scope = "files"` runs the provider at the root, once, with every file routed to it: the argument `{files}` is replaced by the paths, relative to the root, one argument each. The adapter must declare the capability `files`, hold `{files}` once as a whole argument, and put the argument `--` right before it, so that a file named like an option is never read as one. A file-scoped adapter named alone is routed too.
+- `scope = "files"` runs the provider at the root, once, with every file routed to it: the argument `{files}` is replaced by the paths, relative to the root, one argument each. The adapter must declare the capability `files`, hold `{files}` once as a whole argument, and put the argument `--` right before it, so that a file named like an option is never read as one. A file-scoped adapter named alone is routed too, and must declare `languages`: without them no file is routed to it, and lint is refused (exit `2`) rather than passing with nothing checked.
 
 A provider's output is not trusted: a finding counts only when its file is one of those routed to the provider that reported it. A finding on a file routed to another provider, on a file no provider covers, or on a file outside the selection is dropped. A finding with no file is kept.
 
-The files no provider covers are listed by type, in the JSON document (`uncovered`) and in the terminal view (`no provider for markdown: 1 file`). A file whose name has no known type is listed with the type `unknown`. They change neither `ok` nor the exit code.
+The files no provider covers are listed. The JSON document has `uncovered`, one entry per file with its `path` and its `file_type`, ordered by path; the terminal view groups them by type (`no provider for markdown: 1 file`). A file whose name has no known type is listed with the type `unknown`. They change neither `ok` nor the exit code.
 
 If one provider gives no result (a crash, a timeout, output that cannot be read), lint gives none for the run: exit `2`, nothing on stdout, and an error that names its adapter, even if another provider had already finished. Providers run one after the other.
+
+## Contributing
+
+Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.
+
+## Security
+
+Found a vulnerability? Do not open a public issue: report it privately as the [security policy](SECURITY.md) explains.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
