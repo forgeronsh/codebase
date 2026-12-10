@@ -8,7 +8,8 @@
 //! that shape and is written by the code: `CODEBASE_GOLDEN=write cargo test -p codebase-core
 //! --test report` creates the file of a new version, and adds new paths to the file of the current
 //! one. Nothing else is ever written: a path or a type taken away, or a new type on a path that
-//! exists, needs a new version.
+//! exists, needs a new version. The range of an integer is not part of the shape: the contract
+//! leaves an integer's sign and width free within a version (see `json.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

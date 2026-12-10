@@ -7,6 +7,10 @@
 //! lines and columns start at 1 and count Unicode scalar values. No timestamp and no absolute path:
 //! the same result gives the same document.
 //!
+//! An integer field is a JSON integer, and that is all the contract holds of it: its sign and its
+//! width (the `format`, `minimum` and `maximum` the schema derives from the Rust type) may change
+//! within a version, so a reader must not rely on them. JSON numbers carry no width.
+//!
 //! The version is that of the family (decision CB-35): every command that returns diagnostics
 //! (lint, later static analysis and security) writes this one shape. [`schema`] gives its JSON
 //! Schema, derived from the types that write it.
@@ -40,7 +44,8 @@ pub fn schema() -> serde_json::Value {
         .to_value()
 }
 
-/// A diagnostics result for an agent.
+/// A diagnostics result for an agent. An integer field's sign and width may change within a
+/// version: only its being an integer is part of the contract.
 #[derive(Serialize, JsonSchema)]
 #[schemars(title = "codebase.diagnostics/v1")]
 struct Document<'a> {
