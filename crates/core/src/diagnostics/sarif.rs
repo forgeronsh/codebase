@@ -256,11 +256,13 @@ fn read_fix(fix: SarifFix, run: usize, result: usize) -> Result<Fix, SarifError>
 }
 
 /// Percent-encodes every byte but the unreserved characters of RFC 3986 and `/`, so that any
-/// path is a valid URI reference (no scheme read from `C:`, no fragment from `#`).
+/// path is a valid URI reference (no scheme read from `C:`, no fragment from `#`). A leading `/`
+/// is encoded too: `//host/x` would name a host, and `/x` a file outside the root.
 fn encode_uri(path: &str) -> String {
     let mut uri = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+    for (index, byte) in path.bytes().enumerate() {
+        let slash_kept = byte == b'/' && index > 0;
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') || slash_kept {
             uri.push(char::from(byte));
         } else {
             uri.push_str(&format!("%{byte:02X}"));
