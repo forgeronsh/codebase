@@ -309,3 +309,35 @@ fn ids_differ_across_providers() {
     ids.sort_unstable();
     assert_eq!(ids, ["biome:eqeqeq:a.ts:1:3", "oxlint:eqeqeq:a.ts:1:3"]);
 }
+
+#[test]
+fn the_quiet_view_shows_warnings_as_warnings() {
+    // CB-35: warnings alone pass, and every view says warning, never error, for them.
+    let at = Location::file("a.ts").region(Region::line(n(1)).column(n(3)));
+    let report = Report::new(
+        "0.0.0",
+        vec![
+            Diagnostic::new("oxlint", "no-console", Severity::Warning, "console").at(at.clone()),
+            Diagnostic::new("biome", "noVar", Severity::Warning, "var").at(at),
+        ],
+    );
+    assert!(report.ok());
+    assert_eq!(report.exit_code(), 0);
+    let plain = render(&report, Mode::Quiet, PLAIN).stdout;
+    assert_eq!(plain.lines().count(), 2, "{plain}");
+    assert!(
+        plain
+            .lines()
+            .all(|line| line.contains(": warning[") && !line.contains("error")),
+        "{plain}"
+    );
+    // In colour, a warning is yellow and nothing is red.
+    let coloured = render(&report, Mode::Quiet, COLOR).stdout;
+    assert!(coloured.contains("\u{1b}[33mwarning["), "{coloured:?}");
+    assert!(!coloured.contains("\u{1b}[31m") && !coloured.contains("\u{1b}[1;31m"));
+    let json: serde_json::Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+    assert_eq!(
+        (json["ok"].clone(), json["exit"].clone()),
+        (true.into(), 0.into())
+    );
+}

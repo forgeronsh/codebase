@@ -229,7 +229,7 @@ fn the_document_fits_the_shape_of_its_types() {
     let outside: Vec<String> = pairs(&document_shape(&document()))
         .filter(|(path, kind)| {
             allowed.get(*path).is_none_or(|kinds| {
-                !kinds.contains(*kind) && !(*kind == "integer" && kinds.contains("number"))
+                !(kinds.contains(*kind) || *kind == "integer" && kinds.contains("number"))
             })
         })
         .map(|(path, kind)| format!("{path}: {kind}"))
