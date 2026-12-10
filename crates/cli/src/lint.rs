@@ -3,23 +3,24 @@
 //! Exit codes, whatever the provider: 0 when the result passes (no finding, or warnings only,
 //! decision CB-35), 1 when it holds an error, 2 when Codebase could not give a result (a usage
 //! or configuration error, an adapter that does not declare `check`, a provider that cannot be
-//! found, did not end normally, or printed what cannot be read in full). With 2, stdout is empty
-//! and the error is on stderr.
+//! found, did not end normally, passed the timeout or the output limit of `[limits]`, or printed
+//! what cannot be read in full). With 2, stdout is empty and the error is on stderr.
 
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use codebase_core::adapter::{Adapter, Capability, RequestError};
-use codebase_core::config::{ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, FOLDER};
+use codebase_core::config::{ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, FOLDER, Limits};
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::Report;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::output::{self, OutputError, Status};
 
 use crate::repository::{self, LoadError};
+use crate::runner::{self, RunError};
 
 /// The intention this command serves.
 const INTENTION: &str = "lint";
@@ -62,6 +63,41 @@ enum LintError {
         command: String,
         source: std::io::Error,
     },
+    #[error(
+        "adapter `{adapter}` ran `{command}`, which {}; it was stopped: raise \
+         `limits.timeout_seconds` in {} if it needs longer",
+        if *exited {
+            format!(
+                "exited, but a process it started kept its output open past the timeout of \
+                 {seconds} s"
+            )
+        } else {
+            format!("did not end within the timeout of {seconds} s")
+        },
+        config_file().display()
+    )]
+    Timeout {
+        adapter: String,
+        command: String,
+        seconds: u64,
+        exited: bool,
+    },
+    #[error(
+        "adapter `{adapter}` ran `{command}`, which printed more than the output limit of \
+         {mib} MiB on stdout; it was stopped: raise `limits.output_mib` in {}",
+        config_file().display()
+    )]
+    OutputLimit {
+        adapter: String,
+        command: String,
+        mib: u64,
+    },
+    #[error("adapter `{adapter}`: `{command}` cannot be followed: {source}")]
+    Follow {
+        adapter: String,
+        command: String,
+        source: std::io::Error,
+    },
     #[error("adapter `{adapter}` ran `{command}`, which {source}{stderr}")]
     Output {
         adapter: String,
@@ -99,7 +135,7 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
         .codebase
         .adapter_for(INTENTION)
         .ok_or(LintError::NoAdapter)?;
-    let report = check(&loaded.root, adapter)?;
+    let report = check(&loaded.root, adapter, loaded.codebase.config().limits())?;
     let code = report.exit_code();
     if json {
         let document = to_json(&report).map_err(|error| LintError::Json(error.to_string()))?;
@@ -116,37 +152,55 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
     Ok(code)
 }
 
-/// Runs the provider with the `check` arguments, reads all it printed, and makes the result.
-fn check(root: &Path, adapter: &Adapter) -> Result<Report, LintError> {
+/// Runs the provider with the `check` arguments within the limits, reads what it printed, and
+/// makes the result.
+fn check(root: &Path, adapter: &Adapter, limits: Limits) -> Result<Report, LintError> {
     let granted = adapter.require(INTENTION, &[Capability::Check])?;
     // `require` granted `check`, so its arguments are there; an empty list would be refused
     // by the adapter's parser.
     let args = granted.check_args().unwrap_or_default();
     let command = command_line(adapter.executable(), args);
     let started = Instant::now();
-    let output = Command::new(adapter.executable())
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|source| {
-            if source.kind() == std::io::ErrorKind::NotFound {
-                LintError::NotFound {
-                    adapter: adapter.name().to_owned(),
-                    command: command.clone(),
-                    executable: adapter.executable().to_owned(),
-                    file: adapter_file(adapter.name()).display().to_string(),
-                }
-            } else {
-                LintError::Start {
-                    adapter: adapter.name().to_owned(),
-                    command: command.clone(),
-                    source,
-                }
+    let mut provider = Command::new(adapter.executable());
+    provider.args(args).current_dir(root);
+    let bounds = runner::Limits {
+        timeout: limits.timeout(),
+        output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
+    };
+    let name = || adapter.name().to_owned();
+    let output = runner::run(provider, bounds).map_err(|error| match error {
+        RunError::Start(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            LintError::NotFound {
+                adapter: name(),
+                command: command.clone(),
+                executable: adapter.executable().to_owned(),
+                file: adapter_file(adapter.name()).display().to_string(),
             }
-        })?;
+        }
+        RunError::Start(source) => LintError::Start {
+            adapter: name(),
+            command: command.clone(),
+            source,
+        },
+        RunError::TimedOut { exited } => LintError::Timeout {
+            adapter: name(),
+            command: command.clone(),
+            seconds: limits.timeout_seconds(),
+            exited,
+        },
+        RunError::OutputLimit => LintError::OutputLimit {
+            adapter: name(),
+            command: command.clone(),
+            mib: limits.output_mib(),
+        },
+        RunError::Io(source) => LintError::Follow {
+            adapter: name(),
+            command: command.clone(),
+            source,
+        },
+    })?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let status = output.status.code().map_or(Status::Killed, Status::Exited);
+    let status = output.code.map_or(Status::Killed, Status::Exited);
     let findings = output::read(granted.output(), adapter.provider(), status, &output.stdout)
         .map_err(|source| LintError::Output {
             adapter: adapter.name().to_owned(),
@@ -187,6 +241,10 @@ fn command_line(executable: &str, args: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn config_file() -> PathBuf {
+    Path::new(FOLDER).join(CONFIG_FILE)
 }
 
 fn adapter_file(name: &str) -> PathBuf {

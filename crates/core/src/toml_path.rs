@@ -28,7 +28,7 @@ pub(crate) fn shape_error(source: &str, fields: &str) -> Option<String> {
 }
 
 /// The TOML type of a value, with its article, for a message.
-fn a_value(value: &toml::Value) -> String {
+pub(crate) fn a_value(value: &toml::Value) -> String {
     let kind = value.type_str();
     let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
         "an"

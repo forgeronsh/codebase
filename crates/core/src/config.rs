@@ -9,17 +9,23 @@
 //! ```toml
 //! [intentions.lint]
 //! adapter = "oxlint"
+//!
+//! # Optional: the limits of a provider's run, here at their defaults.
+//! [limits]
+//! timeout_seconds = 300
+//! output_mib = 32
 //! ```
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::time::Duration;
 
 use serde::Deserialize;
 use toml::Spanned;
 
 use crate::adapter::{Adapter, RequestError};
-use crate::toml_path::{intention_path, shape_error};
+use crate::toml_path::{a_value, intention_path, shape_error};
 
 /// The folder, at the root of a repository, that holds the files of Codebase.
 pub const FOLDER: &str = ".codebase";
@@ -34,6 +40,61 @@ pub const ADAPTER_EXTENSION: &str = "toml";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     intentions: BTreeMap<String, Binding>,
+    limits: Limits,
+}
+
+/// The limits of a provider's run: past its timeout or its output limit, the run is stopped
+/// and gives no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    timeout_seconds: u64,
+    output_mib: u64,
+}
+
+impl Limits {
+    /// The timeout, in seconds, when the configuration sets none: long enough for a full lint
+    /// of a large repository, short enough that a hung provider is noticed.
+    pub const DEFAULT_TIMEOUT_SECONDS: u64 = 300;
+    /// The output limit, in mebibytes, when the configuration sets none: far above what a
+    /// linter prints for thousands of findings, far below what parsing it could not hold.
+    pub const DEFAULT_OUTPUT_MIB: u64 = 32;
+    /// The largest timeout the configuration accepts, in seconds: a day.
+    pub const MAX_TIMEOUT_SECONDS: u64 = 86_400;
+    /// The largest output limit the configuration accepts, in mebibytes.
+    pub const MAX_OUTPUT_MIB: u64 = 4096;
+
+    /// How long a run may take.
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds)
+    }
+
+    /// The timeout in whole seconds, as the configuration writes it.
+    #[must_use]
+    pub const fn timeout_seconds(&self) -> u64 {
+        self.timeout_seconds
+    }
+
+    /// The most bytes a run may print on stdout.
+    #[must_use]
+    pub const fn output_bytes(&self) -> u64 {
+        self.output_mib * 1024 * 1024
+    }
+
+    /// The output limit in mebibytes, as the configuration writes it.
+    #[must_use]
+    pub const fn output_mib(&self) -> u64 {
+        self.output_mib
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            timeout_seconds: Self::DEFAULT_TIMEOUT_SECONDS,
+            output_mib: Self::DEFAULT_OUTPUT_MIB,
+        }
+    }
 }
 
 /// The adapter named for an intention, and where the configuration names it.
@@ -80,6 +141,19 @@ impl std::error::Error for ConfigError {}
 struct Document {
     #[serde(default)]
     intentions: BTreeMap<Spanned<String>, Spanned<IntentionDocument>>,
+    #[serde(default)]
+    limits: Option<LimitsDocument>,
+}
+
+// Any value, so that a limit of the wrong type or sign reaches the check that names its bounds.
+#[derive(Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a table with `timeout_seconds` or `output_mib`"
+)]
+struct LimitsDocument {
+    timeout_seconds: Option<Spanned<toml::Value>>,
+    output_mib: Option<Spanned<toml::Value>>,
 }
 
 // `expecting` keeps the name of this type out of the parser's messages.
@@ -129,7 +203,27 @@ impl Config {
             }
             intentions.insert(name, Binding { adapter, line });
         }
-        Ok(Self { intentions })
+        let mut limits = Limits::default();
+        if let Some(document) = document.limits {
+            if let Some(value) = document.timeout_seconds {
+                limits.timeout_seconds = limit(
+                    source,
+                    "timeout_seconds",
+                    &value,
+                    Limits::MAX_TIMEOUT_SECONDS,
+                )?;
+            }
+            if let Some(value) = document.output_mib {
+                limits.output_mib = limit(source, "output_mib", &value, Limits::MAX_OUTPUT_MIB)?;
+            }
+        }
+        Ok(Self { intentions, limits })
+    }
+
+    /// The limits of a provider's run: those the configuration sets, the defaults otherwise.
+    #[must_use]
+    pub const fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// Each intention and the name of the adapter that serves it, in intention order.
@@ -268,6 +362,28 @@ fn is_adapter_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A limit of `[limits]`, checked to lie between 1 and `max`.
+fn limit(
+    source: &str,
+    key: &str,
+    value: &Spanned<toml::Value>,
+    max: u64,
+) -> Result<u64, ConfigError> {
+    let value_ref = value.get_ref();
+    let found = if let toml::Value::Integer(number) = value_ref {
+        match u64::try_from(*number) {
+            Ok(number) if (1..=max).contains(&number) => return Ok(number),
+            Ok(_) | Err(_) => number.to_string(),
+        }
+    } else {
+        a_value(value_ref)
+    };
+    Err(ConfigError {
+        line: Some(line_of(source, &value.span())),
+        message: format!("`limits.{key}` is {found}, but it must be an integer from 1 to {max}"),
+    })
 }
 
 /// The line, counted from 1, where a byte offset of the source falls.

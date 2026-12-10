@@ -280,6 +280,7 @@ fn an_invalid_limit_is_refused_at_its_line() {
         ("\"fast\"", "is a string,"),
         ("1.5", "is a float,"),
         ("99999999999", "is 99999999999,"),
+        ("[1]", "is an array,"),
     ] {
         for key in ["timeout_seconds", "output_mib"] {
             let source =
