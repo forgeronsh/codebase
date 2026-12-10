@@ -209,7 +209,8 @@ jobs:
           fi
 
   # Refuses a pull request that adds a dependency with a known vulnerability or a licence this
-  # project does not accept. Reads the dependency graph: free on public repositories, needs
+  # project does not allow: the allowed licences and the per-package exceptions are in
+  # .github/dependency-review-config.yml. Reads the dependency graph: free on public repositories, needs
   # GitHub Advanced Security on a private one (remove the job there, or the check fails).
   dependencies:
     name: dependencies
@@ -222,14 +223,14 @@ jobs:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
+      # The config file is read from the checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Its settings, the allowed licences and the exceptions, are in one register.
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
-          fail-on-severity: moderate
-          deny-licenses: >-
-            GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, GPL-3.0-or-later,
-            AGPL-3.0-only, AGPL-3.0-or-later,
-            LGPL-2.0-only, LGPL-2.0-or-later, LGPL-2.1-only, LGPL-2.1-or-later,
-            LGPL-3.0-only, LGPL-3.0-or-later
+          config-file: ./.github/dependency-review-config.yml
 
   ci-ok:
     name: ci-ok
