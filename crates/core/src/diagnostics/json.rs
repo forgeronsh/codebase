@@ -6,7 +6,12 @@
 //! version has the same keys. Keys are `snake_case`, durations `*_ms`, paths relative to the root,
 //! lines and columns start at 1 and count Unicode scalar values. No timestamp and no absolute path:
 //! the same result gives the same document.
+//!
+//! The version is that of the family (decision CB-35): every command that returns diagnostics
+//! (lint, later static analysis and security) writes this one shape. [`schema`] gives its JSON
+//! Schema, derived from the types that write it.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::report::Report;
@@ -24,7 +29,20 @@ pub fn to_json(report: &Report) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(&Document::new(report))
 }
 
-#[derive(Serialize)]
+/// The JSON Schema (draft 2020-12) of the document, derived from the types that write it: a key
+/// is required when it is always written, and a nullable value says so whatever a result holds.
+#[must_use]
+pub fn schema() -> serde_json::Value {
+    schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<Document<'_>>()
+        .to_value()
+}
+
+/// A diagnostics result for an agent.
+#[derive(Serialize, JsonSchema)]
+#[schemars(title = "codebase.diagnostics/v1")]
 struct Document<'a> {
     schema: &'static str,
     tool: Tool<'a>,
@@ -35,13 +53,13 @@ struct Document<'a> {
     next: Vec<&'a str>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Tool<'a> {
     name: &'static str,
     version: &'a str,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Summary {
     errors: u32,
     warnings: u32,
@@ -53,20 +71,20 @@ struct Summary {
     providers: Vec<Provider>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Provider {
     name: String,
     findings: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Fixable {
     safe: u32,
     #[serde(rename = "unsafe")]
     unsafe_: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct DiagnosticJson<'a> {
     id: String,
     rule: &'a str,
@@ -77,7 +95,7 @@ struct DiagnosticJson<'a> {
     fix: Option<FixJson<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct LocationJson<'a> {
     path: &'a str,
     line: Option<u32>,
@@ -86,19 +104,19 @@ struct LocationJson<'a> {
     end_column: Option<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct FixJson<'a> {
     safe: bool,
     summary: Option<&'a str>,
     edits: Vec<EditJson<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct EditJson<'a> {
     path: &'a str,
     line: u32,
     column: Option<u32>,
-    end_line: Option<u32>,
+    end_line: u32,
     end_column: Option<u32>,
     text: &'a str,
 }
@@ -154,9 +172,12 @@ pub(super) const fn severity_name(severity: Severity) -> &'static str {
     }
 }
 
-/// A stable handle on a finding: `rule:path:line:column`, as far as the position goes.
+/// A handle on a finding: `provider:rule:path:line:column`, as far as the position goes. It is
+/// unique among findings with a position as long as a provider does not report one rule twice at
+/// one place. It is not unique for findings without a position: two findings of one provider and
+/// rule with no location, or with a file and no region, share it.
 fn id(diagnostic: &Diagnostic) -> String {
-    let mut id = diagnostic.rule.clone();
+    let mut id = format!("{}:{}", diagnostic.provider, diagnostic.rule);
     if let Some(location) = &diagnostic.location {
         id = format!("{id}:{}", location.path);
         if let Some(region) = location.region {
@@ -185,7 +206,7 @@ impl<'a> DiagnosticJson<'a> {
                     column: region
                         .and_then(|region| region.start_column)
                         .map(|c| c.get()),
-                    end_line: region.and_then(end_line),
+                    end_line: region.map(end_line),
                     end_column: region.and_then(|region| region.end_column).map(|c| c.get()),
                 }
             }),
@@ -202,8 +223,11 @@ impl<'a> DiagnosticJson<'a> {
 }
 
 /// The last line of a region, which is its first when the provider gave no end.
-fn end_line(region: Region) -> Option<u32> {
-    Some(region.end_line.unwrap_or(region.start_line).get())
+const fn end_line(region: Region) -> u32 {
+    match region.end_line {
+        Some(end) => end.get(),
+        None => region.start_line.get(),
+    }
 }
 
 impl<'a> EditJson<'a> {

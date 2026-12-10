@@ -4,7 +4,13 @@
 //! The findings and the summary go to stdout; the `Next:` lines go to stderr, so that a redirected
 //! result holds no suggestion. Colour uses the eight basic ANSI colours with bold and dim, and is
 //! never the only carrier of meaning: without it the text is the same, escapes removed. Every
-//! symbol is one cell wide, so alignment needs no width table; a tab counts as four cells.
+//! symbol is one cell wide; source text is measured with its Unicode cell widths (a tab counts as
+//! four cells), so that carets land under the cause. Text from providers and files never reaches
+//! the terminal raw: control characters are replaced, so a scanned file cannot send an escape.
+//!
+//! A warning is shown as a warning in every view, never as a failure: only errors fail (CB-35).
+
+use unicode_width::UnicodeWidthChar;
 
 use super::json::severity_name;
 use super::report::{Report, Summary};
@@ -202,6 +208,7 @@ const TAB: usize = 4;
 
 struct Painter {
     color: bool,
+    ascii: bool,
     symbols: &'static Symbols,
 }
 
@@ -209,8 +216,38 @@ impl Painter {
     const fn new(style: Style) -> Self {
         Self {
             color: style.color,
+            ascii: style.ascii,
             symbols: if style.ascii { &ASCII } else { &UNICODE },
         }
+    }
+
+    /// Text from a provider or a file, on one line: line breaks and tabs become spaces, and any
+    /// other control character a visible replacement, so that no escape sequence reaches the
+    /// terminal and a finding stays on its lines.
+    fn text(&self, text: &str) -> String {
+        text.chars()
+            .map(|c| match c {
+                '\t' | '\n' | '\r' => " ".to_owned(),
+                c if c.is_control() => self.replacement().to_owned(),
+                c => c.to_string(),
+            })
+            .collect()
+    }
+
+    /// A line of a file: tabs take [`TAB`] cells, and other control characters a replacement of
+    /// one cell, the widths [`cells`] counts.
+    fn excerpt_text(&self, text: &str) -> String {
+        text.chars()
+            .map(|c| match c {
+                '\t' => " ".repeat(TAB),
+                c if c.is_control() => self.replacement().to_owned(),
+                c => c.to_string(),
+            })
+            .collect()
+    }
+
+    const fn replacement(&self) -> &'static str {
+        if self.ascii { "?" } else { "\u{fffd}" }
     }
 
     fn paint(&self, role: Role, text: &str) -> String {
@@ -230,7 +267,7 @@ impl Painter {
         let head = format!(
             "{}[{}]",
             severity_name(diagnostic.severity),
-            diagnostic.rule
+            self.text(&diagnostic.rule)
         );
         self.paint(role, &head)
     }
@@ -238,7 +275,7 @@ impl Painter {
     /// `path:line:col`, as far as the position goes; `None` without a file.
     fn position(&self, diagnostic: &Diagnostic) -> Option<String> {
         let location = diagnostic.location.as_ref()?;
-        let mut position = location.path.clone();
+        let mut position = self.text(&location.path);
         if let Some(region) = location.region {
             position.push_str(&format!(":{}", region.start_line));
             if let Some(column) = region.start_column {
@@ -252,8 +289,8 @@ impl Painter {
         let finding = format!(
             "{} {} ({})",
             self.head(diagnostic),
-            diagnostic.message,
-            diagnostic.provider
+            self.text(&diagnostic.message),
+            self.text(&diagnostic.provider)
         );
         match self.position(diagnostic) {
             Some(position) => format!("{position}: {finding}"),
@@ -275,11 +312,19 @@ impl Painter {
         );
         let pad = " ".repeat(width);
         let bar = self.paint(Role::Dim, self.symbols.bar);
-        let mut lines = vec![format!("{}: {}", self.head(diagnostic), diagnostic.message)];
-        let provider = self.paint(Role::Dim, &format!("({})", diagnostic.provider));
+        let mut lines = vec![format!(
+            "{}: {}",
+            self.head(diagnostic),
+            self.text(&diagnostic.message)
+        )];
+        let provider = self.text(&diagnostic.provider);
+        let provider = self.paint(Role::Dim, &format!("({provider})"));
         match self.position(diagnostic) {
             Some(position) => lines.push(format!("{pad}--> {position}  {provider}")),
-            None => lines.push(format!("{pad} = provider: {}", diagnostic.provider)),
+            None => lines.push(format!(
+                "{pad} = provider: {}",
+                self.text(&diagnostic.provider)
+            )),
         }
         let notes = diagnostic
             .fix
@@ -326,7 +371,7 @@ impl Painter {
             }
             previous = Some(*number);
             let gutter = self.paint(Role::Dim, &format!("{number:>width$}"));
-            lines.push(format!("{gutter} {bar} {}", expand_tabs(text)));
+            lines.push(format!("{gutter} {bar} {}", self.excerpt_text(text)));
             if *number == excerpt.region.start_line.get()
                 && let Some((offset, length)) = caret_span(text, excerpt.region)
             {
@@ -343,14 +388,16 @@ impl Painter {
             Safety::Unsafe => self.paint(Role::Warning, "unsafe"),
         };
         let mut lines = vec![match fix.description() {
-            Some(description) => format!("{pad} = fix ({safety}): {description}"),
+            Some(description) => {
+                format!("{pad} = fix ({safety}): {}", self.text(description))
+            }
             None => format!("{pad} = fix ({safety})"),
         }];
         if with_diff {
             for (old, new) in diff(report, fix) {
                 for (role, line) in [
-                    (Role::Error, format!("- {old}")),
-                    (Role::Success, format!("+ {new}")),
+                    (Role::Error, format!("- {}", self.excerpt_text(&old))),
+                    (Role::Success, format!("+ {}", self.excerpt_text(&new))),
                 ] {
                     lines.push(format!("{pad}     {}", self.paint(role, line.trim_end())));
                 }
@@ -398,7 +445,7 @@ impl Painter {
             summary
                 .by_provider
                 .iter()
-                .map(|(provider, count)| format!("{provider} {count}")),
+                .map(|(provider, count)| format!("{} {count}", self.text(provider))),
         );
         format!(
             "{symbol} {first} {dot} {checked}\n  {}\n",
@@ -421,9 +468,15 @@ impl Painter {
                 let note = next
                     .note
                     .as_ref()
-                    .map(|note| format!("   {}", self.paint(Role::Dim, &format!("({note})"))))
+                    .map(|note| {
+                        let note = self.text(note);
+                        format!("   {}", self.paint(Role::Dim, &format!("({note})")))
+                    })
                     .unwrap_or_default();
-                format!("{lead}{}{note}\n", self.paint(Role::Info, &next.command))
+                format!(
+                    "{lead}{}{note}\n",
+                    self.paint(Role::Info, &self.text(&next.command))
+                )
             })
             .collect()
     }
@@ -475,12 +528,14 @@ fn digits(number: u32) -> usize {
     number.to_string().len()
 }
 
+/// The cells a character of a file takes once shown: a tab [`TAB`], a control character the one of
+/// its replacement, a wide character (CJK) two, a combining mark none.
 fn cells(c: char) -> usize {
-    if c == '\t' { TAB } else { 1 }
-}
-
-fn expand_tabs(text: &str) -> String {
-    text.replace('\t', &" ".repeat(TAB))
+    match c {
+        '\t' => TAB,
+        c if c.is_control() => 1,
+        c => UnicodeWidthChar::width(c).unwrap_or(0),
+    }
 }
 
 /// Where the carets go under the first line of a region, in cells: the offset of the start column
@@ -550,10 +605,7 @@ fn diff(report: &Report, fix: &Fix) -> Vec<(String, String)> {
                     .clamp(start, length);
                 new.splice(start..end, edit.text.chars());
             }
-            Some((
-                expand_tabs(old),
-                expand_tabs(&new.into_iter().collect::<String>()),
-            ))
+            Some((old.to_owned(), new.into_iter().collect::<String>()))
         })
         .collect()
 }

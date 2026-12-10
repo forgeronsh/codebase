@@ -16,7 +16,13 @@ codebase-core = { path = "crates/core" }
 serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 thiserror = { version = "=2.0.21", default-features = false, features = ["std"] }
+# The JSON Schema of the diagnostics document, derived from its Rust types: published by
+# `json::schema` and read by the golden test, so that a field no fixture shows is held too.
+schemars = { version = "=1.2.3", default-features = false, features = ["derive", "std"] }
 toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+# Cell widths of source text (CJK two cells, combining marks none), so that carets land under
+# the cause in an excerpt.
+unicode-width = { version = "=0.2.3", default-features = false }
 
 # Dev-dependency of codebase-core: validates its SARIF output against the vendored 2.1.0 schema
 # (draft-04). No default features: no network, no file resolving of remote references.

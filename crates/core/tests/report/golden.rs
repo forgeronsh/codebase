@@ -213,6 +213,9 @@ fn the_shape_changes_only_with_the_schema_version() {
     match judge(golden.as_ref(), &current, write) {
         Ok(None) => {}
         Ok(Some(golden)) => {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).unwrap();
+            }
             std::fs::write(&path, serde_json::to_string_pretty(&golden).unwrap() + "\n").unwrap();
         }
         Err(differences) => panic!(

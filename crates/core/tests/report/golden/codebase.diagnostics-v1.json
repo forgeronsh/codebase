@@ -19,18 +19,18 @@
     "object"
   ],
   "diagnostics[].fix.edits[].column": [
-    "null",
-    "number"
+    "integer",
+    "null"
   ],
   "diagnostics[].fix.edits[].end_column": [
-    "null",
-    "number"
+    "integer",
+    "null"
   ],
   "diagnostics[].fix.edits[].end_line": [
-    "number"
+    "integer"
   ],
   "diagnostics[].fix.edits[].line": [
-    "number"
+    "integer"
   ],
   "diagnostics[].fix.edits[].path": [
     "string"
@@ -39,7 +39,7 @@
     "string"
   ],
   "diagnostics[].fix.safe": [
-    "bool"
+    "boolean"
   ],
   "diagnostics[].fix.summary": [
     "null",
@@ -53,20 +53,20 @@
     "object"
   ],
   "diagnostics[].location.column": [
-    "null",
-    "number"
+    "integer",
+    "null"
   ],
   "diagnostics[].location.end_column": [
-    "null",
-    "number"
+    "integer",
+    "null"
   ],
   "diagnostics[].location.end_line": [
-    "null",
-    "number"
+    "integer",
+    "null"
   ],
   "diagnostics[].location.line": [
-    "null",
-    "number"
+    "integer",
+    "null"
   ],
   "diagnostics[].location.path": [
     "string"
@@ -84,7 +84,7 @@
     "string"
   ],
   "exit": [
-    "number"
+    "integer"
   ],
   "next": [
     "array"
@@ -93,7 +93,7 @@
     "string"
   ],
   "ok": [
-    "bool"
+    "boolean"
   ],
   "schema": [
     "string"
@@ -102,28 +102,28 @@
     "object"
   ],
   "summary.duration_ms": [
-    "number"
+    "integer"
   ],
   "summary.errors": [
-    "number"
+    "integer"
   ],
   "summary.files_checked": [
-    "number"
+    "integer"
   ],
   "summary.files_with_findings": [
-    "number"
+    "integer"
   ],
   "summary.fixable": [
     "object"
   ],
   "summary.fixable.safe": [
-    "number"
+    "integer"
   ],
   "summary.fixable.unsafe": [
-    "number"
+    "integer"
   ],
   "summary.infos": [
-    "number"
+    "integer"
   ],
   "summary.providers": [
     "array"
@@ -132,13 +132,13 @@
     "object"
   ],
   "summary.providers[].findings": [
-    "number"
+    "integer"
   ],
   "summary.providers[].name": [
     "string"
   ],
   "summary.warnings": [
-    "number"
+    "integer"
   ],
   "tool": [
     "object"

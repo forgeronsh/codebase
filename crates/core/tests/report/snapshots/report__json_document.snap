@@ -38,7 +38,7 @@ expression: to_json(&fixture()).unwrap()
   },
   "diagnostics": [
     {
-      "id": "eqeqeq:packages/api/src/handler.ts:42:9",
+      "id": "oxlint:eqeqeq:packages/api/src/handler.ts:42:9",
       "rule": "eqeqeq",
       "severity": "error",
       "message": "use `===` instead of `==`",
@@ -66,7 +66,7 @@ expression: to_json(&fixture()).unwrap()
       }
     },
     {
-      "id": "no-console:packages/api/src/log.ts:2:3",
+      "id": "oxlint:no-console:packages/api/src/log.ts:2:3",
       "rule": "no-console",
       "severity": "warning",
       "message": "unexpected console statement",
@@ -81,7 +81,7 @@ expression: to_json(&fixture()).unwrap()
       "fix": null
     },
     {
-      "id": "noUnusedVariables:packages/api/src/user.ts:9:8",
+      "id": "biome:noUnusedVariables:packages/api/src/user.ts:9:8",
       "rule": "noUnusedVariables",
       "severity": "warning",
       "message": "`name` is declared but never used",
@@ -109,7 +109,7 @@ expression: to_json(&fixture()).unwrap()
       }
     },
     {
-      "id": "D100:tools/build.py",
+      "id": "ruff:D100:tools/build.py",
       "rule": "D100",
       "severity": "warning",
       "message": "missing docstring in public module",
@@ -124,7 +124,7 @@ expression: to_json(&fixture()).unwrap()
       "fix": null
     },
     {
-      "id": "F401:tools/build.py:120:8",
+      "id": "ruff:F401:tools/build.py:120:8",
       "rule": "F401",
       "severity": "error",
       "message": "`os` imported but unused",
@@ -152,7 +152,7 @@ expression: to_json(&fixture()).unwrap()
       }
     },
     {
-      "id": "configuration",
+      "id": "biome:configuration",
       "rule": "configuration",
       "severity": "error",
       "message": "the rule `noVar` is unknown",

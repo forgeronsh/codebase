@@ -157,7 +157,8 @@ impl Report {
         summary
     }
 
-    /// Whether the result passes: no finding of severity error.
+    /// Whether the result passes: no finding of severity error. Warnings alone pass, by decision
+    /// CB-35: a warning never stops a build; a threshold may come later as an option.
     #[must_use]
     pub fn ok(&self) -> bool {
         !self
@@ -166,7 +167,8 @@ impl Report {
             .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 
-    /// The exit code of the command: 0 when it passes, 1 when an error was found.
+    /// The exit code of the command: 0 when it passes, warnings alone included (CB-35), 1 when an
+    /// error was found.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         u8::from(!self.ok())
