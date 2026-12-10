@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::{AssembleError, Codebase, Config, ConfigError};
+use std::time::Duration;
+
+use super::{AssembleError, Codebase, Config, ConfigError, Limits};
 use crate::adapter::Adapter;
 
 const CONFIG: &str = r#"
@@ -236,4 +238,70 @@ fn an_adapter_that_does_not_serve_its_intention_is_refused_at_its_line() {
         "{error:?}"
     );
     assert!(error.to_string().contains("format"), "{error}");
+}
+
+#[test]
+fn without_limits_the_defaults_apply() {
+    let defaults = Limits::default();
+    assert_eq!(
+        defaults.timeout(),
+        Duration::from_secs(Limits::DEFAULT_TIMEOUT_SECONDS)
+    );
+    assert_eq!(
+        defaults.output_bytes(),
+        Limits::DEFAULT_OUTPUT_MIB * 1024 * 1024
+    );
+    for source in ["", CONFIG, "[limits]\n"] {
+        assert_eq!(
+            Config::parse(source).unwrap().limits(),
+            defaults,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn limits_set_in_the_configuration_apply() {
+    let config = Config::parse("[limits]\ntimeout_seconds = 7\noutput_mib = 3\n").unwrap();
+    assert_eq!(config.limits().timeout(), Duration::from_secs(7));
+    assert_eq!(config.limits().output_bytes(), 3 * 1024 * 1024);
+
+    // One limit set leaves the other at its default.
+    let config = Config::parse("[limits]\noutput_mib = 1\n").unwrap();
+    assert_eq!(config.limits().timeout(), Limits::default().timeout());
+    assert_eq!(config.limits().output_bytes(), 1024 * 1024);
+}
+
+#[test]
+fn an_invalid_limit_is_refused_at_its_line() {
+    for (value, says) in [
+        ("0", "is 0,"),
+        ("-5", "is -5,"),
+        ("\"fast\"", "is a string,"),
+        ("1.5", "is a float,"),
+        ("99999999999", "is 99999999999,"),
+        ("[1]", "is an array,"),
+    ] {
+        for key in ["timeout_seconds", "output_mib"] {
+            let source =
+                format!("[intentions.lint]\nadapter = \"x\"\n\n[limits]\n{key} = {value}\n");
+            let error = config_err(&source);
+            assert_eq!(error.line(), Some(5), "{key} = {value}: {error}");
+            assert!(error.message().contains(says), "{key} = {value}: {error}");
+            assert!(
+                error.message().contains("must be an integer from 1 to"),
+                "{key} = {value}: {error}"
+            );
+            assert_no_rust_name(error.message());
+        }
+    }
+}
+
+#[test]
+fn an_unknown_limit_is_refused_at_its_line() {
+    let error = config_err("[limits]\ntimeout_seconds = 3\ntimeout = 4\n");
+    assert_eq!(error.line(), Some(3), "{error}");
+    assert!(error.message().contains("timeout"), "{error}");
+    let error = config_err("limits = 3\n");
+    assert_eq!(error.line(), Some(1), "{error}");
 }

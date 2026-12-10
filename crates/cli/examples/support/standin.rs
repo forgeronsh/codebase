@@ -4,12 +4,18 @@
 //!
 //! `--check` runs the check. `--misbehave=<how>` makes the provider fail the way a real one may,
 //! for the tests of what `codebase lint` trusts: `truncate`, `empty`, `garbage`, `crash`,
-//! `exit-three`, `not-utf8`, `inject`.
+//! `exit-three`, `not-utf8`, `inject`, and for the limits of a run: `hang` never ends, `flood`
+//! prints without end, `linger` prints its result and exits but leaves a child of its own that
+//! holds stdout open (its process id in `.linger.pid`), `escape` leaves such a child in its
+//! process group, then moves itself into the group of its parent and never ends (its own process
+//! id in `.escape.pid`; Unix only), `chatter` prints 1 MiB on stderr before its result.
+//! `--linger` is that child.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 /// One finding, as both stand-ins know it before printing it.
 pub struct Finding {
@@ -32,7 +38,21 @@ enum Behaviour {
     ExitThree,
     NotUtf8,
     Inject,
+    Hang,
+    Flood,
+    Linger,
+    Escape,
+    Chatter,
 }
+
+/// Where the lingering child writes its process id, in the folder the stand-in runs in.
+const LINGER_PID: &str = ".linger.pid";
+
+/// Where `escape` writes its own process id, once it left its group.
+const ESCAPE_PID: &str = ".escape.pid";
+
+/// What `chatter` prints on stderr: past what a run keeps of it, and past a pipe's buffer.
+const CHATTER_BYTES: usize = 1024 * 1024;
 
 fn behaviour(args: &[String]) -> Option<Behaviour> {
     let mut args = args.iter().map(String::as_str);
@@ -51,6 +71,11 @@ fn behaviour(args: &[String]) -> Option<Behaviour> {
                 "exit-three" => Behaviour::ExitThree,
                 "not-utf8" => Behaviour::NotUtf8,
                 "inject" => Behaviour::Inject,
+                "hang" => Behaviour::Hang,
+                "flood" => Behaviour::Flood,
+                "linger" => Behaviour::Linger,
+                "escape" => Behaviour::Escape,
+                "chatter" => Behaviour::Chatter,
                 _ => return None,
             };
             args.next().is_none().then_some(behaviour)
@@ -61,6 +86,9 @@ fn behaviour(args: &[String]) -> Option<Behaviour> {
 /// Runs a stand-in that prints its findings with `render`.
 pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--linger") {
+        return linger();
+    }
     let Some(behaviour) = behaviour(&args) else {
         eprintln!("usage: --check [--misbehave=<how>]");
         return ExitCode::from(2);
@@ -113,6 +141,45 @@ pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
             });
             print(render(files, &findings).as_bytes())
         }
+        Behaviour::Hang => sleep_forever(),
+        Behaviour::Flood => {
+            let line = render(files, &findings);
+            loop {
+                if let Err(error) = print(line.as_bytes()) {
+                    eprintln!("cannot print: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        Behaviour::Linger => match spawn_lingering_child() {
+            Ok(()) => print(render(files, &findings).as_bytes()),
+            Err(error) => {
+                eprintln!("cannot leave a child: {error}");
+                return ExitCode::from(2);
+            }
+        },
+        Behaviour::Escape => {
+            let escaped = spawn_lingering_child().and_then(|()| escape());
+            if let Err(error) = escaped {
+                eprintln!("cannot escape: {error}");
+                return ExitCode::from(2);
+            }
+            sleep_forever()
+        }
+        Behaviour::Chatter => {
+            let line = b"stand-in: a line of progress on stderr\n";
+            let mut stderr = io::stderr().lock();
+            let mut written = 0;
+            while written < CHATTER_BYTES {
+                // Stderr closed under it: nowhere left to say so but the exit code.
+                if stderr.write_all(line).is_err() {
+                    return ExitCode::from(2);
+                }
+                written += line.len();
+            }
+            drop(stderr);
+            print(render(files, &findings).as_bytes())
+        }
     };
     match printed {
         Ok(()) => code(&findings),
@@ -121,6 +188,59 @@ pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn sleep_forever() -> ! {
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Starts this program again as `--linger`, holding the same stdout, and waits until it wrote
+/// its process id, so that a test always finds it.
+fn spawn_lingering_child() -> io::Result<()> {
+    Command::new(std::env::current_exe()?)
+        .arg("--linger")
+        .stdin(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !Path::new(LINGER_PID).exists() {
+        if Instant::now() > deadline {
+            return Err(io::Error::other("the child wrote no process id"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// The lingering child: writes its process id, then sleeps with the stdout it inherited open.
+fn linger() -> ExitCode {
+    let partial = format!("{LINGER_PID}.partial");
+    let written = fs::write(&partial, std::process::id().to_string())
+        .and_then(|()| fs::rename(&partial, LINGER_PID));
+    if let Err(error) = written {
+        eprintln!("cannot write the process id: {error}");
+        return ExitCode::from(2);
+    }
+    sleep_forever()
+}
+
+/// Moves this process into the process group of its parent, leaving its own group to the child
+/// it started, then writes its process id.
+#[cfg(unix)]
+fn escape() -> io::Result<()> {
+    use rustix::process::{getpgid, getppid, setpgid};
+    let parent = getppid().ok_or_else(|| io::Error::other("no parent"))?;
+    let group = getpgid(Some(parent))?;
+    setpgid(None, Some(group))?;
+    let partial = format!("{ESCAPE_PID}.partial");
+    fs::write(&partial, std::process::id().to_string())?;
+    fs::rename(&partial, ESCAPE_PID)
+}
+
+#[cfg(not(unix))]
+fn escape() -> io::Result<()> {
+    Err(io::Error::other("process groups are Unix only"))
 }
 
 fn print(bytes: &[u8]) -> io::Result<()> {

@@ -4,6 +4,7 @@
 
 mod lint;
 mod repository;
+mod runner;
 
 use std::process::ExitCode;
 

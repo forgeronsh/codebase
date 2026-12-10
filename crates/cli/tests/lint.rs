@@ -12,7 +12,8 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const PROVIDERS: [&str; 2] = ["json", "lines"];
 
@@ -99,32 +100,62 @@ impl Repo {
         );
     }
 
+    /// Sets the limits of a run in the configuration.
+    fn set_limits(&self, limits: &str) {
+        let path = self.root.join(".codebase/config.toml");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("\n[limits]\n");
+        text.push_str(limits);
+        text.push('\n');
+        fs::write(&path, text).unwrap();
+    }
+
     fn provider_name(&self) -> String {
         format!("standin-{}", self.provider)
     }
 
-    fn lint(&self, args: &[&str]) -> Run {
+    fn command(&self, args: &[&str]) -> Command {
         let mut path = OsString::from(standins());
         if let Some(rest) = std::env::var_os("PATH") {
             let mut all = vec![standins()];
             all.extend(std::env::split_paths(&rest));
             path = std::env::join_paths(all).unwrap();
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_codebase"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_codebase"));
+        command
             .arg("lint")
             .args(args)
             .current_dir(&self.root)
             .env("PATH", path)
             .env("NO_COLOR", "1")
             .env_remove("FORCE_COLOR")
-            .env_remove("CLICOLOR_FORCE")
-            .output()
+            .env_remove("CLICOLOR_FORCE");
+        command
+    }
+
+    fn lint(&self, args: &[&str]) -> Run {
+        Run::from(self.command(args).output().unwrap())
+    }
+
+    /// Runs lint, but gives up on it past `limit`: kills it and returns `None`, so that a lint
+    /// that never returns fails the test instead of hanging it.
+    fn lint_within(&self, args: &[&str], limit: Duration) -> Option<Run> {
+        let mut child = self
+            .command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
+        let deadline = Instant::now() + limit;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        Some(Run::from(child.wait_with_output().unwrap()))
     }
 }
 
@@ -133,6 +164,16 @@ struct Run {
     code: Option<i32>,
     stdout: String,
     stderr: String,
+}
+
+impl From<Output> for Run {
+    fn from(output: Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
 }
 
 /// The JSON document with the provider's name replaced and the duration, a measure, set to 0.
@@ -350,4 +391,166 @@ fn an_unknown_option_is_refused() {
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
     assert!(run.stderr.contains("`--fix`"), "{run:?}");
+}
+
+/// How long past its timeout a run may take to end: the stop, the reaping, and a slow machine.
+const MARGIN: Duration = Duration::from_secs(4);
+
+fn timed_lint(repo: &Repo, args: &[&str]) -> (Run, Duration) {
+    let started = Instant::now();
+    let run = repo.lint(args);
+    (run, started.elapsed())
+}
+
+#[test]
+fn a_provider_that_prints_past_the_output_limit_is_stopped_at_the_limit() {
+    // The stand-in prints without end: only a reader that stops at the limit returns, and it
+    // returns long before the timeout.
+    for provider in PROVIDERS {
+        let repo = Repo::new("flood", "clean", provider);
+        repo.misbehave("flood");
+        repo.set_limits("timeout_seconds = 120\noutput_mib = 1");
+        let command = format!("`standin_{provider} --check --misbehave=flood`");
+        for args in [&["--json"][..], &[]] {
+            let (run, took) = timed_lint(&repo, args);
+            assert_refused(&repo, &run, &command, "output limit of 1 MiB");
+            assert!(!run.stderr.contains("timeout"), "{run:?}");
+            assert!(took < Duration::from_secs(60), "took {took:?}: {run:?}");
+        }
+    }
+}
+
+#[test]
+fn a_provider_that_runs_past_the_timeout_is_stopped() {
+    for provider in PROVIDERS {
+        let repo = Repo::new("hang", "clean", provider);
+        repo.misbehave("hang");
+        repo.set_limits("timeout_seconds = 1");
+        let command = format!("`standin_{provider} --check --misbehave=hang`");
+        let (run, took) = timed_lint(&repo, &["--json"]);
+        assert_refused(&repo, &run, &command, "timeout of 1 s");
+        assert!(
+            took < Duration::from_secs(1) + MARGIN,
+            "took {took:?}: {run:?}"
+        );
+    }
+}
+
+/// Whether the process runs: `ps` knows it and it is not a zombie, which has ended and only
+/// waits for its parent to read its status.
+#[cfg(unix)]
+fn is_running(pid: &str) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&output.stdout);
+    let stat = stat.trim();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+#[cfg(unix)]
+#[test]
+fn a_provider_whose_child_holds_its_output_open_is_stopped_with_its_child() {
+    for provider in PROVIDERS {
+        let repo = Repo::new("linger", "clean", provider);
+        repo.misbehave("linger");
+        repo.set_limits("timeout_seconds = 1");
+        let command = format!("`standin_{provider} --check --misbehave=linger`");
+        let (run, took) = timed_lint(&repo, &["--json"]);
+        assert_refused(&repo, &run, &command, "timeout of 1 s");
+        assert!(run.stderr.contains("kept its output open"), "{run:?}");
+        assert!(
+            took < Duration::from_secs(1) + MARGIN,
+            "took {took:?}: {run:?}"
+        );
+        // The stand-in's child wrote its process id before the stand-in printed anything.
+        let pid = fs::read_to_string(repo.root.join(".linger.pid")).unwrap();
+        let pid = pid.trim();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while is_running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !is_running(pid),
+            "the child {pid} still runs after lint returned"
+        );
+    }
+}
+
+/// Waits a little for `pid` to stop running: the stop and the reaping take a moment.
+#[cfg(unix)]
+fn ends_soon(pid: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while is_running(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    !is_running(pid)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_provider_that_leaves_its_process_group_is_stopped_all_the_same() {
+    // The stand-in leaves a child in its own group, so that stopping the group succeeds, then
+    // moves itself into lint's group: only a stop aimed at the provider itself reaches it.
+    for provider in PROVIDERS {
+        let repo = Repo::new("escape", "clean", provider);
+        repo.misbehave("escape");
+        repo.set_limits("timeout_seconds = 1");
+        let command = format!("`standin_{provider} --check --misbehave=escape`");
+        let started = Instant::now();
+        let run = repo.lint_within(&["--json"], Duration::from_secs(1) + MARGIN);
+        let took = started.elapsed();
+        let escaped = fs::read_to_string(repo.root.join(".escape.pid")).unwrap();
+        let escaped = escaped.trim();
+        let Some(run) = run else {
+            // Lint was killed, not the provider, which would outlive the test.
+            Command::new("kill").args(["-9", escaped]).status().unwrap();
+            panic!("lint did not return within the timeout plus the margin ({took:?})");
+        };
+        assert_refused(&repo, &run, &command, "timeout of 1 s");
+        assert!(
+            took < Duration::from_secs(1) + MARGIN,
+            "took {took:?}: {run:?}"
+        );
+        assert!(
+            ends_soon(escaped),
+            "the provider {escaped} still runs after lint returned"
+        );
+        let child = fs::read_to_string(repo.root.join(".linger.pid")).unwrap();
+        let child = child.trim();
+        assert!(
+            ends_soon(child),
+            "the child {child} still runs after lint returned"
+        );
+    }
+}
+
+#[test]
+fn a_provider_that_prints_much_on_stderr_is_read_to_the_end() {
+    // Past what a run keeps of stderr, the rest must still be read: a pipe closed under the
+    // provider would make it fail on its next write.
+    for provider in PROVIDERS {
+        let quiet = Repo::new("chatter-baseline", "warnings", provider);
+        let checked = quiet.lint(&["--json"]);
+        let repo = Repo::new("chatter", "warnings", provider);
+        repo.misbehave("chatter");
+        let run = repo.lint(&["--json"]);
+        assert_eq!(run.code, checked.code, "{run:?}");
+        assert_eq!(
+            json_shape(&run, &repo.provider_name()),
+            json_shape(&checked, &quiet.provider_name()),
+        );
+    }
+}
+
+#[test]
+fn an_invalid_limit_is_refused_with_its_line() {
+    let repo = Repo::new("bad-limit", "clean", "json");
+    repo.set_limits("output_mib = 0");
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("config.toml:5: "), "{run:?}");
+    assert!(run.stderr.contains("`limits.output_mib`"), "{run:?}");
 }
