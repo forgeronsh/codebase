@@ -26,5 +26,4 @@ The work that follows from them is planned in Linear (team `CB`), where each spi
 | [13-verdicts](13-verdicts/report.md) | Signed verdicts that let CI skip a task an agent already proved: task key without tools, storage in git refs, trust policy | Realistic under conditions |
 | [14-espace-partage](14-espace-partage/report.md) | A shared base between worktrees: target snapshot, shared target, sccache, Bun store, sparse checkout | Realistic under conditions |
 | [15-anatomie-temps](15-anatomie-temps/report.md) | Where the time of agent work goes, and what is done twice | Hypothesis not confirmed; not measurable with these data |
-
-Spike 16 (rebuilding a workspace from a remote cache) is still running; it is added here when it reports.
+| [16-reconstruction](16-reconstruction/report.md) | Rebuilding a warm workspace from a remote cache: archive, per-file CAS, sccache, per-unit task outputs | Realistic under conditions |
