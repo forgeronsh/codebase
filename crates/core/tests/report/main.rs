@@ -9,11 +9,15 @@ mod fixture;
 mod golden;
 mod layout;
 
+use std::num::NonZeroU32;
+
 use codebase_core::diagnostics::json::to_json;
-use codebase_core::diagnostics::report::Report;
+
+use codebase_core::diagnostics::report::{Next, Report};
 use codebase_core::diagnostics::terminal::{
     ColorChoice, ColorEnv, Mode, Rendered, Style, color_enabled, render,
 };
+use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 use fixture::fixture;
 use layout::{layout_errors, strip_ansi};
 
@@ -184,4 +188,124 @@ fn colour_follows_the_style_guide_order() {
         choice: ColorChoice::Always,
         ..env(Some("1"), false)
     }));
+}
+
+/// Text that a provider or a scanned file could hold: escape sequences, a bell, a carriage return
+/// and line breaks, in every field the views print.
+fn hostile() -> Report {
+    let region = Region::line(n(1)).columns(n(5), n(6));
+    let path = "src/a\u{1b}[1m.ts";
+    Report::new(
+        "0.0.0",
+        vec![
+            Diagnostic::new(
+                "evil\u{1b}[31m\u{7}",
+                "rule\u{1b}]0;title\u{7}",
+                Severity::Error,
+                "first\nsecond\r\u{1b}[2J",
+            )
+            .at(Location::file(path).region(region))
+            .with_fix(
+                Fix::new(Safety::Unsafe, Edit::new(path, region, "b\u{1b}[0m"))
+                    .described("fix\u{7}it\r\nnow"),
+            ),
+            Diagnostic::new("p", "r", Severity::Warning, "one\ntwo\u{85}three"),
+        ],
+    )
+    .source(path, "let a = 1;\u{1b}]0;title\u{7}\r\nnext\u{0}line\n")
+    .next(Next::new("codebase lint\u{1b}[2J"))
+}
+
+fn n(value: u32) -> NonZeroU32 {
+    NonZeroU32::new(value).unwrap()
+}
+
+#[test]
+fn text_from_providers_and_files_reaches_the_terminal_without_controls() {
+    let report = hostile();
+    for ascii in [false, true] {
+        for mode in [Mode::Normal, Mode::Quiet] {
+            let rendered = checked(
+                &report,
+                mode,
+                Style {
+                    color: false,
+                    ascii,
+                },
+            );
+            for text in [&rendered.stdout, &rendered.stderr] {
+                let controls: Vec<char> = text
+                    .chars()
+                    .filter(|c| c.is_control() && *c != '\n')
+                    .collect();
+                assert!(controls.is_empty(), "{controls:?} in\n{text}");
+            }
+            if mode == Mode::Quiet {
+                assert_eq!(rendered.stdout.lines().count(), 2, "{}", rendered.stdout);
+            }
+        }
+    }
+    // The JSON keeps the text as it came: serde escapes it.
+    let json: serde_json::Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+    assert_eq!(
+        json["diagnostics"][0]["message"],
+        "first\nsecond\r\u{1b}[2J"
+    );
+}
+
+/// The caret line under the cause of each finding, in path order.
+fn caret_lines(report: &Report) -> Vec<String> {
+    render(report, Mode::Normal, PLAIN)
+        .stdout
+        .lines()
+        .filter(|line| line.ends_with('^'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn carets_land_under_the_cause_after_wide_and_combining_characters() {
+    // Before `==`: 19 characters, 21 cells (three CJK characters of two cells, a combining acute
+    // accent of none). After a tab: 7 characters, 10 cells.
+    let wide = Region::line(n(1)).columns(n(20), n(22));
+    let tab = Region::line(n(1)).columns(n(8), n(10));
+    let report = Report::new(
+        "0.0.0",
+        vec![
+            Diagnostic::new("p", "eq", Severity::Error, "loose")
+                .at(Location::file("w.ts").region(wide)),
+            Diagnostic::new("p", "eq", Severity::Error, "loose")
+                .at(Location::file("t.ts").region(tab)),
+        ],
+    )
+    .source("w.ts", "x = \"日本語e\u{301}\"; if (a == b) {}\n")
+    .source("t.ts", "\tif (a == b) {}\n");
+    assert_eq!(
+        caret_lines(&report),
+        [
+            format!("  │ {}^^", " ".repeat(10)),
+            format!("  │ {}^^", " ".repeat(21)),
+        ]
+    );
+}
+
+#[test]
+fn ids_differ_across_providers() {
+    let at = Location::file("a.ts").region(Region::line(n(1)).column(n(3)));
+    let report = Report::new(
+        "0.0.0",
+        vec![
+            Diagnostic::new("oxlint", "eqeqeq", Severity::Error, "loose").at(at.clone()),
+            Diagnostic::new("biome", "eqeqeq", Severity::Error, "loose").at(at),
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+    let mut ids: Vec<&str> = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["biome:eqeqeq:a.ts:1:3", "oxlint:eqeqeq:a.ts:1:3"]);
 }
