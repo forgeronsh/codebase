@@ -379,3 +379,157 @@ fn errors_say_what_the_provider_did() {
         "{reason}"
     );
 }
+
+/// A SARIF log of one run: `invocations` is written as given (`None` leaves the key out), and
+/// `result` is the text of one result, or nothing.
+fn sarif_log(invocations: Option<&str>, result: Option<&str>) -> String {
+    let invocations =
+        invocations.map_or_else(String::new, |list| format!(r#", "invocations": {list}"#));
+    let results = result.map_or_else(String::new, |result| format!(r#", "results": [{result}]"#));
+    format!(
+        r#"{{"version": "2.1.0", "runs": [{{"tool": {{"driver": {{"name": "x"}}}}{invocations}{results}}}]}}"#
+    )
+}
+
+/// A result of severity error at `uri`, region `region`, with an optional fix.
+fn sarif_result(uri: &str, region: &str, fix: Option<(&str, &str)>) -> String {
+    let fixes = fix.map_or_else(String::new, |(uri, region)| {
+        format!(
+            r#", "fixes": [{{"artifactChanges": [{{"artifactLocation": {{"uri": "{uri}"}}, "replacements": [{{"deletedRegion": {region}, "insertedContent": {{"text": "y"}}}}]}}]}}]"#
+        )
+    });
+    format!(
+        r#"{{"ruleId": "r", "level": "error", "message": {{"text": "m"}}, "locations": [{{"physicalLocation": {{"artifactLocation": {{"uri": "{uri}"}}, "region": {region}}}}}]{fixes}}}"#
+    )
+}
+
+const REGION: &str = r#"{"startLine": 1, "startColumn": 1}"#;
+
+#[test]
+fn a_sarif_log_without_a_run_is_refused() {
+    for stdout in [
+        r#"{"version": "2.1.0", "runs": []}"#,
+        r#"{"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0", "runs": []}"#,
+    ] {
+        for status in [Status::Exited(0), Status::Exited(1)] {
+            let error = refused(OutputFormat::Sarif, status, stdout.as_bytes());
+            assert!(
+                matches!(error, OutputError::Malformed { .. }),
+                "{status:?} {stdout}: {error}"
+            );
+            assert!(error.to_string().contains("no run"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_sarif_run_that_did_not_succeed_is_refused() {
+    let failed = r#"[{"executionSuccessful": false, "toolExecutionNotifications": [{"level": "error", "message": {"text": "config not found"}}]}]"#;
+    let one_of_two = r#"[{"executionSuccessful": true}, {"executionSuccessful": false}]"#;
+    let without_the_field = r"[{}]";
+    let result = sarif_result("src/app.txt", REGION, None);
+    for invocations in [failed, one_of_two, without_the_field] {
+        for found in [None, Some(result.as_str())] {
+            for status in [Status::Exited(0), Status::Exited(1)] {
+                let stdout = sarif_log(Some(invocations), found);
+                refused(OutputFormat::Sarif, status, stdout.as_bytes());
+            }
+        }
+    }
+    // A failed run among successful ones is refused too.
+    let two_runs = format!(
+        r#"{{"version": "2.1.0", "runs": [{}, {}]}}"#,
+        sarif_log_run(Some(r#"[{"executionSuccessful": true}]"#)),
+        sarif_log_run(Some(failed)),
+    );
+    refused(OutputFormat::Sarif, Status::Exited(0), two_runs.as_bytes());
+}
+
+fn sarif_log_run(invocations: Option<&str>) -> String {
+    let log = sarif_log(invocations, None);
+    let start = log.find("[{").unwrap() + 1;
+    let end = log.rfind("}]").unwrap() + 1;
+    log.get(start..end).unwrap().to_owned()
+}
+
+#[test]
+fn a_sarif_run_without_invocations_or_that_succeeded_still_reads() {
+    let result = sarif_result("src/app.txt", REGION, None);
+    for invocations in [None, Some("[]"), Some(r#"[{"executionSuccessful": true}]"#)] {
+        let clean = ok(
+            OutputFormat::Sarif,
+            Status::Exited(0),
+            &sarif_log(invocations, None),
+        );
+        assert!(clean.diagnostics.is_empty(), "{invocations:?}");
+        let found = ok(
+            OutputFormat::Sarif,
+            Status::Exited(1),
+            &sarif_log(invocations, Some(&result)),
+        );
+        assert_eq!(found.diagnostics.len(), 1, "{invocations:?}");
+    }
+}
+
+/// The same paths as `paths_outside_the_root_are_refused`, written as SARIF URIs: on a result's
+/// location and on a fix's edit.
+#[test]
+fn sarif_paths_outside_the_root_are_refused() {
+    for uri in [
+        "",
+        "%2Fetc/passwd",
+        "/etc/passwd",
+        "../secret.txt",
+        "src/../../secret.txt",
+        "./a.txt",
+        "src//a.txt",
+        "src%5Ca.txt",
+        "src\\\\a.txt",
+        "C:/a.txt",
+        "a.txt/",
+    ] {
+        for result in [
+            sarif_result(uri, REGION, None),
+            sarif_result("src/app.txt", REGION, Some((uri, REGION))),
+        ] {
+            let stdout = sarif_log(None, Some(&result));
+            let error = refused(OutputFormat::Sarif, Status::Exited(1), stdout.as_bytes());
+            assert!(
+                matches!(error, OutputError::Malformed { .. }),
+                "{uri:?}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn impossible_sarif_regions_are_refused() {
+    for region in [
+        r#"{"startLine": 1, "startColumn": 5, "endColumn": 4}"#,
+        r#"{"startLine": 1, "startColumn": 5, "endColumn": 5}"#,
+        r#"{"startLine": 3, "endLine": 2}"#,
+        r#"{"startLine": 3, "startColumn": 1, "endLine": 2, "endColumn": 9}"#,
+        r#"{"startLine": 2, "startColumn": 5, "endLine": 2, "endColumn": 1}"#,
+    ] {
+        for result in [
+            sarif_result("src/app.txt", region, None),
+            sarif_result("src/app.txt", REGION, Some(("src/app.txt", region))),
+        ] {
+            // An empty edit is an insertion: only a reversed one is refused in a fix.
+            if result.contains("fixes") && region.contains(r#""startColumn": 5, "endColumn": 5"#) {
+                continue;
+            }
+            let stdout = sarif_log(None, Some(&result));
+            refused(OutputFormat::Sarif, Status::Exited(1), stdout.as_bytes());
+        }
+    }
+    // An insertion (empty edit) and a span over two lines are positions that exist.
+    let insertion = r#"{"startLine": 1, "startColumn": 5, "endColumn": 5}"#;
+    let two_lines = r#"{"startLine": 1, "startColumn": 9, "endLine": 2, "endColumn": 2}"#;
+    let result = sarif_result("src/app.txt", two_lines, Some(("src/app.txt", insertion)));
+    ok(
+        OutputFormat::Sarif,
+        Status::Exited(1),
+        &sarif_log(None, Some(&result)),
+    );
+}
