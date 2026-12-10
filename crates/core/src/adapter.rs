@@ -62,13 +62,22 @@ pub struct Adapter {
     intentions: BTreeMap<String, Intention>,
 }
 
-/// What an adapter declares for one intention it serves.
+/// What an adapter declares for one intention it serves. It holds no arguments: those come
+/// only with a [`Granted`] intention, from [`Adapter::require`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intention {
     output: OutputFormat,
     capabilities: BTreeSet<Capability>,
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
+}
+
+/// An intention the adapter serves, granted by [`Adapter::require`] once it has checked the
+/// capabilities a request needs. It is the only way to the arguments that invoke the provider,
+/// so no provider runs for an intention that skipped the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Granted<'a> {
+    intention: &'a Intention,
 }
 
 /// What a provider can do for an intention, as its adapter declares it.
@@ -244,7 +253,8 @@ impl Adapter {
     /// [`AdapterError::Syntax`] for text that is not an adapter (unknown field, missing field,
     /// wrong type), [`AdapterError::Invalid`] for a blank name, provider or executable, no
     /// intention, an unknown capability or output format, or a `check` or `fix` capability
-    /// declared without its arguments (or arguments without their capability).
+    /// declared without its arguments, with empty arguments, or arguments without their
+    /// capability.
     pub fn parse(source: &str) -> Result<Self, AdapterError> {
         let document: Document =
             toml::from_str(source).map_err(|error| AdapterError::Syntax(error.to_string()))?;
@@ -320,6 +330,12 @@ impl Adapter {
                             ),
                         ));
                     }
+                    (true, true) if args.as_ref().is_some_and(Vec::is_empty) => {
+                        return Err(invalid(
+                            &field,
+                            "is empty: give the arguments that invoke the provider",
+                        ));
+                    }
                     (true, true) | (false, false) => {}
                 }
             }
@@ -364,14 +380,16 @@ impl Adapter {
         self.intentions.keys().map(String::as_str)
     }
 
-    /// What the adapter declares for an intention, if it serves it.
+    /// What the adapter declares for an intention, if it serves it, without its arguments: a
+    /// request goes through [`Adapter::require`].
     #[must_use]
     pub fn intention(&self, name: &str) -> Option<&Intention> {
         self.intentions.get(name)
     }
 
     /// Checks, before any provider runs, that the adapter serves the intention and declares
-    /// every capability the request needs, and gives what it declares for that intention.
+    /// every capability the request needs, and grants the intention: the only way to the
+    /// arguments that invoke the provider.
     ///
     /// # Errors
     ///
@@ -381,7 +399,7 @@ impl Adapter {
         &self,
         intention: &str,
         needed: &[Capability],
-    ) -> Result<&Intention, RequestError> {
+    ) -> Result<Granted<'_>, RequestError> {
         let Some(served) = self.intentions.get(intention) else {
             return Err(RequestError::IntentionNotServed {
                 adapter: self.name.clone(),
@@ -397,7 +415,7 @@ impl Adapter {
             .into_iter()
             .collect();
         if missing.is_empty() {
-            Ok(served)
+            Ok(Granted { intention: served })
         } else {
             Err(RequestError::CapabilityMissing {
                 adapter: self.name.clone(),
@@ -425,17 +443,39 @@ impl Intention {
     pub fn capabilities(&self) -> impl Iterator<Item = Capability> + '_ {
         self.capabilities.iter().copied()
     }
+}
 
-    /// The arguments that make the provider check, present exactly when `check` is declared.
+impl<'a> Granted<'a> {
+    /// What the adapter declares for the granted intention.
     #[must_use]
-    pub fn check_args(&self) -> Option<&[String]> {
-        self.check.as_deref()
+    pub const fn intention(&self) -> &'a Intention {
+        self.intention
     }
 
-    /// The arguments that make the provider fix, present exactly when `fix` is declared.
+    /// The format of what the provider prints for this intention.
     #[must_use]
-    pub fn fix_args(&self) -> Option<&[String]> {
-        self.fix.as_deref()
+    pub const fn output(&self) -> OutputFormat {
+        self.intention.output
+    }
+
+    /// Whether the adapter declares the capability for this intention.
+    #[must_use]
+    pub fn declares(&self, capability: Capability) -> bool {
+        self.intention.declares(capability)
+    }
+
+    /// The arguments that make the provider check, present exactly when `check` is declared,
+    /// and never empty.
+    #[must_use]
+    pub fn check_args(&self) -> Option<&'a [String]> {
+        self.intention.check.as_deref()
+    }
+
+    /// The arguments that make the provider fix, present exactly when `fix` is declared, and
+    /// never empty.
+    #[must_use]
+    pub fn fix_args(&self) -> Option<&'a [String]> {
+        self.intention.fix.as_deref()
     }
 }
 
