@@ -3,6 +3,8 @@
 //!
 //! The core reads no file: the binary hands over the text of the files the findings point to
 //! ([`Report::source`]), and a finding whose file was not given is shown without an excerpt.
+//! Likewise it names no file type: the command says which files no provider covered, and of which
+//! type ([`Report::uncovered`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +37,16 @@ impl Next {
     }
 }
 
+/// A file that no provider covered for the command, so that it is listed rather than skipped in
+/// silence. It is information: it changes neither [`Report::ok`] nor the exit code.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Uncovered {
+    /// The path, relative to the root.
+    pub path: String,
+    /// Its file type (`dockerfile`, `markdown`), given by the command, never guessed here.
+    pub file_type: String,
+}
+
 /// The result of one command that produces diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -50,6 +62,8 @@ pub struct Report {
     pub sources: BTreeMap<String, String>,
     /// The commands to suggest, first the most useful. Given by the command, never guessed here.
     pub next: Vec<Next>,
+    /// The files no provider covered, in any order: the views sort them.
+    pub uncovered: Vec<Uncovered>,
 }
 
 /// The counts both views give under the findings.
@@ -82,6 +96,7 @@ impl Report {
             duration_ms: 0,
             sources: BTreeMap::new(),
             next: Vec::new(),
+            uncovered: Vec::new(),
         }
     }
 
@@ -111,6 +126,34 @@ impl Report {
     pub fn next(mut self, next: Next) -> Self {
         self.next.push(next);
         self
+    }
+
+    /// The same result, with one more file that no provider covered.
+    #[must_use]
+    pub fn uncovered(mut self, path: impl Into<String>, file_type: impl Into<String>) -> Self {
+        self.uncovered.push(Uncovered {
+            path: path.into(),
+            file_type: file_type.into(),
+        });
+        self
+    }
+
+    /// The uncovered files by path, then type.
+    #[must_use]
+    pub fn uncovered_ordered(&self) -> Vec<&Uncovered> {
+        let mut ordered: Vec<&Uncovered> = self.uncovered.iter().collect();
+        ordered.sort();
+        ordered
+    }
+
+    /// How many uncovered files each file type has, by type.
+    #[must_use]
+    pub fn uncovered_by_type(&self) -> BTreeMap<&str, u32> {
+        let mut counts = BTreeMap::new();
+        for file in &self.uncovered {
+            *counts.entry(file.file_type.as_str()).or_default() += 1;
+        }
+        counts
     }
 
     /// The findings in the order both views show them: by path, then position; a finding without
