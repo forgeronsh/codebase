@@ -23,6 +23,7 @@ The work that follows from them is planned in Linear (team `CB`), where each spi
 | [10-tools](10-tools/report.md) | An interchangeable toolchain: own provider, proto, mise, behind `install` and `exec` | Realistic under conditions |
 | [11-reprise](11-reprise/report.md) | What of the former repository (`codebase-old`) can be reused ([inventory](11-reprise/inventory.md)) | Realistic under conditions |
 | [12-empreintes](12-empreintes/report.md) | Finding fingerprints stable across tools and code moves; baselines and waivers | Realistic under conditions |
+| [13-verdicts](13-verdicts/report.md) | Signed verdicts that let CI skip a task an agent already proved: task key without tools, storage in git refs, trust policy | Realistic under conditions |
 | [15-anatomie-temps](15-anatomie-temps/report.md) | Where the time of agent work goes, and what is done twice | Hypothesis not confirmed; not measurable with these data |
 
-Spikes 13 (signed verdicts that let CI skip a task), 14 (a shared workspace between worktrees) and 16 (rebuilding a workspace from a remote cache) are still running. They are added here when they report.
+Spikes 14 (a shared workspace between worktrees) and 16 (rebuilding a workspace from a remote cache) are still running. They are added here when they report.
