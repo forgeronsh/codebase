@@ -253,6 +253,107 @@ fn text_from_providers_and_files_reaches_the_terminal_without_controls() {
     );
 }
 
+/// The bidi controls that can make a line read in an order other than its bytes ("trojan source").
+const BIDI: [char; 7] = [
+    '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}',
+];
+
+/// The bidi controls, between two letters so that each one is surrounded by text.
+fn bidi(field: &str) -> String {
+    let mut text = field.to_owned();
+    for c in BIDI {
+        text.push(c);
+        text.push('x');
+    }
+    text
+}
+
+/// Bidi controls in every field the views print.
+fn reordering() -> Report {
+    let region = Region::line(n(1)).columns(n(5), n(6));
+    let path = bidi("src/a.ts");
+    Report::new(
+        "0.0.0",
+        vec![
+            Diagnostic::new(
+                bidi("provider"),
+                bidi("rule"),
+                Severity::Error,
+                bidi("message"),
+            )
+            .at(Location::file(path.as_str()).region(region))
+            .with_fix(
+                Fix::new(Safety::Unsafe, Edit::new(path.as_str(), region, bidi("b")))
+                    .described(bidi("fix")),
+            ),
+        ],
+    )
+    .source(path.as_str(), format!("let a = 1;{}\n", bidi("")))
+    .next(Next::new(bidi("codebase lint")).note(bidi("note")))
+}
+
+#[test]
+fn bidi_controls_are_shown_as_codes_never_raw() {
+    let report = reordering();
+    for ascii in [false, true] {
+        for mode in [Mode::Normal, Mode::Quiet] {
+            let rendered = checked(
+                &report,
+                mode,
+                Style {
+                    color: false,
+                    ascii,
+                },
+            );
+            let text = format!("{}{}", rendered.stdout, rendered.stderr);
+            let raw: Vec<char> = text.chars().filter(|c| BIDI.contains(c)).collect();
+            assert!(raw.is_empty(), "{raw:?} in\n{text}");
+            for c in BIDI {
+                let code = format!("<U+{:04X}>", u32::from(c));
+                assert!(text.contains(&code), "{code} missing in\n{text}");
+            }
+        }
+    }
+    // Every field holds every control: provider, rule, message, path, fix, file, next command and
+    // note all show the seven codes in the normal view.
+    let normal = render(&report, Mode::Normal, PLAIN);
+    let all = format!("{}{}", normal.stdout, normal.stderr);
+    for field in [
+        "provider",
+        "rule",
+        "message",
+        "src/a.ts",
+        "fix",
+        "codebase lint",
+        "note",
+    ] {
+        let shown =
+            format!("{field}<U+202E>x<U+2066>x<U+2067>x<U+2068>x<U+2069>x<U+200E>x<U+200F>x");
+        assert!(all.contains(&shown), "{shown} missing in\n{all}");
+    }
+    // The JSON keeps the text as it came.
+    let json: serde_json::Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+    let diagnostic = &json["diagnostics"][0];
+    assert_eq!(diagnostic["message"], bidi("message"));
+    assert_eq!(diagnostic["provider"], bidi("provider"));
+    assert_eq!(diagnostic["rule"], bidi("rule"));
+}
+
+#[test]
+fn carets_land_under_the_cause_after_a_bidi_code() {
+    // Before `==`: `\u{202e}` then 6 characters; shown as an 8-cell code, the cause starts at 14.
+    let region = Region::line(n(1)).columns(n(8), n(10));
+    let report = Report::new(
+        "0.0.0",
+        vec![
+            Diagnostic::new("p", "eq", Severity::Error, "loose")
+                .at(Location::file("b.ts").region(region)),
+        ],
+    )
+    .source("b.ts", "\u{202e}if (a == b) {}\n");
+    assert_eq!(caret_lines(&report), [format!("  │ {}^^", " ".repeat(14))]);
+}
+
 /// The caret line under the cause of each finding, in path order.
 fn caret_lines(report: &Report) -> Vec<String> {
     render(report, Mode::Normal, PLAIN)
