@@ -23,6 +23,22 @@
 //! [`FileType`]; routing sends a file to an adapter only if it declares the file's language
 //! ([`Adapter::require_language`]). Without it, the adapter covers no language.
 //!
+//! `scope` is the tool's own scope, separate from the intention's: a [`Scope::Workspace`] tool
+//! (the default) checks the whole workspace in one run and gets no file list, as
+//! `cargo clippy --workspace` does; a [`Scope::Files`] tool gets the files it is routed, all in
+//! one run, where the adapter puts the argument `{files}` in `check`. A file-scoped adapter
+//! declares the capability `files`, holds `{files}` once as a whole argument, and puts the
+//! argument `--` right before it, so that a file named like an option is not read as one:
+//!
+//! ```toml
+//! [intentions.lint]
+//! output = "json"
+//! capabilities = ["check", "files"]
+//! scope = "files"
+//! check = ["--format=json", "--", "{files}"]
+//! languages = ["typescript"]
+//! ```
+//!
 //! A provider's arguments are reached only through the [`Granted`] intention that
 //! [`Adapter::require`] returns once it has checked the capabilities a request needs:
 //!
@@ -79,6 +95,7 @@ pub struct Intention {
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
     languages: BTreeSet<FileType>,
+    scope: Scope,
 }
 
 /// An intention the adapter serves, granted by [`Adapter::require`] once it has checked the
@@ -87,6 +104,47 @@ pub struct Intention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Granted<'a> {
     intention: &'a Intention,
+}
+
+/// The argument of `check` that stands for the files a file-scoped tool is given.
+pub const FILES_PLACEHOLDER: &str = "{files}";
+
+/// The argument that ends a tool's options: the files follow it.
+const END_OF_OPTIONS: &str = "--";
+
+/// How much of the workspace one run of a provider covers, declared by its adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    /// One run checks the whole workspace and takes no file list.
+    Workspace,
+    /// One run checks the files it is given.
+    Files,
+}
+
+impl Scope {
+    /// Every scope, in the order of the TOML vocabulary.
+    pub const ALL: [Self; 2] = [Self::Workspace, Self::Files];
+
+    /// The name the TOML document uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Files => "files",
+        }
+    }
+
+    /// The scope a vocabulary name stands for.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scope| scope.as_str() == name)
+    }
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// What a provider can do for an intention, as its adapter declares it.
@@ -276,6 +334,8 @@ struct IntentionDocument {
     fix: Option<Vec<String>>,
     #[serde(default)]
     languages: Vec<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 impl Adapter {
@@ -358,6 +418,19 @@ impl Adapter {
                 })?;
                 languages.insert(known);
             }
+            let scope = match &written.scope {
+                None => Scope::Workspace,
+                Some(name) => Scope::from_name(name).ok_or_else(|| {
+                    invalid(
+                        &format!("{path}.scope"),
+                        &format!(
+                            "has the unknown scope `{name}`: use one of {}",
+                            quoted(Scope::ALL.iter().map(|known| known.as_str()))
+                        ),
+                    )
+                })?,
+            };
+            check_scope(&path, scope, &capabilities, &written, &invalid)?;
             for (capability, args) in [
                 (Capability::Check, &written.check),
                 (Capability::Fix, &written.fix),
@@ -410,6 +483,7 @@ impl Adapter {
                     check: written.check,
                     fix: written.fix,
                     languages,
+                    scope,
                 },
             );
         }
@@ -543,6 +617,12 @@ impl Intention {
         self.output
     }
 
+    /// How much of the workspace one run of the provider covers for this intention.
+    #[must_use]
+    pub const fn scope(&self) -> Scope {
+        self.scope
+    }
+
     /// Whether the adapter declares the capability for this intention.
     #[must_use]
     pub fn declares(&self, capability: Capability) -> bool {
@@ -574,11 +654,40 @@ impl<'a> Granted<'a> {
         self.intention.declares(capability)
     }
 
+    /// How much of the workspace one run of the provider covers.
+    #[must_use]
+    pub const fn scope(&self) -> Scope {
+        self.intention.scope
+    }
+
     /// The arguments that make the provider check, present exactly when `check` is declared,
-    /// never empty and never with a blank argument.
+    /// never empty and never with a blank argument. For a file-scoped adapter they still hold
+    /// the placeholder `{files}`: [`Granted::check_args_for`] gives what to run.
     #[must_use]
     pub fn check_args(&self) -> Option<&'a [String]> {
         self.intention.check.as_deref()
+    }
+
+    /// The arguments to run the provider with for `files`: the `check` arguments, and for a
+    /// file-scoped adapter the placeholder replaced by the files, one argument each, in the
+    /// order given. A workspace-scoped provider gets no file list, whatever `files` holds.
+    /// `None` when `check` is not declared.
+    #[must_use]
+    pub fn check_args_for(&self, files: &[String]) -> Option<Vec<String>> {
+        let args = self.intention.check.as_deref()?;
+        Some(match self.intention.scope {
+            Scope::Workspace => args.to_vec(),
+            Scope::Files => args
+                .iter()
+                .flat_map(|arg| {
+                    if arg == FILES_PLACEHOLDER {
+                        files.to_vec()
+                    } else {
+                        vec![arg.clone()]
+                    }
+                })
+                .collect(),
+        })
     }
 
     /// The arguments that make the provider fix, present exactly when `fix` is declared,
@@ -587,6 +696,97 @@ impl<'a> Granted<'a> {
     pub fn fix_args(&self) -> Option<&'a [String]> {
         self.intention.fix.as_deref()
     }
+}
+
+/// Checks the scope of an intention against its capabilities and its arguments.
+fn check_scope(
+    path: &str,
+    scope: Scope,
+    capabilities: &BTreeSet<Capability>,
+    written: &IntentionDocument,
+    invalid: &dyn Fn(&str, &str) -> AdapterError,
+) -> Result<(), AdapterError> {
+    let mentions = |args: &Option<Vec<String>>| {
+        args.iter()
+            .flatten()
+            .any(|arg| arg.contains(FILES_PLACEHOLDER))
+    };
+    if mentions(&written.fix) {
+        return Err(invalid(
+            &format!("{path}.fix"),
+            &format!(
+                "holds `{FILES_PLACEHOLDER}`, which only `check` of a file-scoped adapter uses"
+            ),
+        ));
+    }
+    match scope {
+        Scope::Workspace => {
+            if mentions(&written.check) {
+                return Err(invalid(
+                    &format!("{path}.check"),
+                    &format!(
+                        "holds `{FILES_PLACEHOLDER}` but the scope is `workspace`: \
+                         set `scope = \"files\"`, or remove the argument"
+                    ),
+                ));
+            }
+        }
+        Scope::Files => {
+            let field = format!("{path}.scope");
+            if !capabilities.contains(&Capability::Files) {
+                return Err(invalid(
+                    &field,
+                    "is `files` but the capability `files` is not declared: add it to \
+                     `capabilities`, or use the scope `workspace`",
+                ));
+            }
+            let Some(args) = &written.check else {
+                return Err(invalid(
+                    &field,
+                    &format!(
+                        "is `files` but `check` is not given: give the arguments that invoke \
+                         the provider, with `{FILES_PLACEHOLDER}` where the files go"
+                    ),
+                ));
+            };
+            let at: Vec<usize> = args
+                .iter()
+                .enumerate()
+                .filter(|(_, arg)| arg.as_str() == FILES_PLACEHOLDER)
+                .map(|(position, _)| position)
+                .collect();
+            let [position] = at[..] else {
+                return Err(invalid(
+                    &format!("{path}.check"),
+                    &format!(
+                        "must hold `{FILES_PLACEHOLDER}` once, as a whole argument, since the \
+                         scope is `files`"
+                    ),
+                ));
+            };
+            if args
+                .iter()
+                .any(|arg| arg != FILES_PLACEHOLDER && arg.contains(FILES_PLACEHOLDER))
+            {
+                return Err(invalid(
+                    &format!("{path}.check"),
+                    &format!(
+                        "holds `{FILES_PLACEHOLDER}` inside an argument: it must be a whole argument"
+                    ),
+                ));
+            }
+            if position == 0 || args.get(position - 1).map(String::as_str) != Some(END_OF_OPTIONS) {
+                return Err(invalid(
+                    &format!("{path}.check"),
+                    &format!(
+                        "must put `{END_OF_OPTIONS}` right before `{FILES_PLACEHOLDER}`, so \
+                         that a file named like an option is not read as one"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn capabilities_phrase(capabilities: &[Capability]) -> String {
