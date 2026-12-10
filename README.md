@@ -40,11 +40,24 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 - `0`: the result passes: no finding, or findings of severity warning or info only. Neither fails a run; the JSON document says `"ok": true`.
 - `1`: the result holds at least one finding of severity error (`"ok": false`).
-- `2`: Codebase could not give a result: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, or a provider that cannot be found, does not end with 0 or 1, runs past the timeout, prints more than the output limit, or prints what cannot be read in full. Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause, and the limit when one was passed.
+- `2`: Codebase could not give a result: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, or a provider that cannot be found, does not end with 0 or 1, runs past the timeout, prints more than the output limit, or prints what cannot be read in full; or a hook that blocked the run or broke (see [Hooks](#hooks)). Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause, the hook's file when a hook is, and the limit when one was passed.
+
+## Hooks
+
+A hook is an executable of `.codebase/hooks/` that runs around an intention. Only `lint` has hooks so far: `.codebase/hooks/lint.before` and `.codebase/hooks/lint.after`, one of each at most. On Windows the file carries `.exe` (`lint.before.exe`); a script needs a small launcher. A hook runs directly, never through a shell, with no argument, in the repository's root, and exchanges JSON: what it receives is on its stdin, its answer on its stdout. It runs under the same [limits](#limits-of-a-run) as a provider, and its whole process group is stopped at the timeout (on Unix).
+
+When the repository has a hook, the run has a selection: the files [discovery](#projects) lists, so those git does not ignore. Without a hook nothing is listed and nothing is filtered.
+
+- `before` receives `{"schema": "codebase.hook/v1", "hook": "before", "intention": "lint", "files": [...]}`, the selection as paths relative to the root with `/`. It answers a JSON object: `{}` changes nothing, `{"files": [...]}` narrows the selection to a subset of what it received. A file it did not receive, or any other key, is an invalid answer. Whatever the selection, the findings of files outside it never reach the result, even when the provider checked them.
+- `after` receives the result as `--json` prints it (`codebase.diagnostics/v1`) and answers a document of the same schema. Codebase takes only its `diagnostics`, checks them as it checks a provider's output (a path relative to the root and under it, a position that can exist; a field of a finding it does not know is ignored, since the schema may gain fields), drops those on files outside the selection, and recomputes everything else: the summary, `ok` and the exit code. A fix with an edit on a file outside the selection is dropped, the finding kept. An `after` hook can turn the errors of a rule into warnings, and the run then passes; setting `ok` to true, or rewriting the summary, changes nothing.
+
+An answer must be a JSON object: an array is refused, whatever it would read as. `files_checked` is the provider's own count, whatever the selection: a narrowed selection does not change it. A hook file that is there but is no file (a folder, a link to nothing) is an error, not a missing hook.
+
+A hook that exits with a code other than 0 blocks the run. A hook that cannot start, passes the timeout or the output limit, or answers what is not a valid answer gives no result. Both end with exit code `2`, nothing on stdout, and an error on stderr that names the hook's file; for a hook that blocked, it repeats the first lines of its stderr, control characters replaced.
 
 ## Limits of a run
 
-A provider runs under two limits, set in `.codebase/config.toml`; without them, the defaults apply:
+A provider, and a hook, runs under two limits, set in `.codebase/config.toml`; without them, the defaults apply:
 
 ```toml
 [limits]

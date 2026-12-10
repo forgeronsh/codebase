@@ -4,7 +4,15 @@
 //! decision CB-35), 1 when it holds an error, 2 when Codebase could not give a result (a usage
 //! or configuration error, an adapter that does not declare `check`, a provider that cannot be
 //! found, did not end normally, passed the timeout or the output limit of `[limits]`, or printed
-//! what cannot be read in full). With 2, stdout is empty and the error is on stderr.
+//! what cannot be read in full, or a hook of `.codebase/hooks` that blocked the run, could not
+//! run, or gave an answer that is refused, decision CB-41). With 2, stdout is empty and the
+//! error is on stderr.
+//!
+//! When the repository has a hook, the run has a selection: the files discovery lists. The
+//! `before` hook may narrow it, the findings of files outside it never reach the result, and
+//! the `after` hook may change the findings, which are checked as the provider's are. The
+//! summary, `ok` and the exit code are computed from what is left, never taken from a hook.
+//! Without a hook nothing is listed and nothing is filtered.
 
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
@@ -14,11 +22,14 @@ use std::time::Instant;
 
 use codebase_core::adapter::{Adapter, Capability, RequestError};
 use codebase_core::config::{ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, FOLDER, Limits};
+use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::Report;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
+use codebase_core::hook;
 use codebase_core::output::{self, OutputError, Status};
 
+use crate::hooks::{HookError, Hooks};
 use crate::repository::{self, LoadError};
 use crate::runner::{self, RunError};
 
@@ -106,6 +117,8 @@ enum LintError {
         /// What the provider said on stderr, ready to append, or empty.
         stderr: String,
     },
+    #[error(transparent)]
+    Hook(#[from] HookError),
     #[error("the result cannot be written as JSON: {0}")]
     Json(String),
 }
@@ -135,7 +148,33 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
         .codebase
         .adapter_for(INTENTION)
         .ok_or(LintError::NoAdapter)?;
-    let report = check(&loaded.root, adapter, loaded.codebase.config().limits())?;
+    let limits = loaded.codebase.config().limits();
+    let hooks = Hooks::find(&loaded.root, INTENTION)?;
+    // Listing the files runs git: only a run with a hook needs the selection.
+    let mut selection = if hooks.any() {
+        Some(repository::files(&loaded.root)?)
+    } else {
+        None
+    };
+    if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
+        let request = hook::before_request(INTENTION, files)
+            .map_err(|error| LintError::Json(error.to_string()))?;
+        let answer = before.run(&loaded.root, request, limits)?;
+        *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
+    }
+    let selected: Option<BTreeSet<String>> = selection.map(|files| files.into_iter().collect());
+    let mut provided = check(&loaded.root, adapter, limits)?;
+    if let Some(selected) = &selected {
+        provided.diagnostics = hook::within(provided.diagnostics, selected);
+    }
+    let mut report = provided.into_report();
+    if let (Some(after), Some(selected)) = (&hooks.after, &selected) {
+        let document = to_json(&report).map_err(|error| LintError::Json(error.to_string()))?;
+        let answer = after.run(&loaded.root, document, limits)?;
+        let changed = hook::read_after(&answer).map_err(|error| after.refused(error))?;
+        report.diagnostics = hook::within(changed, selected);
+    }
+    let report = with_sources(report, &loaded.root);
     let code = report.exit_code();
     if json {
         let document = to_json(&report).map_err(|error| LintError::Json(error.to_string()))?;
@@ -152,9 +191,23 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
     Ok(code)
 }
 
-/// Runs the provider with the `check` arguments within the limits, reads what it printed, and
-/// makes the result.
-fn check(root: &Path, adapter: &Adapter, limits: Limits) -> Result<Report, LintError> {
+/// What the provider found, before a hook may change it.
+struct Provided {
+    diagnostics: Vec<Diagnostic>,
+    files_checked: u32,
+    duration_ms: u64,
+}
+
+impl Provided {
+    fn into_report(self) -> Report {
+        Report::new(env!("CARGO_PKG_VERSION"), self.diagnostics)
+            .files_checked(self.files_checked)
+            .duration_ms(self.duration_ms)
+    }
+}
+
+/// Runs the provider with the `check` arguments within the limits and reads what it printed.
+fn check(root: &Path, adapter: &Adapter, limits: Limits) -> Result<Provided, LintError> {
     let granted = adapter.require(INTENTION, &[Capability::Check])?;
     // `require` granted `check`, so its arguments are there; an empty list would be refused
     // by the adapter's parser.
@@ -208,24 +261,31 @@ fn check(root: &Path, adapter: &Adapter, limits: Limits) -> Result<Report, LintE
             source,
             stderr: stderr_excerpt(&output.stderr),
         })?;
-    let paths: BTreeSet<String> = findings
+    Ok(Provided {
+        diagnostics: findings.diagnostics,
+        files_checked: findings.files_checked,
+        duration_ms,
+    })
+}
+
+/// The result with the text of the files its findings point to.
+fn with_sources(mut report: Report, root: &Path) -> Report {
+    let paths: BTreeSet<String> = report
         .diagnostics
         .iter()
         .filter_map(|diagnostic| diagnostic.location.as_ref())
         .map(|location| location.path.clone())
         .collect();
-    let mut report = Report::new(env!("CARGO_PKG_VERSION"), findings.diagnostics)
-        .files_checked(findings.files_checked)
-        .duration_ms(duration_ms);
     for path in paths {
-        // `output::read` refused any path that is absolute or has a `..` segment, whatever the
-        // format, so the path names a file under the root (a symbolic link aside); a file that
-        // cannot be read is shown without its excerpt.
+        // The paths were checked, whoever gave them (`output::read` or `hook::read_after`
+        // refuse any that is absolute or has a `..` segment, whatever the format), so the path
+        // names a file under the root (a symbolic link aside); a file that cannot be read is
+        // shown without its excerpt.
         if let Ok(text) = std::fs::read_to_string(root.join(&path)) {
             report = report.source(path, text);
         }
     }
-    Ok(report)
+    report
 }
 
 /// The command as a person would type it, an argument with white space quoted.
@@ -255,7 +315,7 @@ fn adapter_file(name: &str) -> PathBuf {
 
 /// The first lines of what the provider said on stderr, its control characters replaced so
 /// that it cannot drive the terminal.
-fn stderr_excerpt(stderr: &[u8]) -> String {
+pub(crate) fn stderr_excerpt(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<String> = text
         .lines()
