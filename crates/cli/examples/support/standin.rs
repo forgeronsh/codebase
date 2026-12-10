@@ -80,8 +80,14 @@ pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
             let half = full.get(..full.len() / 2).unwrap_or_default();
             print(half.as_bytes())
         }
-        Behaviour::Empty => Ok(()),
-        Behaviour::Garbage => print(b"All files pass.\n"),
+        // Both claim success with exit code 0, whatever was found.
+        Behaviour::Empty => return ExitCode::SUCCESS,
+        Behaviour::Garbage => {
+            return match print(b"All files pass.\n") {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(2),
+            };
+        }
         Behaviour::Crash => {
             if print(render(files, &[]).as_bytes()).is_ok() {
                 eprintln!("stand-in: internal error, aborting");

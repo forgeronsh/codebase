@@ -6,6 +6,9 @@
 //! next to the test binaries, and the tests put their folder first in `PATH`. The repositories
 //! are copied under `CARGO_TARGET_TMPDIR`, so a run leaves the clone untouched.
 
+// The helpers are test code too: the lints that allow unwrap in tests see them through this.
+#![cfg(test)]
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -35,8 +35,13 @@ fn expected_findings() -> Vec<Diagnostic> {
             "FIXME left in the code",
         )
         .at(Location::file("src/app.txt").region(Region::line(n(2)).columns(n(5), n(10)))),
-        Diagnostic::new(PROVIDER, "no-todo", Severity::Warning, "TODO left in the code")
-            .at(Location::file("README.txt").region(Region::line(n(1)).column(n(1)))),
+        Diagnostic::new(
+            PROVIDER,
+            "no-todo",
+            Severity::Warning,
+            "TODO left in the code",
+        )
+        .at(Location::file("README.txt").region(Region::line(n(1)).column(n(1)))),
     ]
 }
 
@@ -60,7 +65,10 @@ fn refused(format: OutputFormat, status: Status, stdout: &[u8]) -> OutputError {
 fn malformed(format: OutputFormat, stdout: &str) -> String {
     match refused(format, Status::Exited(0), stdout.as_bytes()) {
         OutputError::Malformed { reason, .. } => reason,
-        other => panic!("expected malformed output, got: {other}"),
+        other @ (OutputError::Failed(_)
+        | OutputError::FindingsMissing
+        | OutputError::Empty
+        | OutputError::NotUtf8 { .. }) => panic!("expected malformed output, got: {other}"),
     }
 }
 
@@ -221,7 +229,10 @@ fn lines_out_of_their_grammar_are_refused() {
             "checked\t3\t1\nfinding\ta.txt\t1\t1\t-\terror\tr\tm\n",
             "line 2",
         ),
-        ("finding\ta.txt\t1\t1\t-\terror\tr\tm\n", "no `checked` line"),
+        (
+            "finding\ta.txt\t1\t1\t-\terror\tr\tm\n",
+            "no `checked` line",
+        ),
         (
             "finding\ta.txt\t1\t1\t-\terror\tr\tm\nchecked\t3\t2\n",
             "2 findings",
@@ -231,7 +242,10 @@ fn lines_out_of_their_grammar_are_refused() {
         ("checked\tthree\t0\n", "line 1"),
         ("All files pass.\nchecked\t3\t0\n", "line 1"),
         ("\nchecked\t3\t0\n", "line 1"),
-        ("finding\ta.txt\t1\t1\t-\terror\tr\nchecked\t3\t1\n", "line 1"),
+        (
+            "finding\ta.txt\t1\t1\t-\terror\tr\nchecked\t3\t1\n",
+            "line 1",
+        ),
     ] {
         let reason = malformed(OutputFormat::Lines, stdout);
         assert!(reason.contains(says), "{stdout:?}: {reason}");
@@ -360,5 +374,8 @@ fn errors_say_what_the_provider_did() {
             .contains("printed nothing")
     );
     let reason = refused(OutputFormat::Lines, Status::Exited(0), b"oops\n").to_string();
-    assert!(reason.starts_with("printed lines output that cannot be read:"), "{reason}");
+    assert!(
+        reason.starts_with("printed lines output that cannot be read:"),
+        "{reason}"
+    );
 }

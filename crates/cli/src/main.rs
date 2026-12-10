@@ -1,14 +1,19 @@
 //! The command line: `codebase config` shows which adapter serves which intention;
-//! `codebase [name]` greets.
+//! `codebase lint` runs the lint provider; `codebase [name]` greets.
 
+mod lint;
 mod repository;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let name = std::env::args().nth(1).unwrap_or_default();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let name = args.first().cloned().unwrap_or_default();
     if name == "config" {
         return show_config();
+    }
+    if name == "lint" {
+        return lint::run(args.get(1..).unwrap_or_default());
     }
     println!("{}", codebase_core::greet(&name));
     ExitCode::SUCCESS
