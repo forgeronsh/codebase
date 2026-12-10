@@ -25,7 +25,7 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 - No `unsafe`, `unwrap`, `expect`, `panic` or indexing in library code: the workspace lints say so (tests are allowed them in `clippy.toml`). `#[expect(lint, reason = "...")]`, never `#[allow]`.
 - `crates/core` holds the domain and does no I/O; `crates/cli` is the binary. One crate depends on another through `[workspace.dependencies]` (`path`).
 - Libraries use thiserror, binaries anyhow.
-- `cargo fmt` what you touched; `scripts/lint` runs `cargo fmt --check` and `cargo clippy -- -D warnings`, and `cargo deny check` (licences, sources) when cargo-deny is installed.
+- `cargo fmt` what you touched; `scripts/lint` runs `cargo fmt --check` and `cargo clippy -- -D warnings`, and `cargo deny check` (advisories, licences, sources) when cargo-deny is installed.
 
 ## Work method: Nanofactory
 

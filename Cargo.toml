@@ -12,6 +12,10 @@ publish = false
 # Pinned exactly (`=1.2.3`); a crate takes one with `name.workspace = true`.
 [workspace.dependencies]
 codebase-core = { path = "crates/core" }
+# Never serde 1.0.229: it is yanked, and `cargo deny check advisories` refuses a yanked crate.
+serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -23,3 +27,7 @@ panic = "deny"
 indexing_slicing = "deny"
 allow_attributes = "deny"
 let_underscore_must_use = "deny"
+wildcard_enum_match_arm = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
