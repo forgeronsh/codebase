@@ -1,14 +1,16 @@
 #!/usr/bin/env sh
-# Sets the repository's protections on GitHub, once, by its owner (an admin), with gh:
-# squash merges only, secret scanning and push protection, Dependabot alerts, private
-# vulnerability reporting, read-only workflow tokens, and the rulesets of main and of the
-# release tags (ci-ok and conventional required). Needs a public repository, or GitHub Pro or
-# Team for a private one. Safe to run again, except the rulesets: it skips a ruleset that exists.
+# Sets the repository's description and protections on GitHub, once, by its owner (an admin),
+# with gh: the description answered to the template, squash merges only, secret scanning and
+# push protection, Dependabot alerts, private vulnerability reporting, read-only workflow
+# tokens, and the rulesets of main and of the release tags (ci-ok and conventional required).
+# Needs a public repository, or GitHub Pro or Team for a private one. Safe to run again,
+# except the rulesets: it skips a ruleset that exists.
 set -eu
 R="repos/forgeronsh/codebase"
 
 gh api -X PATCH "$R" --silent --input - <<'JSON'
-{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,
+{"description":"Run the tasks of any repository with one command",
+ "allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,
  "squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY",
  "delete_branch_on_merge":true,"allow_auto_merge":true,"allow_update_branch":true,
  "security_and_analysis":{"secret_scanning":{"status":"enabled"},
