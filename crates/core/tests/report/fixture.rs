@@ -1,6 +1,7 @@
 //! One result that holds every case the views must show: errors and warnings, a safe and an
 //! unsafe fix, a fix without description, a finding without position, one with a file and no region, a tab before the cause,
-//! and excerpts whose line numbers take one, two and three digits.
+//! and excerpts whose line numbers take one, two and three digits; and the same result with files
+//! that no provider covered, of two types.
 
 use std::num::NonZeroU32;
 
@@ -102,4 +103,13 @@ pub fn fixture() -> Report {
         .source(BUILD, source(121, &[(120, "import os")]))
         .next(Next::new("codebase lint --fix"))
         .next(Next::new("codebase lint --fix --unsafe").note("review the diff first"))
+}
+
+/// The fixture, with three files that no provider covered, of two types, given out of order: the
+/// views group them by type and sort them.
+pub fn fixture_with_uncovered() -> Report {
+    fixture()
+        .uncovered("docs/guide.md", "markdown")
+        .uncovered("Dockerfile", "dockerfile")
+        .uncovered("README.md", "markdown")
 }
