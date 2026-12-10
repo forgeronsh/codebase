@@ -18,7 +18,7 @@ use codebase_core::diagnostics::terminal::{
     ColorChoice, ColorEnv, Mode, Rendered, Style, color_enabled, render,
 };
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
-use fixture::fixture;
+use fixture::{fixture, fixture_with_uncovered};
 use layout::{layout_errors, strip_ansi};
 
 /// Both streams in one text, so that one snapshot shows what a person sees and where.
@@ -86,6 +86,165 @@ fn json_document() {
 }
 
 #[test]
+fn normal_view_with_uncovered_files() {
+    insta::assert_snapshot!(streams(&checked(
+        &fixture_with_uncovered(),
+        Mode::Normal,
+        PLAIN
+    )));
+}
+
+#[test]
+fn quiet_view_with_uncovered_files() {
+    insta::assert_snapshot!(streams(&checked(
+        &fixture_with_uncovered(),
+        Mode::Quiet,
+        PLAIN
+    )));
+}
+
+#[test]
+fn view_without_colour_in_ascii_with_uncovered_files() {
+    let rendered = checked(&fixture_with_uncovered(), Mode::Normal, ASCII);
+    assert!(
+        rendered.stdout.is_ascii() && rendered.stderr.is_ascii(),
+        "{}",
+        streams(&rendered)
+    );
+    insta::assert_snapshot!(streams(&rendered));
+}
+
+#[test]
+fn json_document_with_uncovered_files() {
+    insta::assert_snapshot!(to_json(&fixture_with_uncovered()).unwrap());
+}
+
+#[test]
+fn every_view_shows_one_line_per_type_of_uncovered_file() {
+    // Three files of two types: one line each for dockerfile and markdown, with their counts, in
+    // every terminal view, the summary of the normal view left as it was.
+    let report = fixture_with_uncovered();
+    for (mode, style) in [
+        (Mode::Normal, PLAIN),
+        (Mode::Normal, ASCII),
+        (Mode::Quiet, PLAIN),
+    ] {
+        let with = checked(&report, mode, style);
+        let without = checked(&fixture(), mode, style);
+        let added: Vec<&str> = with
+            .stdout
+            .lines()
+            .filter(|line| !without.stdout.lines().any(|old| old == *line))
+            .collect();
+        assert_eq!(added.len(), 2, "{mode:?}: {added:#?}");
+        assert!(
+            added[0].contains("dockerfile") && added[0].contains("1 file"),
+            "{added:#?}"
+        );
+        assert!(
+            added[1].contains("markdown") && added[1].contains("2 files"),
+            "{added:#?}"
+        );
+        // The lines come last: what a result without them shows is untouched.
+        assert!(with.stdout.starts_with(&without.stdout), "{}", with.stdout);
+        assert_eq!(with.stderr, without.stderr);
+    }
+}
+
+#[test]
+fn a_clean_result_with_uncovered_files_still_says_so_quiet_included() {
+    let clean = Report::new("0.0.0", Vec::new())
+        .files_checked(12)
+        .duration_ms(1_250)
+        .uncovered("Dockerfile", "dockerfile");
+    let normal = checked(&clean, Mode::Normal, PLAIN);
+    let lines: Vec<&str> = normal.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", normal.stdout);
+    assert!(lines[0].contains("no findings"), "{}", normal.stdout);
+    assert!(lines[1].contains("dockerfile"), "{}", normal.stdout);
+    assert!(normal.stderr.is_empty(), "{}", normal.stderr);
+    let quiet = checked(&clean, Mode::Quiet, PLAIN);
+    assert_eq!(quiet.stdout.lines().count(), 1, "{}", quiet.stdout);
+    assert!(quiet.stdout.contains("dockerfile"), "{}", quiet.stdout);
+    assert!(quiet.stderr.is_empty());
+}
+
+#[test]
+fn uncovered_files_change_neither_ok_nor_the_exit_code() {
+    let at = Location::file("a.ts").region(Region::line(n(1)).column(n(3)));
+    let warning = Diagnostic::new("oxlint", "no-console", Severity::Warning, "console");
+    let error = Diagnostic::new("oxlint", "eqeqeq", Severity::Error, "loose");
+    for diagnostics in [Vec::new(), vec![warning.at(at.clone())], vec![error.at(at)]] {
+        let without = Report::new("0.0.0", diagnostics);
+        let with = without
+            .clone()
+            .uncovered("Dockerfile", "dockerfile")
+            .uncovered("README.md", "markdown");
+        assert_eq!(
+            (with.ok(), with.exit_code()),
+            (without.ok(), without.exit_code())
+        );
+        let json = |report: &Report| -> serde_json::Value {
+            serde_json::from_str(&to_json(report).unwrap()).unwrap()
+        };
+        let (with, without) = (json(&with), json(&without));
+        assert_eq!(
+            (&with["ok"], &with["exit"]),
+            (&without["ok"], &without["exit"])
+        );
+        assert_eq!(with["uncovered"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn the_json_document_lists_each_uncovered_file_with_its_type() {
+    let json: serde_json::Value =
+        serde_json::from_str(&to_json(&fixture_with_uncovered()).unwrap()).unwrap();
+    // Sorted by path, whatever order the command gave them in.
+    assert_eq!(
+        json["uncovered"],
+        serde_json::json!([
+            { "path": "Dockerfile", "file_type": "dockerfile" },
+            { "path": "README.md", "file_type": "markdown" },
+            { "path": "docs/guide.md", "file_type": "markdown" },
+        ])
+    );
+    // A result without uncovered files writes the key, empty: every document has the same keys.
+    let json: serde_json::Value = serde_json::from_str(&to_json(&fixture()).unwrap()).unwrap();
+    assert_eq!(json["uncovered"], serde_json::json!([]));
+}
+
+#[test]
+fn a_file_type_reaches_the_terminal_without_controls() {
+    let report = Report::new("0.0.0", Vec::new())
+        .uncovered("a", "evil\u{1b}[2J\u{7}")
+        .uncovered("b", "\u{202e}gpj");
+    for ascii in [false, true] {
+        for mode in [Mode::Normal, Mode::Quiet] {
+            let rendered = checked(
+                &report,
+                mode,
+                Style {
+                    color: false,
+                    ascii,
+                },
+            );
+            let raw: Vec<char> = rendered
+                .stdout
+                .chars()
+                .filter(|c| (c.is_control() && *c != '\n') || BIDI.contains(c))
+                .collect();
+            assert!(raw.is_empty(), "{raw:?} in\n{}", rendered.stdout);
+            assert!(
+                rendered.stdout.contains("<U+202E>gpj"),
+                "{}",
+                rendered.stdout
+            );
+        }
+    }
+}
+
+#[test]
 fn a_clean_result_is_one_line_and_quiet_is_silent() {
     let clean = Report::new("0.0.0", Vec::new())
         .files_checked(12)
@@ -99,18 +258,19 @@ fn a_clean_result_is_one_line_and_quiet_is_silent() {
 
 #[test]
 fn colour_adds_escapes_and_nothing_else() {
-    let report = fixture();
-    for mode in [Mode::Normal, Mode::Quiet] {
-        let coloured = render(&report, mode, COLOR);
-        let plain = render(&report, mode, PLAIN);
-        assert_eq!(strip_ansi(&coloured.stdout), plain.stdout);
-        assert_eq!(strip_ansi(&coloured.stderr), plain.stderr);
+    for report in [fixture(), fixture_with_uncovered()] {
+        for mode in [Mode::Normal, Mode::Quiet] {
+            let coloured = render(&report, mode, COLOR);
+            let plain = render(&report, mode, PLAIN);
+            assert_eq!(strip_ansi(&coloured.stdout), plain.stdout);
+            assert_eq!(strip_ansi(&coloured.stderr), plain.stderr);
+        }
+        assert!(
+            render(&report, Mode::Normal, COLOR)
+                .stdout
+                .contains('\u{1b}')
+        );
     }
-    assert!(
-        render(&report, Mode::Normal, COLOR)
-            .stdout
-            .contains('\u{1b}')
-    );
 }
 
 fn env(no_color: Option<&'static str>, is_terminal: bool) -> ColorEnv<'static> {

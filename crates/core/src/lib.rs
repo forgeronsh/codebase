@@ -4,6 +4,7 @@ pub mod adapter;
 pub mod config;
 pub mod diagnostics;
 pub mod output;
+pub mod project;
 mod toml_path;
 
 /// Greets by name, or anyone when the name is blank.

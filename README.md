@@ -54,6 +54,15 @@ output_mib = 32       # default 32 MiB of stdout, from 1 to 4096
 
 Past the timeout, the provider is stopped; on Unix it runs in a process group of its own, and the whole group is stopped, so that a process it started cannot keep the run waiting or outlive it. On Windows only the provider itself is stopped, and lint still returns at the timeout. Past the output limit, Codebase stops reading and stops the provider: it never holds more than the limit. Either way, lint ends with exit code `2`. A limit that is not an integer in its range is refused with its line.
 
+## Projects
+
+A project is a folder with a recognised manifest, and each manifest gives it a facet: a language, the manifest and the name it declares. A folder can carry several, as a crate and its Node binding do in a napi-rs layout. `codebase config` shows each project with its facets:
+
+- `Cargo.toml` with a `[package]`: `rust`. A `Cargo.toml` with only `[workspace]` gives none.
+- `package.json`: `typescript` when a `tsconfig.json` is beside it, `javascript` otherwise.
+
+Discovery reads only the files git lists and does not ignore (`git ls-files --cached --others --exclude-standard`), so git must be installed; a path that goes through a link is left out, so that nothing is read outside the repository. A malformed manifest is an error that names it.
+
 ## Contributing
 
 Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.

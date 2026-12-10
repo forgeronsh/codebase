@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{LoadError, find_root, load};
+use super::{LoadError, files, find_root, load, projects};
 
 /// A folder in the system's temporary directory, removed when dropped: tests never write into
 /// the clone.
@@ -199,4 +199,186 @@ fn a_folder_without_its_configuration_says_how_to_create_it() {
     let message = load_err(repo.path()).to_string();
     assert!(message.contains("config.toml"), "{message}");
     assert!(message.contains("create"), "{message}");
+}
+
+/// Runs git in `root`, away from any repository the test itself runs in: a hook that runs the
+/// tests sets `GIT_DIR`, which would point git at the clone.
+fn git(root: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} in {}", root.display());
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A git repository holding a copy of the polyglot fixture, its files not yet added.
+fn polyglot() -> TempDir {
+    let dir = TempDir::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/polyglot");
+    copy_tree(&fixture, dir.path());
+    git(dir.path(), &["init", "-q"]);
+    dir
+}
+
+#[test]
+fn lists_the_files_git_does_not_ignore_relative_to_the_root() {
+    let repo = polyglot();
+    let listed = files(repo.path()).unwrap();
+    for expected in [
+        ".codebase/config.toml",
+        "Cargo.toml",
+        "crates/core-node/package.json",
+        "crates/core-node/src/lib.rs",
+        "apps/web/src/main.ts",
+    ] {
+        assert!(
+            listed.iter().any(|f| f == expected),
+            "{expected} in {listed:?}"
+        );
+    }
+    assert!(!listed.iter().any(|f| f.starts_with(".git/")), "{listed:?}");
+}
+
+#[test]
+fn the_generated_files_of_the_binding_are_not_discovered() {
+    let repo = polyglot();
+    // What `napi build` writes beside the crate, ignored by the fixture's .gitignore.
+    let generated = [
+        "crates/core-node/index.js",
+        "crates/core-node/index.d.ts",
+        "crates/core-node/core-node.linux-x64-gnu.node",
+    ];
+    for path in generated {
+        repo.write(&[path], "generated\n");
+    }
+    // An ignored folder that holds a manifest is not a project either.
+    repo.write(
+        &["apps/web/node_modules/left-pad/package.json"],
+        r#"{ "name": "left-pad" }"#,
+    );
+    let listed = files(repo.path()).unwrap();
+    for path in generated {
+        assert!(!listed.iter().any(|f| f == path), "{path} in {listed:?}");
+    }
+    assert!(
+        !listed.iter().any(|f| f.contains("node_modules")),
+        "{listed:?}"
+    );
+    let found = projects(repo.path(), &listed).unwrap();
+    assert!(
+        found.iter().all(|p| !p.folder().contains("node_modules")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn tracked_files_are_listed_too() {
+    let repo = polyglot();
+    git(repo.path(), &["add", "crates/core/Cargo.toml"]);
+    let listed = files(repo.path()).unwrap();
+    let count = listed
+        .iter()
+        .filter(|f| *f == "crates/core/Cargo.toml")
+        .count();
+    assert_eq!(count, 1, "{listed:?}");
+}
+
+#[test]
+fn a_malformed_manifest_is_an_error_naming_its_file() {
+    let repo = polyglot();
+    let path = repo.write(&["packages/ui/package.json"], "{ \"name\": ");
+    let listed = files(repo.path()).unwrap();
+    let error = projects(repo.path(), &listed).unwrap_err();
+    let shown = error.to_string();
+    assert!(
+        shown.starts_with(&path.display().to_string()),
+        "{shown} does not start with {}",
+        path.display()
+    );
+}
+
+#[cfg(unix)]
+mod links {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::{TempDir, files, git, polyglot, projects};
+
+    /// A crate outside the repository, that a link inside it points to.
+    fn outside() -> TempDir {
+        let dir = TempDir::new();
+        dir.write(&["Cargo.toml"], "[package]\nname = \"outside\"\n");
+        dir.write(&["package.json"], r#"{ "name": "outside" }"#);
+        dir
+    }
+
+    fn folders(root: &std::path::Path) -> Vec<String> {
+        let listed = files(root).unwrap();
+        projects(root, &listed)
+            .unwrap()
+            .iter()
+            .map(|p| p.folder().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_manifest_that_is_a_link_out_of_the_repository_is_not_read() {
+        let repo = polyglot();
+        let target = outside();
+        fs::create_dir_all(repo.path().join("vendor/evil")).unwrap();
+        symlink(
+            target.path().join("Cargo.toml"),
+            repo.path().join("vendor/evil/Cargo.toml"),
+        )
+        .unwrap();
+        let found = folders(repo.path());
+        assert!(!found.iter().any(|f| f == "vendor/evil"), "{found:?}");
+    }
+
+    #[test]
+    fn a_folder_that_is_a_link_out_of_the_repository_is_not_followed() {
+        let repo = polyglot();
+        let target = outside();
+        symlink(target.path(), repo.path().join("linked")).unwrap();
+        let found = folders(repo.path());
+        assert!(!found.iter().any(|f| f.starts_with("linked")), "{found:?}");
+    }
+
+    #[test]
+    fn a_tracked_folder_replaced_by_a_link_out_of_the_repository_is_not_followed() {
+        let repo = polyglot();
+        // The index holds tools/Cargo.toml; then the folder becomes a link: git still lists
+        // the path from its index, and reading it would leave the repository.
+        repo.write(&["tools/Cargo.toml"], "[package]\nname = \"tools\"\n");
+        git(repo.path(), &["add", "tools/Cargo.toml"]);
+        fs::remove_dir_all(repo.path().join("tools")).unwrap();
+        let target = outside();
+        symlink(target.path(), repo.path().join("tools")).unwrap();
+        let listed = files(repo.path()).unwrap();
+        assert!(
+            !listed.iter().any(|f| f.starts_with("tools/")),
+            "{listed:?}"
+        );
+        let found = folders(repo.path());
+        assert!(!found.iter().any(|f| f == "tools"), "{found:?}");
+    }
 }

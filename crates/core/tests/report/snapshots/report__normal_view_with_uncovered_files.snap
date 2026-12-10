@@ -1,0 +1,62 @@
+---
+source: crates/core/tests/report/main.rs
+expression: "streams(&checked(&fixture_with_uncovered(), Mode::Normal, PLAIN))"
+---
+--- stdout
+error[eqeqeq]: use `===` instead of `==`
+  --> packages/api/src/handler.ts:42:9  (oxlint)
+   │
+41 │     const id = req.params.id;
+42 │     if (id == "0") {
+   │            ^^
+43 │         return notFound();
+   │
+   = fix (safe): replace `==` with `===`
+       -     if (id == "0") {
+       +     if (id === "0") {
+
+warning[no-console]: unexpected console statement
+ --> packages/api/src/log.ts:2:3  (oxlint)
+  │
+1 │ // line 1
+2 │   console.log(id);
+  │   ^
+3 │ // line 3
+
+warning[noUnusedVariables]: `name` is declared but never used
+  --> packages/api/src/user.ts:9:8  (biome)
+   │
+ 8 │ // line 8
+ 9 │     const name = user.name;
+   │           ^^^^
+10 │ // line 10
+   │
+   = fix (unsafe): prefix it with an underscore; a caller may read it by name
+       -     const name = user.name;
+       +     const _name = user.name;
+
+warning[D100]: missing docstring in public module
+ --> tools/build.py  (ruff)
+
+error[F401]: `os` imported but unused
+   --> tools/build.py:120:8  (ruff)
+    │
+119 │ // line 119
+120 │ import os
+    │        ^^
+121 │ // line 121
+    │
+    = fix (unsafe)
+        - import os
+        +
+
+error[configuration]: the rule `noVar` is unknown
+  = provider: biome
+
+✗ 3 errors, 3 warnings in 4 files · 142 files checked in 410ms
+  fixable: 1 safe, 2 unsafe · biome 2 · oxlint 2 · ruff 2
+  no provider for dockerfile: 1 file
+  no provider for markdown: 2 files
+--- stderr
+Next: codebase lint --fix
+      codebase lint --fix --unsafe   (review the diff first)

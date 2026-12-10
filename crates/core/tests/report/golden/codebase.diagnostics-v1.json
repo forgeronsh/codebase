@@ -148,5 +148,17 @@
   ],
   "tool.version": [
     "string"
+  ],
+  "uncovered": [
+    "array"
+  ],
+  "uncovered[]": [
+    "object"
+  ],
+  "uncovered[].file_type": [
+    "string"
+  ],
+  "uncovered[].path": [
+    "string"
   ]
 }
