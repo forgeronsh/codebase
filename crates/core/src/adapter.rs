@@ -258,8 +258,8 @@ impl Adapter {
     /// [`AdapterError::Syntax`] for text that is not an adapter (unknown field, missing field,
     /// wrong type), [`AdapterError::Invalid`] for a blank name, provider or executable, no
     /// intention, an unknown capability or output format, or a `check` or `fix` capability
-    /// declared without its arguments, with empty arguments, or arguments without their
-    /// capability.
+    /// declared without its arguments, with empty arguments, with a blank argument, or
+    /// arguments without their capability.
     pub fn parse(source: &str) -> Result<Self, AdapterError> {
         let document: Document = toml::from_str(source).map_err(|error| {
             AdapterError::Syntax(shape_error(source).unwrap_or_else(|| error.to_string()))
@@ -344,6 +344,17 @@ impl Adapter {
                         ));
                     }
                     (true, true) | (false, false) => {}
+                }
+                // A blank argument would reach the provider as an empty word.
+                if let Some(position) = args.iter().flatten().position(|arg| arg.trim().is_empty())
+                {
+                    return Err(invalid(
+                        &field,
+                        &format!(
+                            "has a blank argument at position {}: remove it or give it a value",
+                            position + 1
+                        ),
+                    ));
                 }
             }
             intentions.insert(
@@ -472,14 +483,14 @@ impl<'a> Granted<'a> {
     }
 
     /// The arguments that make the provider check, present exactly when `check` is declared,
-    /// and never empty.
+    /// never empty and never with a blank argument.
     #[must_use]
     pub fn check_args(&self) -> Option<&'a [String]> {
         self.intention.check.as_deref()
     }
 
-    /// The arguments that make the provider fix, present exactly when `fix` is declared, and
-    /// never empty.
+    /// The arguments that make the provider fix, present exactly when `fix` is declared,
+    /// never empty and never with a blank argument.
     #[must_use]
     pub fn fix_args(&self) -> Option<&'a [String]> {
         self.intention.fix.as_deref()
