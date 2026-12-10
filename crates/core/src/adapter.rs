@@ -53,6 +53,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::toml_path::{intention_path, shape_error};
+
 /// An adapter, parsed from its TOML document and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adapter {
@@ -258,11 +260,14 @@ impl Adapter {
     /// [`AdapterError::Syntax`] for text that is not an adapter (unknown field, missing field,
     /// wrong type), [`AdapterError::Invalid`] for a blank name, provider or executable, no
     /// intention, an unknown capability or output format, or a `check` or `fix` capability
-    /// declared without its arguments, with empty arguments, or arguments without their
-    /// capability.
+    /// declared without its arguments, with empty arguments, with a blank argument, or
+    /// arguments without their capability.
     pub fn parse(source: &str) -> Result<Self, AdapterError> {
         let document: Document = toml::from_str(source).map_err(|error| {
-            AdapterError::Syntax(shape_error(source).unwrap_or_else(|| error.to_string()))
+            AdapterError::Syntax(
+                shape_error(source, "`output` and `capabilities`")
+                    .unwrap_or_else(|| error.to_string()),
+            )
         })?;
         let invalid = |field: &str, problem: &str| AdapterError::Invalid {
             adapter: document.name.clone(),
@@ -344,6 +349,17 @@ impl Adapter {
                         ));
                     }
                     (true, true) | (false, false) => {}
+                }
+                // A blank argument would reach the provider as an empty word.
+                if let Some(position) = args.iter().flatten().position(|arg| arg.trim().is_empty())
+                {
+                    return Err(invalid(
+                        &field,
+                        &format!(
+                            "has a blank argument at position {}: remove it or give it a value",
+                            position + 1
+                        ),
+                    ));
                 }
             }
             intentions.insert(
@@ -472,86 +488,18 @@ impl<'a> Granted<'a> {
     }
 
     /// The arguments that make the provider check, present exactly when `check` is declared,
-    /// and never empty.
+    /// never empty and never with a blank argument.
     #[must_use]
     pub fn check_args(&self) -> Option<&'a [String]> {
         self.intention.check.as_deref()
     }
 
-    /// The arguments that make the provider fix, present exactly when `fix` is declared, and
-    /// never empty.
+    /// The arguments that make the provider fix, present exactly when `fix` is declared,
+    /// never empty and never with a blank argument.
     #[must_use]
     pub fn fix_args(&self) -> Option<&'a [String]> {
         self.intention.fix.as_deref()
     }
-}
-
-/// A message that names an intention, or the `intentions` table, written as something other
-/// than a table, which the parser reports by its position only. `None` when the text is not
-/// TOML or its intentions are tables, so the parser's own message stands.
-fn shape_error(source: &str) -> Option<String> {
-    let table: toml::Table = toml::from_str(source).ok()?;
-    let intentions = table.get("intentions")?;
-    let Some(intentions) = intentions.as_table() else {
-        return Some(format!(
-            "field `intentions` is {}, but it must be a table of intentions: \
-             add a table such as [intentions.lint]",
-            a_value(intentions)
-        ));
-    };
-    intentions.iter().find_map(|(name, value)| {
-        (!value.is_table()).then(|| {
-            let path = intention_path(name);
-            format!(
-                "field `{path}` is {}, but an intention must be a table: \
-                 write it as [{path}] with `output` and `capabilities`",
-                a_value(value)
-            )
-        })
-    })
-}
-
-/// The TOML type of a value, with its article, for a message.
-fn a_value(value: &toml::Value) -> String {
-    let kind = value.type_str();
-    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        "an"
-    } else {
-        "a"
-    };
-    format!("{article} {kind}")
-}
-
-/// The path of an intention as TOML writes it, so that a name holding a dot does not read as
-/// a nested field.
-fn intention_path(name: &str) -> String {
-    format!("intentions.{}", toml_key(name))
-}
-
-/// A key as TOML writes it: bare when it can be, quoted and escaped otherwise.
-fn toml_key(key: &str) -> String {
-    let bare = !key.is_empty()
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if bare {
-        return key.to_owned();
-    }
-    let mut quoted = String::with_capacity(key.len() + 2);
-    quoted.push('"');
-    for c in key.chars() {
-        match c {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            '\n' => quoted.push_str("\\n"),
-            '\t' => quoted.push_str("\\t"),
-            '\r' => quoted.push_str("\\r"),
-            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 fn capabilities_phrase(capabilities: &[Capability]) -> String {

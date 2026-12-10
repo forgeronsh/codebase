@@ -19,6 +19,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::adapter::{Adapter, RequestError};
+use crate::toml_path::{intention_path, shape_error};
 
 /// The folder, at the root of a repository, that holds the files of Codebase.
 pub const FOLDER: &str = ".codebase";
@@ -81,8 +82,9 @@ struct Document {
     intentions: BTreeMap<Spanned<String>, Spanned<IntentionDocument>>,
 }
 
+// `expecting` keeps the name of this type out of the parser's messages.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "a table with `adapter`")]
 struct IntentionDocument {
     adapter: Spanned<String>,
 }
@@ -98,7 +100,8 @@ impl Config {
     pub fn parse(source: &str) -> Result<Self, ConfigError> {
         let document: Document = toml::from_str(source).map_err(|error| ConfigError {
             line: error.span().map(|span| line_of(source, &span)),
-            message: error.message().trim_end().to_owned(),
+            message: shape_error(source, "`adapter`")
+                .unwrap_or_else(|| error.message().trim_end().to_owned()),
         })?;
         let mut intentions = BTreeMap::new();
         for (name, table) in document.intentions {
@@ -114,10 +117,11 @@ impl Config {
             let line = line_of(source, &adapter.span());
             let adapter = adapter.into_inner();
             if !is_adapter_name(&adapter) {
+                let path = intention_path(&name);
                 return Err(ConfigError {
                     line: Some(line),
                     message: format!(
-                        "`intentions.{name}.adapter` is `{adapter}`, which is not an adapter name: \
+                        "`{path}.adapter` is `{adapter}`, which is not an adapter name: \
                          use letters, digits, `-`, `_` or `.`, not first, since the adapter is \
                          read from {FOLDER}/{ADAPTERS_FOLDER}/<adapter>.{ADAPTER_EXTENSION}"
                     ),

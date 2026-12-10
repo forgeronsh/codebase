@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod config;
 pub mod diagnostics;
+mod toml_path;
 
 /// Greets by name, or anyone when the name is blank.
 #[must_use]

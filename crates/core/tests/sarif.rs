@@ -249,7 +249,8 @@ fn the_validation_refuses_what_the_schema_refuses() {
 
 /// Why `uri` does not name a file under the root, or `None` when it does: it must be a valid
 /// URI reference (draft 2020-12 `uri-reference`, which draft-04 does not check) with no scheme,
-/// no authority and no absolute path, so that it resolves against the root and below it.
+/// no authority, no absolute path and no `.` or `..` segment (`%2E` being the same as `.`), so
+/// that it resolves against the root and below it.
 fn relative_uri_problem(uri: &str) -> Option<&'static str> {
     let validator = jsonschema::draft202012::options()
         .should_validate_formats(true)
@@ -264,6 +265,13 @@ fn relative_uri_problem(uri: &str) -> Option<&'static str> {
         Some("an absolute path")
     } else if first_segment.contains(':') {
         Some("a scheme")
+    } else if uri
+        .to_ascii_lowercase()
+        .replace("%2e", ".")
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        Some("a dot segment")
     } else {
         None
     }
@@ -314,6 +322,9 @@ fn the_uri_check_refuses_what_does_not_name_a_file_under_the_root() {
         "a b",
         "%zz",
         "a#b#c",
+        "../x",
+        "a/%2E",
+        ".",
     ] {
         assert!(relative_uri_problem(uri).is_some(), "accepted: {uri}");
     }
@@ -354,6 +365,70 @@ fn every_emitted_uri_is_a_relative_reference_for_awkward_paths() {
     assert_eq!(uris.len(), paths.len() * 2, "{document}");
     for uri in &uris {
         assert_eq!(relative_uri_problem(uri), None, "{uri}");
+    }
+    assert_eq!(from_sarif(&document).unwrap(), located_in(&paths));
+}
+
+/// Paths with a `.` or `..` segment: a reader that resolves their URI against the root may land
+/// outside it, or on the root itself, which is no file.
+const DOT_PATHS: [&str; 9] = [
+    "..",
+    ".",
+    "../secret.rs",
+    "a/../../x.rs",
+    "a/..",
+    "./a.rs",
+    "a/./b.rs",
+    "a/.",
+    "/../x.rs",
+];
+
+#[test]
+fn a_path_with_a_dot_segment_is_refused_on_write() {
+    for path in DOT_PATHS {
+        let located =
+            [Diagnostic::new("tool", "rule", Severity::Warning, "m").at(Location::file(path))];
+        let fixed = [
+            Diagnostic::new("tool", "rule", Severity::Warning, "m").with_fix(Fix::new(
+                Safety::Safe,
+                Edit::new(path, Region::line(n(1)), ""),
+            )),
+        ];
+        for diagnostics in [&located[..], &fixed[..]] {
+            let error = to_sarif(diagnostics).expect_err(path);
+            assert!(error.to_string().contains(&format!("{path:?}")), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_uri_with_a_dot_segment_is_refused_on_read() {
+    let located = |uri: &str| {
+        format!(
+            r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"t"}}}},"results":[{{"message":{{"text":"m"}},"locations":[{{"physicalLocation":{{"artifactLocation":{{"uri":"{uri}"}}}}}}]}}]}}]}}"#
+        )
+    };
+    let fixed = |uri: &str| {
+        format!(
+            r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"t"}}}},"results":[{{"message":{{"text":"m"}},"fixes":[{{"artifactChanges":[{{"artifactLocation":{{"uri":"{uri}"}},"replacements":[{{"deletedRegion":{{"startLine":1}}}}]}}]}}]}}]}}]}}"#
+        )
+    };
+    // RFC 3986 makes `%2E` the same as `.`, so the encoded forms name the same segments.
+    for uri in ["../x.rs", "a/./b.rs", "%2E%2E/x.rs", "a/%2e", ".%2E/x.rs"] {
+        for document in [located(uri), fixed(uri)] {
+            assert_valid(&document);
+            assert!(from_sarif(&document).is_err(), "accepted: {document}");
+        }
+    }
+}
+
+#[test]
+fn dots_inside_a_segment_name_are_kept() {
+    let paths = ["...", "..a", "a..", ".hidden/x.rs", "a/.b/c..d/.../x.rs"];
+    let document = to_sarif(&located_in(&paths)).unwrap();
+    assert_valid(&document);
+    for uri in artifact_uris(&serde_json::from_str(&document).unwrap()) {
+        assert_eq!(relative_uri_problem(&uri), None, "{uri}");
     }
     assert_eq!(from_sarif(&document).unwrap(), located_in(&paths));
 }

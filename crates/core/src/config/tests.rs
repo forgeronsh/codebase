@@ -101,6 +101,71 @@ fn an_adapter_name_that_is_not_a_file_name_is_refused_at_its_line() {
 }
 
 #[test]
+fn an_intention_name_holding_a_dot_is_quoted_in_the_field_path() {
+    let error = config_err("[intentions.\"lint.x\"]\nadapter = \"../oxlint\"\n");
+    assert_eq!(error.line(), Some(2), "{error}");
+    let message = error.message();
+    assert!(
+        message.contains("`intentions.\"lint.x\".adapter`"),
+        "{message}"
+    );
+    assert!(!message.contains("intentions.lint.x"), "{message}");
+}
+
+const RUST_NAMES: [&str; 6] = [
+    "IntentionDocument",
+    "Document",
+    "struct",
+    "BTreeMap",
+    "Spanned",
+    "String",
+];
+
+fn assert_no_rust_name(message: &str) {
+    for name in RUST_NAMES {
+        assert!(!message.contains(name), "`{name}` in: {message}");
+    }
+}
+
+#[test]
+fn an_intention_that_is_not_a_table_is_named_with_its_expected_shape() {
+    let error = config_err("[intentions]\nlint = \"oxlint\"\n");
+    assert_eq!(error.line(), Some(2), "{error}");
+    let message = error.message();
+    assert!(message.contains("`intentions.lint`"), "{message}");
+    assert!(message.contains("table"), "{message}");
+    assert!(message.contains("adapter"), "{message}");
+    assert_no_rust_name(message);
+
+    let error = config_err("[intentions]\n\"lint.x\" = 3\n");
+    assert!(
+        error.message().contains("`intentions.\"lint.x\"`"),
+        "{error}"
+    );
+    assert_no_rust_name(error.message());
+}
+
+#[test]
+fn intentions_that_are_not_a_table_are_named_with_their_expected_shape() {
+    let error = config_err("intentions = 3\n");
+    assert_eq!(error.line(), Some(1), "{error}");
+    assert!(error.message().contains("`intentions`"), "{error}");
+    assert!(error.message().contains("table"), "{error}");
+    assert_no_rust_name(error.message());
+}
+
+#[test]
+fn a_wrongly_shaped_field_shows_no_rust_name() {
+    for source in [
+        "[intentions.lint]\nadapter = 3\n",
+        "[intentions.lint]\nadapter = [\"oxlint\"]\n",
+        "intentions = []\n",
+    ] {
+        assert_no_rust_name(config_err(source).message());
+    }
+}
+
+#[test]
 fn crlf_line_endings_count_lines_the_same() {
     let error = config_err("[intentions.lint]\r\nadapter = \"oxlint\"\r\nother = 1\r\n");
     assert_eq!(error.line(), Some(3), "{error}");
