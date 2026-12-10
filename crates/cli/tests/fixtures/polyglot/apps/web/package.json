@@ -1,0 +1,9 @@
+{
+  "name": "@example/web",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@example/core-node": "workspace:*",
+    "@example/ui": "workspace:*"
+  }
+}

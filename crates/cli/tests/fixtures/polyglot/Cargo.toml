@@ -1,0 +1,4 @@
+# A workspace without a package: it gives the root no facet.
+[workspace]
+resolver = "3"
+members = ["crates/*"]

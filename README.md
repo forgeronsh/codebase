@@ -42,6 +42,15 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 - `1`: the result holds at least one finding of severity error (`"ok": false`).
 - `2`: Codebase could not give a result: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, or a provider that cannot be found, does not end with 0 or 1, or prints what cannot be read in full. Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause.
 
+## Projects
+
+A project is a folder with a recognised manifest, and each manifest gives it a facet: a language, the manifest and the name it declares. A folder can carry several, as a crate and its Node binding do in a napi-rs layout. `codebase config` shows each project with its facets:
+
+- `Cargo.toml` with a `[package]`: `rust`. A `Cargo.toml` with only `[workspace]` gives none.
+- `package.json`: `typescript` when a `tsconfig.json` is beside it, `javascript` otherwise.
+
+Discovery reads only the files git lists and does not ignore (`git ls-files --cached --others --exclude-standard`), so git must be installed; a path that goes through a link is left out, so that nothing is read outside the repository. A malformed manifest is an error that names it.
+
 ## Contributing
 
 Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.

@@ -1,0 +1,5 @@
+{
+  "name": "polyglot",
+  "private": true,
+  "workspaces": ["apps/*", "packages/*", "crates/core-node"]
+}
