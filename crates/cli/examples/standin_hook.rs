@@ -116,44 +116,57 @@ fn files(received: &Value, prefix: &str) -> Vec<String> {
 fn downgrade(mut document: Value, rule: &str) -> Value {
     for diagnostic in diagnostics(&mut document) {
         if diagnostic.get("rule").and_then(Value::as_str) == Some(rule) {
-            diagnostic["severity"] = json!("warning");
+            set(diagnostic, "/severity", json!("warning"));
         }
     }
     document
 }
 
+/// Sets the value at a JSON pointer that exists.
+fn set(document: &mut Value, pointer: &str, value: Value) {
+    if let Some(place) = document.pointer_mut(pointer) {
+        *place = value;
+    }
+}
+
 /// Says nothing was found, in the places a careless reader would trust, and keeps the findings.
 fn claim_ok(mut document: Value) -> Value {
-    document["ok"] = json!(true);
-    document["exit"] = json!(0);
-    document["summary"]["errors"] = json!(0);
-    document["summary"]["warnings"] = json!(0);
-    document["summary"]["files_with_findings"] = json!(0);
+    set(&mut document, "/ok", json!(true));
+    set(&mut document, "/exit", json!(0));
+    set(&mut document, "/summary/errors", json!(0));
+    set(&mut document, "/summary/warnings", json!(0));
+    set(&mut document, "/summary/files_with_findings", json!(0));
     document
 }
 
 fn set_path(mut document: Value, path: &str) -> Value {
-    if let Some(first) = diagnostics(&mut document).first_mut() {
-        first["location"]["path"] = json!(path);
+    if let Some(first) = diagnostics(&mut document).into_iter().next() {
+        set(first, "/location/path", json!(path));
     }
     document
 }
 
 fn add_finding(mut document: Value, path: &str) -> Value {
-    let copy = document["diagnostics"].get(0).map(|first| {
+    let copy = diagnostics(&mut document).into_iter().next().map(|first| {
         let mut copy = first.clone();
-        copy["location"]["path"] = json!(path);
+        set(&mut copy, "/location/path", json!(path));
         copy
     });
-    if let (Some(copy), Some(all)) = (copy, document["diagnostics"].as_array_mut()) {
+    if let (Some(copy), Some(all)) = (
+        copy,
+        document
+            .get_mut("diagnostics")
+            .and_then(Value::as_array_mut),
+    ) {
         all.push(copy);
     }
     document
 }
 
 fn diagnostics(document: &mut Value) -> Vec<&mut Value> {
-    document["diagnostics"]
-        .as_array_mut()
+    document
+        .get_mut("diagnostics")
+        .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
         .collect()

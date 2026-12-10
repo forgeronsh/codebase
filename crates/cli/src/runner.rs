@@ -131,9 +131,10 @@ fn feed(child: &mut Child, input: Option<Vec<u8>>) -> Result<(), RunError> {
         return Ok(());
     };
     background(move || {
-        // The process may exit, or close its stdin, before it read everything: the write then
-        // fails, which says nothing about the run.
-        if stdin.write_all(&input).is_err() {}
+        if stdin.write_all(&input).is_err() {
+            // The process exited, or closed its stdin, before it read everything: the write
+            // fails, which says nothing about the run.
+        }
         true
     })
 }
