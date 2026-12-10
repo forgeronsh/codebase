@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use codebase_core::diagnostics::json::{SCHEMA, schema, to_json};
 use serde_json::Value;
 
-use crate::fixture::fixture;
+use crate::fixture::{fixture, fixture_with_uncovered};
 
 type Shape = BTreeMap<String, BTreeSet<String>>;
 
@@ -187,8 +187,9 @@ fn golden_path() -> PathBuf {
         .join(format!("{}.json", SCHEMA.replace('/', "-")))
 }
 
+/// The fixture with uncovered files, so that every array of the document holds a value.
 fn document() -> Value {
-    serde_json::from_str(&to_json(&fixture()).unwrap()).unwrap()
+    serde_json::from_str(&to_json(&fixture_with_uncovered()).unwrap()).unwrap()
 }
 
 #[test]

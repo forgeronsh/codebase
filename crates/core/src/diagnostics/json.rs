@@ -55,7 +55,15 @@ struct Document<'a> {
     exit: u8,
     summary: Summary,
     diagnostics: Vec<DiagnosticJson<'a>>,
+    /// The files no provider covered, by path: information that changes neither `ok` nor `exit`.
+    uncovered: Vec<UncoveredJson<'a>>,
     next: Vec<&'a str>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct UncoveredJson<'a> {
+    path: &'a str,
+    file_type: &'a str,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -158,6 +166,14 @@ impl<'a> Document<'a> {
                 .ordered()
                 .into_iter()
                 .map(DiagnosticJson::new)
+                .collect(),
+            uncovered: report
+                .uncovered_ordered()
+                .into_iter()
+                .map(|file| UncoveredJson {
+                    path: &file.path,
+                    file_type: &file.file_type,
+                })
                 .collect(),
             next: report
                 .next

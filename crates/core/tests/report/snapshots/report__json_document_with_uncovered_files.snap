@@ -1,0 +1,182 @@
+---
+source: crates/core/tests/report/main.rs
+expression: to_json(&fixture_with_uncovered()).unwrap()
+---
+{
+  "schema": "codebase.diagnostics/v1",
+  "tool": {
+    "name": "codebase",
+    "version": "0.0.0"
+  },
+  "ok": false,
+  "exit": 1,
+  "summary": {
+    "errors": 3,
+    "warnings": 3,
+    "infos": 0,
+    "files_with_findings": 4,
+    "files_checked": 142,
+    "fixable": {
+      "safe": 1,
+      "unsafe": 2
+    },
+    "duration_ms": 410,
+    "providers": [
+      {
+        "name": "biome",
+        "findings": 2
+      },
+      {
+        "name": "oxlint",
+        "findings": 2
+      },
+      {
+        "name": "ruff",
+        "findings": 2
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "id": "oxlint:eqeqeq:packages/api/src/handler.ts:42:9",
+      "rule": "eqeqeq",
+      "severity": "error",
+      "message": "use `===` instead of `==`",
+      "provider": "oxlint",
+      "location": {
+        "path": "packages/api/src/handler.ts",
+        "line": 42,
+        "column": 9,
+        "end_line": 42,
+        "end_column": 11
+      },
+      "fix": {
+        "safe": true,
+        "summary": "replace `==` with `===`",
+        "edits": [
+          {
+            "path": "packages/api/src/handler.ts",
+            "line": 42,
+            "column": 9,
+            "end_line": 42,
+            "end_column": 11,
+            "text": "==="
+          }
+        ]
+      }
+    },
+    {
+      "id": "oxlint:no-console:packages/api/src/log.ts:2:3",
+      "rule": "no-console",
+      "severity": "warning",
+      "message": "unexpected console statement",
+      "provider": "oxlint",
+      "location": {
+        "path": "packages/api/src/log.ts",
+        "line": 2,
+        "column": 3,
+        "end_line": 2,
+        "end_column": null
+      },
+      "fix": null
+    },
+    {
+      "id": "biome:noUnusedVariables:packages/api/src/user.ts:9:8",
+      "rule": "noUnusedVariables",
+      "severity": "warning",
+      "message": "`name` is declared but never used",
+      "provider": "biome",
+      "location": {
+        "path": "packages/api/src/user.ts",
+        "line": 9,
+        "column": 8,
+        "end_line": 9,
+        "end_column": 12
+      },
+      "fix": {
+        "safe": false,
+        "summary": "prefix it with an underscore; a caller may read it by name",
+        "edits": [
+          {
+            "path": "packages/api/src/user.ts",
+            "line": 9,
+            "column": 8,
+            "end_line": 9,
+            "end_column": 12,
+            "text": "_name"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ruff:D100:tools/build.py",
+      "rule": "D100",
+      "severity": "warning",
+      "message": "missing docstring in public module",
+      "provider": "ruff",
+      "location": {
+        "path": "tools/build.py",
+        "line": null,
+        "column": null,
+        "end_line": null,
+        "end_column": null
+      },
+      "fix": null
+    },
+    {
+      "id": "ruff:F401:tools/build.py:120:8",
+      "rule": "F401",
+      "severity": "error",
+      "message": "`os` imported but unused",
+      "provider": "ruff",
+      "location": {
+        "path": "tools/build.py",
+        "line": 120,
+        "column": 8,
+        "end_line": 120,
+        "end_column": 10
+      },
+      "fix": {
+        "safe": false,
+        "summary": null,
+        "edits": [
+          {
+            "path": "tools/build.py",
+            "line": 120,
+            "column": null,
+            "end_line": 120,
+            "end_column": null,
+            "text": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "biome:configuration",
+      "rule": "configuration",
+      "severity": "error",
+      "message": "the rule `noVar` is unknown",
+      "provider": "biome",
+      "location": null,
+      "fix": null
+    }
+  ],
+  "uncovered": [
+    {
+      "path": "Dockerfile",
+      "file_type": "dockerfile"
+    },
+    {
+      "path": "README.md",
+      "file_type": "markdown"
+    },
+    {
+      "path": "docs/guide.md",
+      "file_type": "markdown"
+    }
+  ],
+  "next": [
+    "codebase lint --fix",
+    "codebase lint --fix --unsafe"
+  ]
+}

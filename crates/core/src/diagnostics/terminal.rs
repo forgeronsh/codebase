@@ -11,6 +11,8 @@
 //! than its bytes ("trojan source", CB-36).
 //!
 //! A warning is shown as a warning in every view, never as a failure: only errors fail (CB-35).
+//! Files that no provider covered close the result, quiet included, one line per file type with
+//! its count: they are listed, never skipped in silence (spike 09, CB-11), and never fail.
 
 use unicode_width::UnicodeWidthChar;
 
@@ -23,7 +25,8 @@ use super::{Diagnostic, Fix, Region, Safety, Severity};
 pub enum Mode {
     /// Every finding with its excerpt and fix, the summary, and what to run next.
     Normal,
-    /// One line per finding, nothing else; nothing at all for a clean result.
+    /// One line per finding, then one per type of uncovered file; nothing at all for a clean
+    /// result that covered every file.
     Quiet,
 }
 
@@ -106,6 +109,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                 .ordered()
                 .into_iter()
                 .map(|diagnostic| painter.quiet_line(diagnostic) + "\n")
+                .chain(painter.uncovered(report, ""))
                 .collect(),
             stderr: String::new(),
         },
@@ -422,9 +426,10 @@ impl Painter {
                 duration(report.duration_ms)
             ),
         );
+        let uncovered: String = self.uncovered(report, "  ").collect();
         if report.diagnostics.is_empty() {
             let symbol = self.paint(Role::Success, symbols.success);
-            return format!("{symbol} no findings {dot} {checked}\n");
+            return format!("{symbol} no findings {dot} {checked}\n{uncovered}");
         }
         let symbol = if summary.errors > 0 {
             self.paint(Role::Error, symbols.failure)
@@ -452,9 +457,27 @@ impl Painter {
                 .map(|(provider, count)| format!("{} {count}", self.text(provider))),
         );
         format!(
-            "{symbol} {first} {dot} {checked}\n  {}\n",
+            "{symbol} {first} {dot} {checked}\n  {}\n{uncovered}",
             second.join(&format!(" {dot} "))
         )
+    }
+
+    /// One line per type of uncovered file, by type: `no provider for markdown: 2 files`.
+    fn uncovered<'a>(
+        &'a self,
+        report: &'a Report,
+        indent: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
+        report
+            .uncovered_by_type()
+            .into_iter()
+            .map(move |(file_type, count)| {
+                let file_type = self.paint(Role::Info, &self.text(file_type));
+                format!(
+                    "{indent}no provider for {file_type}: {}\n",
+                    plural(count, "file", "files")
+                )
+            })
     }
 
     fn next(&self, report: &Report) -> String {
