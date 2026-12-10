@@ -36,7 +36,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 ## Exit codes
 
-`codebase lint` runs the provider that `.codebase/` names for `lint`, and prints what it found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`). Its exit code means the same thing whatever the provider:
+`codebase lint` runs the providers that `.codebase/` routes `lint` to, and prints what they found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`). Its exit code means the same thing whatever the provider:
 
 - `0`: the result passes: no finding, or findings of severity warning or info only. Neither fails a run; the JSON document says `"ok": true`.
 - `1`: the result holds at least one finding of severity error (`"ok": false`).
@@ -98,7 +98,7 @@ A folder is written from the root of the repository, with `/` between names, and
 2. the default for its language;
 3. the adapter the intention names alone (`[intentions.lint] adapter = "name"`), when it declares the language.
 
-The form `[intentions.lint] adapter = "name"` keeps working, and `codebase lint` still runs that one adapter: running several providers in one `codebase lint` is not done yet, and an intention that only has `default` and `folders` names no adapter for it. Each file is routed to at most one adapter, and that adapter declares the file's language: a configuration that gives a language to an adapter that does not declare it is refused, with the line of the configuration, before anything runs.
+The form `[intentions.lint] adapter = "name"` keeps working: with no default or exception, and a workspace-scoped adapter, `codebase lint` runs that one adapter once, with no file list, as before. Any other intention is routed (see [Several providers in one lint](#several-providers-in-one-lint)), and an intention that only has `default` and `folders` is one. Each file is routed to at most one adapter, and that adapter declares the file's language: a configuration that gives a language to an adapter that does not declare it is refused, with the line of the configuration, before anything runs.
 
 `codebase config` shows, after each intention's own adapter, its defaults and exceptions, each with the adapter and the provider it drives:
 
@@ -108,7 +108,7 @@ lint default typescript: oxlint (oxlint)
 lint exception packages/ui typescript: biome (biome)
 ```
 
-The core's `routing::route` is the pure function behind it: for an intention and a list of paths relative to the root, it gives the files each adapter covers, in adapter order, and the files no adapter covers. File types from content (a shebang), the tool scope of an adapter and the generation of provider configurations are not part of it.
+The core's `routing::route` is the pure function behind it: for an intention and a list of paths relative to the root, it gives the files each adapter covers, in adapter order, and the files no adapter covers. File types from content (a shebang) and the generation of provider configurations are not part of it.
 
 ## Projects
 
@@ -139,3 +139,35 @@ Found a vulnerability? Do not open a public issue: report it privately as the [s
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+## Several providers in one lint
+
+A routed `codebase lint` lists the files git does not ignore (narrowed by the `before` hook, if any), routes them as above, runs each adapter that got at least one file exactly once, in name order, and merges what they found into one result: one document, one terminal view, one exit code. A repository with two Rust crates and three TypeScript projects costs one run of the Rust provider and one of the TypeScript provider, not five.
+
+How many runs an adapter needs is its **tool scope**, declared per intention, separate from the intention's:
+
+```toml
+# clippy: one run for the whole workspace, no file list (the default scope)
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["--message-format=json"]
+languages = ["rust"]
+
+# oxlint: one run with all its files
+[intentions.lint]
+output = "json"
+capabilities = ["check", "files"]
+scope = "files"
+check = ["--format=json", "--", "{files}"]
+languages = ["typescript", "javascript"]
+```
+
+- `scope = "workspace"` (the default) runs the provider at the root, once, with the `check` arguments and no file list. Its findings still count only on the files routed to it.
+- `scope = "files"` runs the provider at the root, once, with every file routed to it: the argument `{files}` is replaced by the paths, relative to the root, one argument each. The adapter must declare the capability `files`, hold `{files}` once as a whole argument, and put the argument `--` right before it, so that a file named like an option is never read as one. A file-scoped adapter named alone is routed too.
+
+A provider's output is not trusted: a finding counts only when its file is one of those routed to the provider that reported it. A finding on a file routed to another provider, on a file no provider covers, or on a file outside the selection is dropped. A finding with no file is kept.
+
+The files no provider covers are listed by type, in the JSON document (`uncovered`) and in the terminal view (`no provider for markdown: 1 file`). A file whose name has no known type is listed with the type `unknown`. They change neither `ok` nor the exit code.
+
+If one provider gives no result (a crash, a timeout, output that cannot be read), lint gives none for the run: exit `2`, nothing on stdout, and an error that names its adapter, even if another provider had already finished. Providers run one after the other.

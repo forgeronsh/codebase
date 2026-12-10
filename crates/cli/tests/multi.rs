@@ -409,3 +409,54 @@ fn nothing_routed_runs_no_provider_and_lists_every_file() {
     assert!(repo.runs().is_empty(), "{:?}", repo.runs());
     assert!(!run.document()["uncovered"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn the_before_hook_narrows_what_is_routed_and_what_is_listed_uncovered() {
+    let mut repo = Repo::new("hook");
+    let folder = repo.root.join(".codebase/hooks");
+    fs::create_dir_all(&folder).unwrap();
+    let hook = standins().join(format!("standin_hook{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(
+        hook,
+        folder.join(format!("lint.before{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    repo.set("STANDIN_HOOK_BEFORE", "subset:packages/ui");
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    // Only a typescript file is left: the workspace-scoped provider got no file, so it did not
+    // run, and the file-scoped one got that file alone.
+    assert_eq!(
+        repo.runs(),
+        [vec![
+            "files".to_owned(),
+            "packages/ui/src/index.ts".to_owned()
+        ]]
+    );
+    let found = findings(&document);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        document["uncovered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["path"].as_str().unwrap().starts_with("packages/ui")),
+        "{document}"
+    );
+}
+
+#[test]
+fn a_file_scoped_adapter_named_alone_is_routed_its_files() {
+    let repo = Repo::new("alone");
+    fs::write(
+        repo.root.join(".codebase/config.toml"),
+        "[intentions.lint]\nadapter = \"ts-files\"\n",
+    )
+    .unwrap();
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let runs = repo.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(&runs[0][1..], strings(&TYPESCRIPT_FILES), "{runs:?}");
+}
