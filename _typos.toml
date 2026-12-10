@@ -2,6 +2,10 @@
 [default.extend-identifiers]
 iy = "iy"
 
+[default.extend-words]
+# French folder names of the spike reports (research/spikes/).
+espace = "espace"
+
 [files]
 # The spike reports are French records, kept as written.
 extend-exclude = ["LICENSE", "bun.lock", "Cargo.lock", "research/spikes/*/**", "research/spikes/BRIEF.md"]

@@ -27,4 +27,4 @@ The work that follows from them is planned in Linear (team `CB`), where each spi
 | [14-espace-partage](14-espace-partage/report.md) | A shared base between worktrees: target snapshot, shared target, sccache, Bun store, sparse checkout | Realistic under conditions |
 | [15-anatomie-temps](15-anatomie-temps/report.md) | Where the time of agent work goes, and what is done twice | Hypothesis not confirmed; not measurable with these data |
 
-Spike 16 (rebuilding a workspace from a remote cache) is still running. They are added here when they report.
+Spike 16 (rebuilding a workspace from a remote cache) is still running; it is added here when it reports.
