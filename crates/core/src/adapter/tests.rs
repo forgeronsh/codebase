@@ -361,3 +361,63 @@ fn a_wrongly_shaped_field_shows_no_rust_name() {
         assert_no_rust_name(&parse_err(&source));
     }
 }
+
+#[test]
+fn refuses_a_blank_argument() {
+    for blank in ["", " ", "  ", "\\t", " \\t "] {
+        for (field, written, lists) in [
+            (
+                "check",
+                "check = [\"--format=json\"]",
+                [
+                    "check = [\"{}\"]",
+                    "check = [\"{}\", \"--x\"]",
+                    "check = [\"--x\", \"{}\"]",
+                ],
+            ),
+            (
+                "fix",
+                "fix = [\"--fix\"]",
+                [
+                    "fix = [\"{}\"]",
+                    "fix = [\"{}\", \"--x\"]",
+                    "fix = [\"--x\", \"{}\"]",
+                ],
+            ),
+        ] {
+            for list in lists {
+                let source = OXLINT.replace(written, &list.replace("{}", blank));
+                assert_ne!(source, OXLINT, "the fixture must change for {field}");
+                let error = Adapter::parse(&source).unwrap_err();
+                let path = format!("intentions.lint.{field}");
+                assert!(
+                    matches!(&error, AdapterError::Invalid { field: named, .. } if *named == path),
+                    "{list:?} with {blank:?}: {error:?}"
+                );
+                let message = error.to_string();
+                assert!(message.contains(&format!("`{path}`")), "{message}");
+                assert!(message.contains("blank"), "{message}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blank_argument_is_named_by_the_quoted_field_path() {
+    let source = OXLINT
+        .replace("[intentions.lint]", "[intentions.\"lint.x\"]")
+        .replace("fix = [\"--fix\"]", "fix = [\"--fix\", \"\\t\"]");
+    let error = Adapter::parse(&source).unwrap_err();
+    assert!(
+        matches!(&error, AdapterError::Invalid { field, .. } if field == "intentions.\"lint.x\".fix"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_argument_with_spaces_around_a_word_is_kept() {
+    let source = OXLINT.replace("fix = [\"--fix\"]", "fix = [\" --fix \"]");
+    let adapter = Adapter::parse(&source).unwrap();
+    let lint = adapter.require("lint", &[Capability::Fix]).unwrap();
+    assert_eq!(lint.fix_args(), Some(&[" --fix ".to_owned()][..]));
+}
