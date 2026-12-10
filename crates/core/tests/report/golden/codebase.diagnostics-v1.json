@@ -1,0 +1,152 @@
+{
+  "$": [
+    "object"
+  ],
+  "diagnostics": [
+    "array"
+  ],
+  "diagnostics[]": [
+    "object"
+  ],
+  "diagnostics[].fix": [
+    "null",
+    "object"
+  ],
+  "diagnostics[].fix.edits": [
+    "array"
+  ],
+  "diagnostics[].fix.edits[]": [
+    "object"
+  ],
+  "diagnostics[].fix.edits[].column": [
+    "integer",
+    "null"
+  ],
+  "diagnostics[].fix.edits[].end_column": [
+    "integer",
+    "null"
+  ],
+  "diagnostics[].fix.edits[].end_line": [
+    "integer"
+  ],
+  "diagnostics[].fix.edits[].line": [
+    "integer"
+  ],
+  "diagnostics[].fix.edits[].path": [
+    "string"
+  ],
+  "diagnostics[].fix.edits[].text": [
+    "string"
+  ],
+  "diagnostics[].fix.safe": [
+    "boolean"
+  ],
+  "diagnostics[].fix.summary": [
+    "null",
+    "string"
+  ],
+  "diagnostics[].id": [
+    "string"
+  ],
+  "diagnostics[].location": [
+    "null",
+    "object"
+  ],
+  "diagnostics[].location.column": [
+    "integer",
+    "null"
+  ],
+  "diagnostics[].location.end_column": [
+    "integer",
+    "null"
+  ],
+  "diagnostics[].location.end_line": [
+    "integer",
+    "null"
+  ],
+  "diagnostics[].location.line": [
+    "integer",
+    "null"
+  ],
+  "diagnostics[].location.path": [
+    "string"
+  ],
+  "diagnostics[].message": [
+    "string"
+  ],
+  "diagnostics[].provider": [
+    "string"
+  ],
+  "diagnostics[].rule": [
+    "string"
+  ],
+  "diagnostics[].severity": [
+    "string"
+  ],
+  "exit": [
+    "integer"
+  ],
+  "next": [
+    "array"
+  ],
+  "next[]": [
+    "string"
+  ],
+  "ok": [
+    "boolean"
+  ],
+  "schema": [
+    "string"
+  ],
+  "summary": [
+    "object"
+  ],
+  "summary.duration_ms": [
+    "integer"
+  ],
+  "summary.errors": [
+    "integer"
+  ],
+  "summary.files_checked": [
+    "integer"
+  ],
+  "summary.files_with_findings": [
+    "integer"
+  ],
+  "summary.fixable": [
+    "object"
+  ],
+  "summary.fixable.safe": [
+    "integer"
+  ],
+  "summary.fixable.unsafe": [
+    "integer"
+  ],
+  "summary.infos": [
+    "integer"
+  ],
+  "summary.providers": [
+    "array"
+  ],
+  "summary.providers[]": [
+    "object"
+  ],
+  "summary.providers[].findings": [
+    "integer"
+  ],
+  "summary.providers[].name": [
+    "string"
+  ],
+  "summary.warnings": [
+    "integer"
+  ],
+  "tool": [
+    "object"
+  ],
+  "tool.name": [
+    "string"
+  ],
+  "tool.version": [
+    "string"
+  ]
+}

@@ -1,0 +1,176 @@
+//! A diagnostics result: the findings of one command, what it checked, and what to run next. The
+//! terminal view ([`super::terminal`]) and the JSON document ([`super::json`]) are two forms of it.
+//!
+//! The core reads no file: the binary hands over the text of the files the findings point to
+//! ([`Report::source`]), and a finding whose file was not given is shown without an excerpt.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Diagnostic, Safety, Severity};
+
+/// A command a person or an agent may run next, with a short note when it needs care.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Next {
+    /// The full command line (`codebase lint --fix`).
+    pub command: String,
+    /// What to do before running it, for a person.
+    pub note: Option<String>,
+}
+
+impl Next {
+    /// A command with no note.
+    #[must_use]
+    pub fn new(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            note: None,
+        }
+    }
+
+    /// The same command, with a note.
+    #[must_use]
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+}
+
+/// The result of one command that produces diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The version of codebase that produced it.
+    pub tool_version: String,
+    /// The findings, in any order: the views sort them.
+    pub diagnostics: Vec<Diagnostic>,
+    /// How many files the providers checked.
+    pub files_checked: u32,
+    /// How long the command took.
+    pub duration_ms: u64,
+    /// The text of the files the findings point to, by path.
+    pub sources: BTreeMap<String, String>,
+    /// The commands to suggest, first the most useful. Given by the command, never guessed here.
+    pub next: Vec<Next>,
+}
+
+/// The counts both views give under the findings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Findings of severity error.
+    pub errors: u32,
+    /// Findings of severity warning.
+    pub warnings: u32,
+    /// Findings of severity info.
+    pub infos: u32,
+    /// Distinct files with at least one finding.
+    pub files_with_findings: u32,
+    /// Findings with a safe fix.
+    pub fixable_safe: u32,
+    /// Findings with an unsafe fix.
+    pub fixable_unsafe: u32,
+    /// Findings per provider, by provider name.
+    pub by_provider: BTreeMap<String, u32>,
+}
+
+impl Report {
+    /// A result with these findings and nothing checked yet.
+    #[must_use]
+    pub fn new(tool_version: impl Into<String>, diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            tool_version: tool_version.into(),
+            diagnostics,
+            files_checked: 0,
+            duration_ms: 0,
+            sources: BTreeMap::new(),
+            next: Vec::new(),
+        }
+    }
+
+    /// The same result, with the number of files checked.
+    #[must_use]
+    pub const fn files_checked(mut self, files: u32) -> Self {
+        self.files_checked = files;
+        self
+    }
+
+    /// The same result, with its duration.
+    #[must_use]
+    pub const fn duration_ms(mut self, duration_ms: u64) -> Self {
+        self.duration_ms = duration_ms;
+        self
+    }
+
+    /// The same result, with the text of one file.
+    #[must_use]
+    pub fn source(mut self, path: impl Into<String>, text: impl Into<String>) -> Self {
+        self.sources.insert(path.into(), text.into());
+        self
+    }
+
+    /// The same result, with one more suggested command.
+    #[must_use]
+    pub fn next(mut self, next: Next) -> Self {
+        self.next.push(next);
+        self
+    }
+
+    /// The findings in the order both views show them: by path, then position; a finding without
+    /// a file comes last. The sort is stable, so equal positions keep the order they were given.
+    #[must_use]
+    pub fn ordered(&self) -> Vec<&Diagnostic> {
+        let mut ordered: Vec<&Diagnostic> = self.diagnostics.iter().collect();
+        ordered.sort_by_key(|diagnostic| {
+            diagnostic.location.as_ref().map_or((1, None), |location| {
+                let position = location
+                    .region
+                    .map(|region| (region.start_line, region.start_column));
+                (0, Some((location.path.as_str(), position)))
+            })
+        });
+        ordered
+    }
+
+    /// The counts of the findings.
+    #[must_use]
+    pub fn summary(&self) -> Summary {
+        let mut summary = Summary::default();
+        let mut files = BTreeSet::new();
+        for diagnostic in &self.diagnostics {
+            match diagnostic.severity {
+                Severity::Error => summary.errors += 1,
+                Severity::Warning => summary.warnings += 1,
+                Severity::Info => summary.infos += 1,
+            }
+            if let Some(location) = &diagnostic.location {
+                files.insert(location.path.as_str());
+            }
+            match diagnostic.fix.as_ref().map(super::Fix::safety) {
+                Some(Safety::Safe) => summary.fixable_safe += 1,
+                Some(Safety::Unsafe) => summary.fixable_unsafe += 1,
+                None => {}
+            }
+            *summary
+                .by_provider
+                .entry(diagnostic.provider.clone())
+                .or_default() += 1;
+        }
+        summary.files_with_findings = u32::try_from(files.len()).unwrap_or(u32::MAX);
+        summary
+    }
+
+    /// Whether the result passes: no finding of severity error. Warnings alone pass, by decision
+    /// CB-35: a warning never stops a build; a threshold may come later as an option.
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        !self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+    }
+
+    /// The exit code of the command: 0 when it passes, warnings alone included (CB-35), 1 when an
+    /// error was found.
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        u8::from(!self.ok())
+    }
+}

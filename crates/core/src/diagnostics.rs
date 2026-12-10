@@ -1,9 +1,13 @@
 //! The diagnostics result family: what a lint, static analysis or security provider found, in
-//! one shape whatever the provider. Its exchange form is SARIF 2.1.0 ([`sarif`]).
+//! one shape whatever the provider. Its exchange form is SARIF 2.1.0 ([`sarif`]); a result
+//! ([`report`]) is shown to a person by [`terminal`] and to an agent by [`json`].
 
 use std::num::NonZeroU32;
 
+pub mod json;
+pub mod report;
 pub mod sarif;
+pub mod terminal;
 
 /// How serious a diagnostic is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

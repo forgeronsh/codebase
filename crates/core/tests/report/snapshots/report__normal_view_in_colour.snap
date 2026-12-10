@@ -1,0 +1,60 @@
+---
+source: crates/core/tests/report/main.rs
+expression: "streams(&rendered).replace('\\u{1b}', \"\\\\e\")"
+---
+--- stdout
+\e[1;31merror[eqeqeq]\e[0m: use `===` instead of `==`
+  --> \e[36mpackages/api/src/handler.ts:42:9\e[0m  \e[2m(oxlint)\e[0m
+   \e[2m│\e[0m
+\e[2m41\e[0m \e[2m│\e[0m     const id = req.params.id;
+\e[2m42\e[0m \e[2m│\e[0m     if (id == "0") {
+   \e[2m│\e[0m            \e[31m^^\e[0m
+\e[2m43\e[0m \e[2m│\e[0m         return notFound();
+   \e[2m│\e[0m
+   = fix (\e[32msafe\e[0m): replace `==` with `===`
+       \e[31m-     if (id == "0") {\e[0m
+       \e[32m+     if (id === "0") {\e[0m
+
+\e[33mwarning[no-console]\e[0m: unexpected console statement
+ --> \e[36mpackages/api/src/log.ts:2:3\e[0m  \e[2m(oxlint)\e[0m
+  \e[2m│\e[0m
+\e[2m1\e[0m \e[2m│\e[0m // line 1
+\e[2m2\e[0m \e[2m│\e[0m   console.log(id);
+  \e[2m│\e[0m   \e[33m^\e[0m
+\e[2m3\e[0m \e[2m│\e[0m // line 3
+
+\e[33mwarning[noUnusedVariables]\e[0m: `name` is declared but never used
+  --> \e[36mpackages/api/src/user.ts:9:8\e[0m  \e[2m(biome)\e[0m
+   \e[2m│\e[0m
+\e[2m 8\e[0m \e[2m│\e[0m // line 8
+\e[2m 9\e[0m \e[2m│\e[0m     const name = user.name;
+   \e[2m│\e[0m           \e[33m^^^^\e[0m
+\e[2m10\e[0m \e[2m│\e[0m // line 10
+   \e[2m│\e[0m
+   = fix (\e[33munsafe\e[0m): prefix it with an underscore; a caller may read it by name
+       \e[31m-     const name = user.name;\e[0m
+       \e[32m+     const _name = user.name;\e[0m
+
+\e[33mwarning[D100]\e[0m: missing docstring in public module
+ --> \e[36mtools/build.py\e[0m  \e[2m(ruff)\e[0m
+
+\e[1;31merror[F401]\e[0m: `os` imported but unused
+   --> \e[36mtools/build.py:120:8\e[0m  \e[2m(ruff)\e[0m
+    \e[2m│\e[0m
+\e[2m119\e[0m \e[2m│\e[0m // line 119
+\e[2m120\e[0m \e[2m│\e[0m import os
+    \e[2m│\e[0m        \e[31m^^\e[0m
+\e[2m121\e[0m \e[2m│\e[0m // line 121
+    \e[2m│\e[0m
+    = fix (\e[33munsafe\e[0m)
+        \e[31m- import os\e[0m
+        \e[32m+\e[0m
+
+\e[1;31merror[configuration]\e[0m: the rule `noVar` is unknown
+  = provider: biome
+
+\e[31m✗\e[0m 3 errors, 3 warnings in 4 files \e[2m·\e[0m \e[2m142 files checked in 410ms\e[0m
+  fixable: 1 safe, 2 unsafe \e[2m·\e[0m biome 2 \e[2m·\e[0m oxlint 2 \e[2m·\e[0m ruff 2
+--- stderr
+\e[2mNext:\e[0m \e[36mcodebase lint --fix\e[0m
+      \e[36mcodebase lint --fix --unsafe\e[0m   \e[2m(review the diff first)\e[0m
