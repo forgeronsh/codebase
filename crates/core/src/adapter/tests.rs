@@ -104,14 +104,17 @@ fn refuses_an_unknown_field() {
 fn refuses_an_unknown_capability() {
     let message = parse_err(&OXLINT.replace("\"rule\"]", "\"rule\", \"teleport\"]"));
     assert!(message.contains("teleport"), "{message}");
-    assert!(message.contains("capabilities"), "{message}");
+    assert!(
+        message.contains("intentions.lint.capabilities"),
+        "{message}"
+    );
 }
 
 #[test]
 fn refuses_an_unknown_output_format() {
     let message = parse_err(&OXLINT.replace("output = \"json\"", "output = \"xml\""));
     assert!(message.contains("xml"), "{message}");
-    assert!(message.contains("output"), "{message}");
+    assert!(message.contains("intentions.lint.output"), "{message}");
 }
 
 #[test]

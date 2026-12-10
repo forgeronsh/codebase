@@ -1,9 +1,30 @@
 //! Adapters: how an intention reaches a provider, declared as data.
+//!
+//! The core runs no tool itself. An adapter is a TOML document that names a provider, the
+//! intentions it serves, the external executable and arguments that invoke it, the format of what
+//! it prints, and the capabilities it declares for each intention. Swapping a provider is changing
+//! that document, never the code. A capability that is not declared is never assumed:
+//! [`Adapter::require`] refuses the request before any provider runs.
+//!
+//! ```toml
+//! name = "oxlint"
+//! provider = "oxlint"
+//! executable = "oxlint"
+//!
+//! [intentions.lint]
+//! output = "json"
+//! capabilities = ["check", "fix", "files", "position", "rule"]
+//! check = ["--format=json"]
+//! fix = ["--fix"]
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-#[derive(Debug)]
+use serde::Deserialize;
+
+/// An adapter, parsed from its TOML document and checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adapter {
     name: String,
     provider: String,
@@ -11,7 +32,8 @@ pub struct Adapter {
     intentions: BTreeMap<String, Intention>,
 }
 
-#[derive(Debug)]
+/// What an adapter declares for one intention it serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intention {
     output: OutputFormat,
     capabilities: BTreeSet<Capability>,
@@ -19,83 +41,388 @@ pub struct Intention {
     fix: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// What a provider can do for an intention, as its adapter declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
+    /// Reports findings without changing anything (the `check` arguments).
     Check,
+    /// Changes the files to resolve what it can (the `fix` arguments).
     Fix,
+    /// Accepts an explicit list of files instead of its own discovery.
     Files,
+    /// Gives a line and a column for each finding.
     Position,
+    /// Names the rule behind each finding.
     Rule,
+}
+
+impl Capability {
+    /// The name the TOML document uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Fix => "fix",
+            Self::Files => "files",
+            Self::Position => "position",
+            Self::Rule => "rule",
+        }
+    }
+}
+
+impl Capability {
+    /// Every capability, in the order of the TOML vocabulary.
+    pub const ALL: [Self; 5] = [
+        Self::Check,
+        Self::Fix,
+        Self::Files,
+        Self::Position,
+        Self::Rule,
+    ];
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|capability| capability.as_str() == name)
+    }
 }
 
 impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("")
+        f.write_str(self.as_str())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The format of what the provider prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputFormat {
+    /// A JSON document.
     Json,
+    /// A SARIF 2.1.0 log.
     Sarif,
+    /// Lines of text, one finding per line.
     Lines,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum AdapterError {
-    #[error("{0}")]
-    Syntax(String),
+impl OutputFormat {
+    /// The name the TOML document uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Sarif => "sarif",
+            Self::Lines => "lines",
+        }
+    }
 }
 
-#[derive(Debug, thiserror::Error)]
+impl OutputFormat {
+    /// Every output format, in the order of the TOML vocabulary.
+    pub const ALL: [Self; 3] = [Self::Json, Self::Sarif, Self::Lines];
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| format.as_str() == name)
+    }
+}
+
+impl fmt::Display for OutputFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why an adapter document is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AdapterError {
+    /// Not TOML, or not the shape of an adapter: an unknown or missing field, a value of the
+    /// wrong type. The message is the parser's, which names the field and shows where it is.
+    #[error("the adapter is not valid: {0}")]
+    Syntax(String),
+    /// The shape is right but a field breaks a rule of adapters.
+    #[error("adapter `{adapter}`: field `{field}` {problem}")]
+    Invalid {
+        /// The adapter's name, as written.
+        adapter: String,
+        /// The path of the field, such as `intentions.lint.fix`.
+        field: String,
+        /// What is wrong, and what to do.
+        problem: String,
+    },
+}
+
+/// Why a request is refused before any provider runs.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RequestError {
-    #[error("")]
-    IntentionNotServed { adapter: String },
+    /// The adapter does not serve the intention at all.
+    #[error(
+        "adapter `{adapter}` does not serve the intention `{intention}` (it serves {served}): \
+         choose a provider whose adapter serves `{intention}`"
+    )]
+    IntentionNotServed {
+        /// The adapter's name.
+        adapter: String,
+        /// The intention asked for.
+        intention: String,
+        /// The intentions the adapter serves, quoted and joined.
+        served: String,
+    },
+    /// The adapter serves the intention but does not declare every capability it needs.
+    #[error(
+        "adapter `{adapter}` does not declare {} for the intention `{intention}`: \
+         run `{intention}` without {}, or choose a provider whose adapter declares {}",
+        capabilities_phrase(missing),
+        if missing.len() == 1 { "it" } else { "them" },
+        if missing.len() == 1 { "it" } else { "them" }
+    )]
+    CapabilityMissing {
+        /// The adapter's name.
+        adapter: String,
+        /// The intention asked for.
+        intention: String,
+        /// The capabilities needed and not declared, never empty.
+        missing: Vec<Capability>,
+    },
+}
+
+/// The document as written, before its values and the rules that span fields are checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    name: String,
+    provider: String,
+    executable: String,
+    intentions: BTreeMap<String, IntentionDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentionDocument {
+    output: String,
+    capabilities: Vec<String>,
+    #[serde(default)]
+    check: Option<Vec<String>>,
+    #[serde(default)]
+    fix: Option<Vec<String>>,
 }
 
 impl Adapter {
-    pub fn parse(_source: &str) -> Result<Self, AdapterError> {
-        Err(AdapterError::Syntax(String::new()))
+    /// Parses and checks an adapter from its TOML text. The core reads no file: the caller
+    /// gives the text.
+    ///
+    /// # Errors
+    ///
+    /// [`AdapterError::Syntax`] for text that is not an adapter (unknown field, missing field,
+    /// wrong type), [`AdapterError::Invalid`] for a blank name, provider or executable, no
+    /// intention, an unknown capability or output format, or a `check` or `fix` capability
+    /// declared without its arguments (or arguments without their capability).
+    pub fn parse(source: &str) -> Result<Self, AdapterError> {
+        let document: Document =
+            toml::from_str(source).map_err(|error| AdapterError::Syntax(error.to_string()))?;
+        let invalid = |field: &str, problem: &str| AdapterError::Invalid {
+            adapter: document.name.clone(),
+            field: field.to_owned(),
+            problem: problem.to_owned(),
+        };
+        for (field, value) in [
+            ("name", &document.name),
+            ("provider", &document.provider),
+            ("executable", &document.executable),
+        ] {
+            if value.trim().is_empty() {
+                return Err(invalid(field, "is blank: give it a value"));
+            }
+        }
+        if document.intentions.is_empty() {
+            return Err(invalid(
+                "intentions",
+                "declares no intention: add a table such as [intentions.lint]",
+            ));
+        }
+        let mut intentions = BTreeMap::new();
+        for (name, written) in document.intentions {
+            if name.trim().is_empty() {
+                return Err(invalid("intentions", "has an intention with a blank name"));
+            }
+            let output = OutputFormat::from_name(&written.output).ok_or_else(|| {
+                invalid(
+                    &format!("intentions.{name}.output"),
+                    &format!(
+                        "has the unknown format `{}`: use one of {}",
+                        written.output,
+                        quoted(OutputFormat::ALL.iter().map(|format| format.as_str()))
+                    ),
+                )
+            })?;
+            let mut capabilities = BTreeSet::new();
+            for capability in &written.capabilities {
+                let known = Capability::from_name(capability).ok_or_else(|| {
+                    invalid(
+                        &format!("intentions.{name}.capabilities"),
+                        &format!(
+                            "has the unknown capability `{capability}`: use one of {}",
+                            quoted(Capability::ALL.iter().map(|known| known.as_str()))
+                        ),
+                    )
+                })?;
+                capabilities.insert(known);
+            }
+            for (capability, args) in [
+                (Capability::Check, &written.check),
+                (Capability::Fix, &written.fix),
+            ] {
+                let field = format!("intentions.{name}.{capability}");
+                match (capabilities.contains(&capability), args.is_some()) {
+                    (true, false) => {
+                        return Err(invalid(
+                            &field,
+                            &format!(
+                                "is missing: the capability `{capability}` is declared, \
+                                 so give the arguments that invoke it"
+                            ),
+                        ));
+                    }
+                    (false, true) => {
+                        return Err(invalid(
+                            &field,
+                            &format!(
+                                "is given but the capability `{capability}` is not declared: \
+                                 add it to `capabilities`, or remove the field"
+                            ),
+                        ));
+                    }
+                    (true, true) | (false, false) => {}
+                }
+            }
+            intentions.insert(
+                name,
+                Intention {
+                    output,
+                    capabilities,
+                    check: written.check,
+                    fix: written.fix,
+                },
+            );
+        }
+        Ok(Self {
+            name: document.name,
+            provider: document.provider,
+            executable: document.executable,
+            intentions,
+        })
     }
+
+    /// The adapter's own name; several adapters may drive one provider.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// The tool the adapter drives.
+    #[must_use]
     pub fn provider(&self) -> &str {
         &self.provider
     }
+
+    /// The external executable that invokes the provider.
+    #[must_use]
     pub fn executable(&self) -> &str {
         &self.executable
     }
+
+    /// The intentions the adapter serves, in name order.
     pub fn intentions(&self) -> impl Iterator<Item = &str> {
         self.intentions.keys().map(String::as_str)
     }
+
+    /// What the adapter declares for an intention, if it serves it.
+    #[must_use]
     pub fn intention(&self, name: &str) -> Option<&Intention> {
         self.intentions.get(name)
     }
+
+    /// Checks, before any provider runs, that the adapter serves the intention and declares
+    /// every capability the request needs, and gives what it declares for that intention.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::IntentionNotServed`] or [`RequestError::CapabilityMissing`], whose
+    /// message names the adapter, the intention and what is missing, and says what to do.
     pub fn require(
         &self,
-        _intention: &str,
-        _needed: &[Capability],
+        intention: &str,
+        needed: &[Capability],
     ) -> Result<&Intention, RequestError> {
-        Err(RequestError::IntentionNotServed {
-            adapter: self.name.clone(),
-        })
+        let Some(served) = self.intentions.get(intention) else {
+            return Err(RequestError::IntentionNotServed {
+                adapter: self.name.clone(),
+                intention: intention.to_owned(),
+                served: quoted(self.intentions()),
+            });
+        };
+        let missing: Vec<Capability> = needed
+            .iter()
+            .copied()
+            .filter(|capability| !served.declares(*capability))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if missing.is_empty() {
+            Ok(served)
+        } else {
+            Err(RequestError::CapabilityMissing {
+                adapter: self.name.clone(),
+                intention: intention.to_owned(),
+                missing,
+            })
+        }
     }
 }
 
 impl Intention {
-    pub fn output(&self) -> OutputFormat {
+    /// The format of what the provider prints for this intention.
+    #[must_use]
+    pub const fn output(&self) -> OutputFormat {
         self.output
     }
+
+    /// Whether the adapter declares the capability for this intention.
+    #[must_use]
     pub fn declares(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
     }
+
+    /// The capabilities declared for this intention, in a stable order.
+    pub fn capabilities(&self) -> impl Iterator<Item = Capability> + '_ {
+        self.capabilities.iter().copied()
+    }
+
+    /// The arguments that make the provider check, present exactly when `check` is declared.
+    #[must_use]
     pub fn check_args(&self) -> Option<&[String]> {
         self.check.as_deref()
     }
+
+    /// The arguments that make the provider fix, present exactly when `fix` is declared.
+    #[must_use]
     pub fn fix_args(&self) -> Option<&[String]> {
         self.fix.as_deref()
     }
+}
+
+fn capabilities_phrase(capabilities: &[Capability]) -> String {
+    let names = quoted(capabilities.iter().map(|capability| capability.as_str()));
+    if capabilities.len() == 1 {
+        format!("the capability {names}")
+    } else {
+        format!("the capabilities {names}")
+    }
+}
+
+fn quoted<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
