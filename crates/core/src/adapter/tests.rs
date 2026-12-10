@@ -1,0 +1,224 @@
+use super::{Adapter, AdapterError, Capability, OutputFormat, RequestError};
+
+const OXLINT: &str = r#"
+name = "oxlint"
+provider = "oxlint"
+executable = "oxlint"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check", "fix", "files", "position", "rule"]
+check = ["--format=json"]
+fix = ["--fix"]
+"#;
+
+const ESLINT_SARIF: &str = r#"
+name = "eslint-sarif"
+provider = "eslint"
+executable = "eslint"
+
+[intentions.lint]
+output = "sarif"
+capabilities = ["check", "position", "rule"]
+check = ["--format", "@microsoft/eslint-formatter-sarif"]
+"#;
+
+fn parse_err(source: &str) -> String {
+    match Adapter::parse(source) {
+        Ok(adapter) => panic!("expected a refusal, parsed {adapter:?}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn request_err(adapter: &Adapter, intention: &str, needed: &[Capability]) -> String {
+    match adapter.require(intention, needed) {
+        Ok(served) => panic!("expected a refusal, got {served:?}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+#[test]
+fn parses_a_valid_adapter() {
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    assert_eq!(adapter.name(), "oxlint");
+    assert_eq!(adapter.provider(), "oxlint");
+    assert_eq!(adapter.executable(), "oxlint");
+    assert_eq!(adapter.intentions().collect::<Vec<_>>(), ["lint"]);
+
+    let lint = adapter.intention("lint").unwrap();
+    assert_eq!(lint.output(), OutputFormat::Json);
+    assert_eq!(lint.check_args(), Some(&["--format=json".to_owned()][..]));
+    assert_eq!(lint.fix_args(), Some(&["--fix".to_owned()][..]));
+    for capability in [
+        Capability::Check,
+        Capability::Fix,
+        Capability::Files,
+        Capability::Position,
+        Capability::Rule,
+    ] {
+        assert!(lint.declares(capability), "{capability} not declared");
+    }
+}
+
+#[test]
+fn one_adapter_may_serve_several_intentions() {
+    let adapter = Adapter::parse(
+        r#"
+name = "biome"
+provider = "biome"
+executable = "biome"
+
+[intentions.format]
+output = "json"
+capabilities = ["check", "fix"]
+check = ["format", "--reporter=json"]
+fix = ["format", "--write"]
+
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["lint", "--reporter=json"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(adapter.intentions().collect::<Vec<_>>(), ["format", "lint"]);
+    assert!(
+        adapter
+            .intention("format")
+            .unwrap()
+            .declares(Capability::Fix)
+    );
+    assert!(!adapter.intention("lint").unwrap().declares(Capability::Fix));
+}
+
+#[test]
+fn refuses_an_unknown_field() {
+    let message = parse_err(&OXLINT.replace("provider =", "colour = \"red\"\nprovider ="));
+    assert!(message.contains("colour"), "{message}");
+
+    let message = parse_err(&OXLINT.replace("output =", "outptu = \"json\"\noutput ="));
+    assert!(message.contains("outptu"), "{message}");
+}
+
+#[test]
+fn refuses_an_unknown_capability() {
+    let message = parse_err(&OXLINT.replace("\"rule\"]", "\"rule\", \"teleport\"]"));
+    assert!(message.contains("teleport"), "{message}");
+    assert!(message.contains("capabilities"), "{message}");
+}
+
+#[test]
+fn refuses_an_unknown_output_format() {
+    let message = parse_err(&OXLINT.replace("output = \"json\"", "output = \"xml\""));
+    assert!(message.contains("xml"), "{message}");
+    assert!(message.contains("output"), "{message}");
+}
+
+#[test]
+fn refuses_a_missing_required_field() {
+    for field in ["name", "provider", "executable"] {
+        let source: String = OXLINT
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{field} =")))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let message = parse_err(&source);
+        assert!(message.contains(field), "{field}: {message}");
+    }
+    for field in ["output", "capabilities"] {
+        let source: String = OXLINT
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{field} =")))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let message = parse_err(&source);
+        assert!(message.contains(field), "{field}: {message}");
+    }
+}
+
+#[test]
+fn refuses_an_adapter_without_intentions() {
+    let source = "name = \"x\"\nprovider = \"x\"\nexecutable = \"x\"\n";
+    let message = parse_err(source);
+    assert!(message.contains("intentions"), "{message}");
+
+    let message = parse_err(&format!("{source}[intentions]\n"));
+    assert!(message.contains("intentions"), "{message}");
+}
+
+#[test]
+fn refuses_a_blank_required_field() {
+    let message = parse_err(&OXLINT.replace("executable = \"oxlint\"", "executable = \"  \""));
+    assert!(message.contains("executable"), "{message}");
+}
+
+#[test]
+fn refuses_a_capability_without_its_arguments_and_the_reverse() {
+    let message = parse_err(&OXLINT.replace("fix = [\"--fix\"]\n", ""));
+    assert!(message.contains("intentions.lint.fix"), "{message}");
+    assert!(message.contains("oxlint"), "{message}");
+
+    let message = parse_err(&OXLINT.replace("\"fix\", ", ""));
+    assert!(message.contains("intentions.lint.fix"), "{message}");
+
+    let message = parse_err(&OXLINT.replace("\"check\", ", ""));
+    assert!(message.contains("intentions.lint.check"), "{message}");
+}
+
+#[test]
+fn refuses_a_capability_it_does_not_declare() {
+    let adapter = Adapter::parse(ESLINT_SARIF).unwrap();
+    let message = request_err(&adapter, "lint", &[Capability::Check, Capability::Fix]);
+    assert!(message.contains("eslint-sarif"), "{message}");
+    assert!(message.contains("`lint`"), "{message}");
+    assert!(message.contains("`fix`"), "{message}");
+    assert!(
+        !message.contains("`check`"),
+        "only what is missing: {message}"
+    );
+    // It says what to do, not only what is wrong.
+    assert!(message.contains("choose"), "{message}");
+}
+
+#[test]
+fn names_every_missing_capability() {
+    let adapter = Adapter::parse(ESLINT_SARIF).unwrap();
+    let message = request_err(&adapter, "lint", &[Capability::Fix, Capability::Files]);
+    assert!(message.contains("`fix`"), "{message}");
+    assert!(message.contains("`files`"), "{message}");
+}
+
+#[test]
+fn refuses_an_intention_it_does_not_serve() {
+    let adapter = Adapter::parse(ESLINT_SARIF).unwrap();
+    let error = adapter.require("format", &[Capability::Check]).unwrap_err();
+    assert!(matches!(error, RequestError::IntentionNotServed { .. }));
+    let message = error.to_string();
+    assert!(message.contains("eslint-sarif"), "{message}");
+    assert!(message.contains("`format`"), "{message}");
+    assert!(
+        message.contains("`lint`"),
+        "the intentions it serves: {message}"
+    );
+}
+
+#[test]
+fn grants_what_it_declares() {
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    let lint = adapter
+        .require(
+            "lint",
+            &[Capability::Check, Capability::Fix, Capability::Position],
+        )
+        .unwrap();
+    assert_eq!(lint.fix_args(), Some(&["--fix".to_owned()][..]));
+    assert!(adapter.require("lint", &[]).is_ok());
+}
+
+#[test]
+fn a_syntax_error_is_an_adapter_error() {
+    assert!(matches!(
+        Adapter::parse("name = "),
+        Err(AdapterError::Syntax(_))
+    ));
+}
