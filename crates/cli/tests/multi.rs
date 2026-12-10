@@ -460,3 +460,70 @@ fn a_file_scoped_adapter_named_alone_is_routed_its_files() {
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(&runs[0][1..], strings(&TYPESCRIPT_FILES), "{runs:?}");
 }
+
+#[test]
+fn files_checked_is_the_sum_over_the_providers() {
+    let repo = Repo::new("sum");
+    let document = repo.lint(&["--json"]).document();
+    // The workspace stand-in checks the two rust files, the file-scoped one its three.
+    assert_eq!(document["summary"]["files_checked"], 5, "{document}");
+}
+
+#[test]
+fn providers_run_in_adapter_name_order_not_in_configuration_order() {
+    let repo = Repo::new("order");
+    let adapters = repo.root.join(".codebase/adapters");
+    let renamed = fs::read_to_string(adapters.join("ts-files.toml"))
+        .unwrap()
+        .replace("name = \"ts-files\"", "name = \"aaa-files\"");
+    fs::remove_file(adapters.join("ts-files.toml")).unwrap();
+    fs::write(adapters.join("aaa-files.toml"), renamed).unwrap();
+    fs::write(
+        repo.root.join(".codebase/config.toml"),
+        "[intentions.lint.default]\nrust = \"rust-workspace\"\ntypescript = \"aaa-files\"\n",
+    )
+    .unwrap();
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let modes: Vec<String> = repo.runs().into_iter().map(|run| run[0].clone()).collect();
+    assert_eq!(modes, ["files", "workspace"]);
+}
+
+#[test]
+fn files_named_like_options_reach_the_provider_as_files() {
+    let repo = Repo::new("options");
+    for name in ["-rf.ts", "--fix.ts", "--files.ts"] {
+        fs::write(repo.root.join(name), "export {};\n").unwrap();
+    }
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let runs = repo.runs();
+    let files = runs.iter().find(|run| run[0] == "files").unwrap();
+    for name in ["-rf.ts", "--fix.ts", "--files.ts"] {
+        assert!(files[1..].contains(&name.to_owned()), "{name} in {runs:?}");
+    }
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let found = findings(&run.document());
+    for name in ["-rf.ts", "--fix.ts", "--files.ts"] {
+        assert!(found.iter().any(|(_, _, path)| path == name), "{found:?}");
+    }
+}
+
+#[test]
+fn a_file_scoped_adapter_named_alone_without_languages_is_refused() {
+    let repo = Repo::new("alone-no-languages");
+    fs::write(
+        repo.root.join(".codebase/config.toml"),
+        "[intentions.lint]\nadapter = \"ts-files\"\n",
+    )
+    .unwrap();
+    let path = repo.root.join(".codebase/adapters/ts-files.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("languages = [\"typescript\"]\n", "")).unwrap();
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("`ts-files`"), "{run:?}");
+    assert!(run.stderr.contains("languages"), "{run:?}");
+    assert!(repo.runs().is_empty());
+}

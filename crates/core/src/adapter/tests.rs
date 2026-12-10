@@ -594,8 +594,9 @@ fn a_file_scope_needs_the_placeholder_once_after_the_end_of_options() {
     // A file named like an option must not be read as one.
     let bare = FILE_LINTER.replace("\"--\", \"{files}\"", "\"{files}\"");
     assert!(parse_err(&bare).contains("`--`"));
-    let glued = FILE_LINTER.replace("\"--\", \"{files}\"", "\"--\", \"--files={files}\"");
-    assert!(parse_err(&glued).contains("whole argument"));
+    // The whole placeholder is there; another argument holds it too.
+    let glued = FILE_LINTER.replace("\"{files}\"", "\"{files}\", \"--x={files}\"");
+    assert!(parse_err(&glued).contains("inside an argument"));
 }
 
 #[test]
