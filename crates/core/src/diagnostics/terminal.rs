@@ -334,6 +334,15 @@ impl Painter {
                 self.text(&diagnostic.provider)
             )),
         }
+        if diagnostic
+            .location
+            .as_ref()
+            .is_some_and(|location| report.refused_sources.contains(&location.path))
+        {
+            lines.push(format!(
+                "{pad} = note: excerpt refused: the file is outside the root, through a link"
+            ));
+        }
         let notes = diagnostic
             .fix
             .as_ref()

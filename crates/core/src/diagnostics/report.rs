@@ -60,6 +60,9 @@ pub struct Report {
     pub duration_ms: u64,
     /// The text of the files the findings point to, by path.
     pub sources: BTreeMap<String, String>,
+    /// The paths whose text was not read because they resolve outside the root: the terminal
+    /// view says so under their findings. Not part of the JSON document.
+    pub refused_sources: BTreeSet<String>,
     /// The commands to suggest, first the most useful. Given by the command, never guessed here.
     pub next: Vec<Next>,
     /// The files no provider covered, in any order: the views sort them.
@@ -95,6 +98,7 @@ impl Report {
             files_checked: 0,
             duration_ms: 0,
             sources: BTreeMap::new(),
+            refused_sources: BTreeSet::new(),
             next: Vec::new(),
             uncovered: Vec::new(),
         }
@@ -118,6 +122,14 @@ impl Report {
     #[must_use]
     pub fn source(mut self, path: impl Into<String>, text: impl Into<String>) -> Self {
         self.sources.insert(path.into(), text.into());
+        self
+    }
+
+    /// The same result, noting that the text of one file was refused: it resolves outside the
+    /// root.
+    #[must_use]
+    pub fn refused_source(mut self, path: impl Into<String>) -> Self {
+        self.refused_sources.insert(path.into());
         self
     }
 
