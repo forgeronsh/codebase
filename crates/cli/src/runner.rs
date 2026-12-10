@@ -233,11 +233,13 @@ fn has_exited(child: &mut Child) -> io::Result<bool> {
 fn stop(child: &mut Child) {
     use rustix::process::{Pid, Signal, kill_process_group};
     // The group is the process's own (`process_group(0)`), and the process is not reaped yet,
-    // so the id still names that group. A group already empty answers "no such process".
+    // so the id still names that group.
     if kill_process_group(Pid::from_child(child), Signal::KILL).is_err() {
-        // The direct child at least, as on other systems.
-        stop_child(child);
+        // A group already empty answers "no such process": nothing of it is left to stop.
     }
+    // The process itself too, whatever the group answered: it may have moved to another group
+    // and left a child in its own, and `wait` would then block on it for ever.
+    stop_child(child);
 }
 
 #[cfg(not(unix))]
