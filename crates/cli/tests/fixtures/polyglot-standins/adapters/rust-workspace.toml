@@ -1,0 +1,11 @@
+# A stand-in built in the workspace (crates/cli/examples/standin_scoped.rs): it checks the
+# whole workspace once, as `cargo clippy --workspace` does, and takes no file list.
+name = "rust-workspace"
+provider = "standin-workspace"
+executable = "standin_scoped"
+
+[intentions.lint]
+output = "lines"
+capabilities = ["check", "position", "rule"]
+check = ["--check", "--workspace"]
+languages = ["rust"]

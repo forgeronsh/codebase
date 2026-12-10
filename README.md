@@ -36,7 +36,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 ## Exit codes
 
-`codebase lint` runs the provider that `.codebase/` names for `lint`, and prints what it found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`). Its exit code means the same thing whatever the provider:
+`codebase lint` runs the providers that `.codebase/` routes `lint` to, and prints what they found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`). Its exit code means the same thing whatever the provider:
 
 - `0`: the result passes: no finding, or findings of severity warning or info only. Neither fails a run; the JSON document says `"ok": true`.
 - `1`: the result holds at least one finding of severity error (`"ok": false`).
@@ -46,7 +46,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 A hook is an executable of `.codebase/hooks/` that runs around an intention. Only `lint` has hooks so far: `.codebase/hooks/lint.before` and `.codebase/hooks/lint.after`, one of each at most. On Windows the file carries `.exe` (`lint.before.exe`); a script needs a small launcher. A hook runs directly, never through a shell, with no argument, in the repository's root, and exchanges JSON: what it receives is on its stdin, its answer on its stdout. It runs under the same [limits](#limits-of-a-run) as a provider, and its whole process group is stopped at the timeout (on Unix).
 
-When the repository has a hook, the run has a selection: the files [discovery](#projects) lists, so those git does not ignore. Without a hook nothing is listed and nothing is filtered.
+When the repository has a hook, or the intention is routed (see [Several providers in one lint](#several-providers-in-one-lint)), the run has a selection: the files [discovery](#projects) lists, so those git does not ignore. Without either, nothing is listed and nothing is filtered. The hooks check against the selection, not against the routes: an `after` hook may add a finding on any file of the selection, even one that is uncovered or routed to another provider.
 
 - `before` receives `{"schema": "codebase.hook/v1", "hook": "before", "intention": "lint", "files": [...]}`, the selection as paths relative to the root with `/`. It answers a JSON object: `{}` changes nothing, `{"files": [...]}` narrows the selection to a subset of what it received. A file it did not receive, or any other key, is an invalid answer. Whatever the selection, the findings of files outside it never reach the result, even when the provider checked them.
 - `after` receives the result as `--json` prints it (`codebase.diagnostics/v1`) and answers a document of the same schema. Codebase takes only its `diagnostics`, checks them as it checks a provider's output (a path relative to the root and under it, a position that can exist; a field of a finding it does not know is ignored, since the schema may gain fields), drops those on files outside the selection, and recomputes everything else: the summary, `ok` and the exit code. A fix with an edit on a file outside the selection is dropped, the finding kept. An `after` hook can turn the errors of a rule into warnings, and the run then passes; setting `ok` to true, or rewriting the summary, changes nothing.
@@ -98,7 +98,7 @@ A folder is written from the root of the repository, with `/` between names, and
 2. the default for its language;
 3. the adapter the intention names alone (`[intentions.lint] adapter = "name"`), when it declares the language.
 
-The form `[intentions.lint] adapter = "name"` keeps working, and `codebase lint` still runs that one adapter: running several providers in one `codebase lint` is not done yet, and an intention that only has `default` and `folders` names no adapter for it. Each file is routed to at most one adapter, and that adapter declares the file's language: a configuration that gives a language to an adapter that does not declare it is refused, with the line of the configuration, before anything runs.
+The form `[intentions.lint] adapter = "name"` keeps working: with no default or exception, and a workspace-scoped adapter, `codebase lint` runs that one adapter once, with no file list, as before. Any other intention is routed (see [Several providers in one lint](#several-providers-in-one-lint)), and an intention that only has `default` and `folders` is one. Each file is routed to at most one adapter, and that adapter declares the file's language: a configuration that gives a language to an adapter that does not declare it is refused, with the line of the configuration, before anything runs.
 
 `codebase config` shows, after each intention's own adapter, its defaults and exceptions, each with the adapter and the provider it drives:
 
@@ -108,7 +108,7 @@ lint default typescript: oxlint (oxlint)
 lint exception packages/ui typescript: biome (biome)
 ```
 
-The core's `routing::route` is the pure function behind it: for an intention and a list of paths relative to the root, it gives the files each adapter covers, in adapter order, and the files no adapter covers. File types from content (a shebang), the tool scope of an adapter and the generation of provider configurations are not part of it.
+The core's `routing::route` is the pure function behind it: for an intention and a list of paths relative to the root, it gives the files each adapter covers, in adapter order, and the files no adapter covers. File types from content (a shebang) and the generation of provider configurations are not part of it.
 
 ## Projects
 
@@ -127,6 +127,38 @@ Listing files runs no program the repository chose. Checked against the document
 `git ls-files` runs no hook, filter, diff driver or credential helper, so `core.hooksPath`, `filter.*`, `diff.*` and the like are not read by a listing.
 
 Discovery clears the variables that point git at a repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`): a git hook that runs Codebase sets them for its own repository, and git must find the root's. It lets the caller's configuration through: `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`, `HOME` and `XDG_CONFIG_HOME`. They are the caller's choice, not the repository's, and can change what is listed (excludes, `core.worktree`), but not start a program: the `-c` above still wins over them. Projects inside submodules are not discovered: `git ls-files` does not enter them.
+
+## Several providers in one lint
+
+A routed `codebase lint` lists the files git does not ignore (narrowed by the `before` hook, if any), routes them as above, runs each adapter that got at least one file exactly once, in name order, and merges what they found into one result: one document, one terminal view, one exit code. A repository with two Rust crates and three TypeScript projects costs one run of the Rust provider and one of the TypeScript provider, not five.
+
+How many runs an adapter needs is its **tool scope**, declared per intention, separate from the intention's:
+
+```toml
+# clippy: one run for the whole workspace, no file list (the default scope)
+[intentions.lint]
+output = "json"
+capabilities = ["check"]
+check = ["--message-format=json"]
+languages = ["rust"]
+
+# oxlint: one run with all its files
+[intentions.lint]
+output = "json"
+capabilities = ["check", "files"]
+scope = "files"
+check = ["--format=json", "--", "{files}"]
+languages = ["typescript", "javascript"]
+```
+
+- `scope = "workspace"` (the default) runs the provider at the root, once, with the `check` arguments and no file list. Its findings still count only on the files routed to it.
+- `scope = "files"` runs the provider at the root, once, with every file routed to it: the argument `{files}` is replaced by the paths, relative to the root, one argument each. The adapter must declare the capability `files`, hold `{files}` once as a whole argument, and put the argument `--` right before it, so that a file named like an option is never read as one. A file-scoped adapter named alone is routed too, and must declare `languages`: without them no file is routed to it, and lint is refused (exit `2`) rather than passing with nothing checked.
+
+A provider's output is not trusted: a finding counts only when its file is one of those routed to the provider that reported it. A finding on a file routed to another provider, on a file no provider covers, or on a file outside the selection is dropped. A finding with no file is kept.
+
+The files no provider covers are listed. The JSON document has `uncovered`, one entry per file with its `path` and its `file_type`, ordered by path; the terminal view groups them by type (`no provider for markdown: 1 file`). A file whose name has no known type is listed with the type `unknown`. They change neither `ok` nor the exit code.
+
+If one provider gives no result (a crash, a timeout, output that cannot be read), lint gives none for the run: exit `2`, nothing on stdout, and an error that names its adapter, even if another provider had already finished. Providers run one after the other.
 
 ## Contributing
 

@@ -1,4 +1,15 @@
-//! `codebase lint`: runs the provider of the repository's lint adapter and shows what it found.
+//! `codebase lint`: runs the providers of the repository's lint adapters and shows what they
+//! found, in one result.
+//!
+//! An intention that names one adapter alone (`adapter = "name"`) with no default or folder
+//! exception, and whose adapter is workspace-scoped, runs that adapter once, as it always did.
+//! Any other intention is routed: the selection (the files git lists, narrowed by the `before`
+//! hook) goes through [`codebase_core::routing::route`], and each adapter that got files runs
+//! exactly once, in name order: a workspace-scoped one at the root with no file list, a
+//! file-scoped one with all its files in one invocation. A provider's findings count only on
+//! the files routed to it, whatever it printed. The files no adapter covers go into the
+//! result's list of uncovered files, by type; a file whose name has no known type is listed
+//! with the type `unknown`. One provider that gives no result gives none for the run.
 //!
 //! Exit codes, whatever the provider: 0 when the result passes (no finding, or warnings only,
 //! decision CB-35), 1 when it holds an error, 2 when Codebase could not give a result (a usage
@@ -8,11 +19,11 @@
 //! run, or gave an answer that is refused, decision CB-41). With 2, stdout is empty and the
 //! error is on stderr.
 //!
-//! When the repository has a hook, the run has a selection: the files discovery lists. The
-//! `before` hook may narrow it, the findings of files outside it never reach the result, and
-//! the `after` hook may change the findings, which are checked as the provider's are. The
-//! summary, `ok` and the exit code are computed from what is left, never taken from a hook.
-//! Without a hook nothing is listed and nothing is filtered.
+//! When the intention is routed, or the repository has a hook, the run has a selection: the files
+//! discovery lists. The `before` hook may narrow it, the findings of files outside it never reach
+//! the result, and the `after` hook may change the findings, which are checked as the provider's
+//! are. The summary, `ok` and the exit code are computed from what is left, never taken from a
+//! hook. Without either, nothing is listed and nothing is filtered.
 
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
@@ -20,14 +31,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use codebase_core::adapter::{Adapter, Capability, RequestError};
-use codebase_core::config::{ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, FOLDER, Limits};
+use codebase_core::adapter::{Adapter, Capability, RequestError, Scope};
+use codebase_core::config::{
+    ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, Codebase, FOLDER, Limits,
+};
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::Report;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
+use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, OutputError, Status};
+use codebase_core::routing::route;
 
 use crate::hooks::{HookError, Hooks};
 use crate::repository::{self, LoadError};
@@ -35,6 +50,9 @@ use crate::runner::{self, RunError};
 
 /// The intention this command serves.
 const INTENTION: &str = "lint";
+
+/// The type given to an uncovered file whose name has no known type.
+const UNKNOWN_TYPE: &str = "unknown";
 
 /// The exit code when Codebase could not give a result.
 const NO_RESULT: u8 = 2;
@@ -52,10 +70,19 @@ enum LintError {
     #[error(transparent)]
     Load(#[from] LoadError),
     #[error(
-        "no adapter serves `{INTENTION}`: add [intentions.{INTENTION}] with adapter = \"name\" to {}",
+        "no adapter serves `{INTENTION}`: add [intentions.{INTENTION}] with adapter = \"name\", \
+         or [intentions.{INTENTION}.default] with an adapter per language, to {}",
         Path::new(FOLDER).join(CONFIG_FILE).display()
     )]
     NoAdapter,
+    #[error(
+        "adapter `{adapter}` is the only one for `{INTENTION}` and takes a list of files, but it \
+         declares no `languages` for it, so no file is routed to it: add `languages` to {}",
+        adapter_file(adapter).display()
+    )]
+    NoLanguages { adapter: String },
+    #[error("the adapter `{0}` is routed files but was not loaded")]
+    NotLoaded(String),
     #[error(transparent)]
     Request(#[from] RequestError),
     #[error(
@@ -144,14 +171,11 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
     }
     let start = std::env::current_dir().map_err(LintError::CurrentDir)?;
     let loaded = repository::load(&start)?;
-    let adapter = loaded
-        .codebase
-        .adapter_for(INTENTION)
-        .ok_or(LintError::NoAdapter)?;
+    let plan = plan(&loaded.codebase)?;
     let limits = loaded.codebase.config().limits();
     let hooks = Hooks::find(&loaded.root, INTENTION)?;
-    // Listing the files runs git: only a run with a hook needs the selection.
-    let mut selection = if hooks.any() {
+    // Listing the files runs git: only a routed run or a run with a hook needs the selection.
+    let mut selection = if hooks.any() || matches!(plan, Plan::Routed) {
         Some(repository::files(&loaded.root)?)
     } else {
         None
@@ -162,8 +186,16 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
         let answer = before.run(&loaded.root, request, limits)?;
         *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
     }
+    let mut provided = match plan {
+        Plan::Single(adapter) => check(&loaded.root, adapter, &[], limits)?,
+        Plan::Routed => run_routed(
+            &loaded.root,
+            &loaded.codebase,
+            selection.as_deref().unwrap_or_default(),
+            limits,
+        )?,
+    };
     let selected: Option<BTreeSet<String>> = selection.map(|files| files.into_iter().collect());
-    let mut provided = check(&loaded.root, adapter, limits)?;
     if let Some(selected) = &selected {
         provided.diagnostics = hook::within(provided.diagnostics, selected);
     }
@@ -191,31 +223,124 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
     Ok(code)
 }
 
-/// What the provider found, before a hook may change it.
+/// How the intention runs.
+enum Plan<'a> {
+    /// The one adapter the intention names alone, run once with no file list.
+    Single(&'a Adapter),
+    /// The selection is routed by file type, and each adapter that got files runs once.
+    Routed,
+}
+
+/// Whether the intention is routed: it has a default or an exception, or the adapter it names
+/// alone needs a file list, which only the selection can give.
+fn plan(codebase: &Codebase) -> Result<Plan<'_>, LintError> {
+    let config = codebase.config();
+    let routes = config.defaults(INTENTION).next().is_some()
+        || config.exceptions(INTENTION).next().is_some();
+    match codebase.adapter_for(INTENTION) {
+        Some(adapter) if !routes && scope_of(adapter) == Some(Scope::Workspace) => {
+            Ok(Plan::Single(adapter))
+        }
+        // Named alone, it covers only the languages it declares: with none, nothing would run
+        // and the run would pass.
+        Some(adapter)
+            if !routes
+                && adapter
+                    .intention(INTENTION)
+                    .is_some_and(|served| served.languages().next().is_none()) =>
+        {
+            Err(LintError::NoLanguages {
+                adapter: adapter.name().to_owned(),
+            })
+        }
+        Some(_) => Ok(Plan::Routed),
+        None if routes => Ok(Plan::Routed),
+        None => Err(LintError::NoAdapter),
+    }
+}
+
+fn scope_of(adapter: &Adapter) -> Option<Scope> {
+    adapter.intention(INTENTION).map(|served| served.scope())
+}
+
+/// What the providers found, before a hook may change it.
 struct Provided {
     diagnostics: Vec<Diagnostic>,
     files_checked: u32,
     duration_ms: u64,
+    /// The files no adapter covered, with their types.
+    uncovered: Vec<(String, String)>,
 }
 
 impl Provided {
     fn into_report(self) -> Report {
-        Report::new(env!("CARGO_PKG_VERSION"), self.diagnostics)
+        let report = Report::new(env!("CARGO_PKG_VERSION"), self.diagnostics)
             .files_checked(self.files_checked)
-            .duration_ms(self.duration_ms)
+            .duration_ms(self.duration_ms);
+        self.uncovered
+            .into_iter()
+            .fold(report, |report, (path, file_type)| {
+                report.uncovered(path, file_type)
+            })
     }
 }
 
-/// Runs the provider with the `check` arguments within the limits and reads what it printed.
-fn check(root: &Path, adapter: &Adapter, limits: Limits) -> Result<Provided, LintError> {
+/// Routes the `files`, runs each adapter that got files once, in name order, and merges what
+/// they found. A finding is kept only on a file routed to the adapter that reported it: what a
+/// provider prints is not trusted to name its own files.
+fn run_routed(
+    root: &Path,
+    codebase: &Codebase,
+    files: &[String],
+    limits: Limits,
+) -> Result<Provided, LintError> {
+    let routing = route(codebase, INTENTION, files);
+    let started = Instant::now();
+    let mut merged = Provided {
+        diagnostics: Vec::new(),
+        files_checked: 0,
+        duration_ms: 0,
+        uncovered: routing
+            .uncovered()
+            .iter()
+            .map(|path| {
+                let file_type = FileType::of_path(path).map_or(UNKNOWN_TYPE, FileType::as_str);
+                (path.clone(), file_type.to_owned())
+            })
+            .collect(),
+    };
+    for routed in routing.routes() {
+        let adapter = codebase
+            .adapter(routed.adapter())
+            .ok_or_else(|| LintError::NotLoaded(routed.adapter().to_owned()))?;
+        let provided = check(root, adapter, routed.files(), limits)?;
+        let own: BTreeSet<String> = routed.files().iter().cloned().collect();
+        // A finding with no file is kept, as for a hook: it is on no file a route could exclude.
+        merged
+            .diagnostics
+            .extend(hook::within(provided.diagnostics, &own));
+        merged.files_checked = merged.files_checked.saturating_add(provided.files_checked);
+    }
+    merged.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(merged)
+}
+
+/// Runs the provider with the `check` arguments for `files` within the limits and reads what
+/// it printed. A workspace-scoped provider gets no file list.
+fn check(
+    root: &Path,
+    adapter: &Adapter,
+    files: &[String],
+    limits: Limits,
+) -> Result<Provided, LintError> {
     let granted = adapter.require(INTENTION, &[Capability::Check])?;
     // `require` granted `check`, so its arguments are there; an empty list would be refused
     // by the adapter's parser.
-    let args = granted.check_args().unwrap_or_default();
-    let command = command_line(adapter.executable(), args);
+    let args = granted.check_args_for(files).unwrap_or_default();
+    let command = command_line(adapter.executable(), &args);
     let started = Instant::now();
     let mut provider = Command::new(adapter.executable());
-    provider.args(args).current_dir(root);
+    provider.args(&args).current_dir(root);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
@@ -265,6 +390,7 @@ fn check(root: &Path, adapter: &Adapter, limits: Limits) -> Result<Provided, Lin
         diagnostics: findings.diagnostics,
         files_checked: findings.files_checked,
         duration_ms,
+        uncovered: Vec::new(),
     })
 }
 
