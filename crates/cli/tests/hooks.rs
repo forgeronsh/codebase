@@ -314,6 +314,9 @@ fn a_hook_that_gives_no_valid_answer_ends_lint_with_exit_2_naming_its_file() {
     let cases = [
         ("before", "garbage"),
         ("before", "empty"),
+        ("before", "array"),
+        ("before", "array-of-files"),
+        ("after", "array"),
         ("before", "foreign"),
         ("before", "fail"),
         ("after", "garbage"),
@@ -436,4 +439,28 @@ fn a_hook_whose_child_holds_its_output_open_is_stopped_with_its_child() {
             "the child {pid} still runs after lint returned"
         );
     }
+}
+
+#[test]
+fn a_hook_path_that_is_not_a_file_gives_no_result_instead_of_no_hook() {
+    let mut repo = Repo::new("hook-folder", "findings");
+    repo.hook("before", "pass");
+    let file = repo.root.join(".codebase/hooks").join(hook_name("before"));
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let run = repo.lint();
+    run.assert_no_result(&hook_file("before"));
+    assert!(run.stderr.contains("not a file"), "{run:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_that_is_a_dangling_link_gives_no_result_instead_of_no_hook() {
+    let mut repo = Repo::new("hook-dangling", "findings");
+    repo.hook("after", "pass");
+    let file = repo.root.join(".codebase/hooks").join(hook_name("after"));
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("nowhere", &file).unwrap();
+    let run = repo.lint();
+    run.assert_no_result(&hook_file("after"));
 }

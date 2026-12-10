@@ -13,7 +13,7 @@
 //!   leaves the findings.
 //! - `path:<path>` (`after`): gives the first finding that path.
 //! - `add:<path>` (`after`): adds a copy of the first finding on that path.
-//! - `garbage`, `fail` (exits 3 after a line on stderr), `hang`, `flood` (prints without end), `linger` (answers, exits, and
+//! - `array` and `array-of-files` (answer an array, not an object), `garbage`, `fail` (exits 3 after a line on stderr), `hang`, `flood` (prints without end), `linger` (answers, exits, and
 //!   leaves a child holding stdout open, its process id in `linger.pid`), `chatter`, `empty`.
 //!
 //! `STANDIN_HOOK_DIR` is a folder outside the repository where it writes what it received
@@ -65,6 +65,8 @@ fn hook() -> io::Result<ExitCode> {
         "path" => set_path(received, argument),
         "add" => add_finding(received, argument),
         "garbage" => return print(b"All good.\n"),
+        "array" => return print(b"[]"),
+        "array-of-files" => return print(br#"[["README.txt"]]"#),
         "empty" => return Ok(ExitCode::SUCCESS),
         "fail" => {
             eprintln!("the hook refuses this run\u{1b}[2J");

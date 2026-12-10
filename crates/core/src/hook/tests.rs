@@ -164,9 +164,7 @@ fn a_finding_with_a_blank_rule_an_unknown_severity_or_a_bad_fix_is_refused() {
     far_edit["fix"] = json!({"safe": true, "summary": null, "edits": [
         {"path": "/x", "line": 1, "column": null, "end_line": 1, "end_column": null, "text": ""}
     ]});
-    let mut unknown = finding(json!(null));
-    unknown["surprise"] = json!(1);
-    for bad in [blank, severity, no_edit, far_edit, unknown] {
+    for bad in [blank, severity, no_edit, far_edit] {
         assert!(read_after(&answer(json!([bad.clone()]))).is_err(), "{bad}");
     }
 }
@@ -208,4 +206,58 @@ fn findings_outside_the_selection_are_dropped_and_those_with_no_file_kept() {
     let kept = within(report().diagnostics, &selection);
     let rules: Vec<&str> = kept.iter().map(|d| d.rule.as_str()).collect();
     assert_eq!(rules, ["r1", "r3"]);
+}
+
+#[test]
+fn an_answer_that_is_not_an_object_is_refused_even_when_it_reads_as_one_positionally() {
+    let selection = files(&["README.txt"]);
+    for answer in [
+        &b"[]"[..],
+        br#"[["README.txt"]]"#,
+        b"null",
+        b"\"files\"",
+        b"1",
+    ] {
+        assert!(
+            read_before(&selection, answer).is_err(),
+            "{}",
+            String::from_utf8_lossy(answer)
+        );
+    }
+    for answer in [
+        &br#"["codebase.diagnostics/v1", []]"#[..],
+        br#"[]"#,
+        br#""codebase.diagnostics/v1""#,
+    ] {
+        assert!(
+            read_after(answer).is_err(),
+            "{}",
+            String::from_utf8_lossy(answer)
+        );
+    }
+}
+
+#[test]
+fn a_finding_may_carry_fields_a_later_version_of_the_schema_adds() {
+    let mut extra = finding(json!({"path": "a.txt", "line": 1, "since": 2}));
+    extra["surprise"] = json!(1);
+    extra["fix"] = json!({
+        "safe": true, "summary": null, "novelty": true,
+        "edits": [{"path": "a.txt", "line": 1, "column": null, "end_line": 1,
+                   "end_column": null, "text": "", "more": 1}],
+    });
+    let read = read_after(&answer(json!([extra]))).unwrap();
+    assert_eq!(read.len(), 1);
+}
+
+#[test]
+fn a_fix_with_an_edit_outside_the_selection_loses_the_fix_and_keeps_the_finding() {
+    let selection: BTreeSet<String> = files(&["src/a.txt"]).into_iter().collect();
+    // The first finding of `report()` is in `src/a.txt` and its fix also edits `src/b.txt`.
+    let kept = within(report().diagnostics, &selection);
+    let first = kept.iter().find(|d| d.rule == "r1").unwrap();
+    assert!(first.fix.is_none());
+    let both: BTreeSet<String> = files(&["src/a.txt", "src/b.txt"]).into_iter().collect();
+    let kept = within(report().diagnostics, &both);
+    assert!(kept.iter().find(|d| d.rule == "r1").unwrap().fix.is_some());
 }
