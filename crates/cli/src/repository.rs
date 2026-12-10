@@ -29,6 +29,15 @@ const GIT_LOCATION: [&str; 5] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 
+/// What `git ls-files` is run with so that it starts no program the repository chose, as the
+/// documentation of git 2.43 lists them: the fsmonitor hook, the one program a listing starts
+/// from the repository's config, and the pager, which a listing to a pipe never starts but
+/// `--no-pager` rules out whatever the stream. A `-c` on the command line wins over every
+/// config file and over the caller's `GIT_CONFIG_*` variables. The value is empty rather than
+/// `false`: git 2.35 and before read `false` as the path of a hook, and both 2.35 and 2.43
+/// read an empty value as off.
+const GIT_NO_PROGRAM: [&str; 3] = ["--no-pager", "-c", "core.fsmonitor="];
+
 /// A repository's configuration and adapters, read from its root.
 #[derive(Debug)]
 pub struct Loaded {
@@ -195,14 +204,15 @@ pub fn files(root: &Path) -> Result<Vec<String>, LoadError> {
         message,
     };
     let mut git = Command::new("git");
-    git.args([
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-    ])
-    .current_dir(root);
+    git.args(GIT_NO_PROGRAM)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(root);
     for name in GIT_LOCATION {
         git.env_remove(name);
     }

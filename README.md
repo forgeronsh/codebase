@@ -63,6 +63,15 @@ A project is a folder with a recognised manifest, and each manifest gives it a f
 
 Discovery reads only the files git lists and does not ignore (`git ls-files --cached --others --exclude-standard`), so git must be installed; a path that goes through a link is left out, so that nothing is read outside the repository. A malformed manifest is an error that names it.
 
+Listing files runs no program the repository chose. Checked against the documentation and the behaviour of git 2.43.0, a listing reads two settings that can start one, and discovery neutralises both on the command line, where they win over every config file:
+
+- `core.fsmonitor`, a hook the repository's `.git/config` can name: discovery passes `-c core.fsmonitor=` (empty: git 2.43 reads it as off, and so does the code of git 2.35, which would run a hook named `false`).
+- the pager (`core.pager`, `pager.ls-files`, `GIT_PAGER`): git starts it only when it writes to a terminal, which discovery never does, and discovery passes `--no-pager` all the same.
+
+`git ls-files` runs no hook, filter, diff driver or credential helper, so `core.hooksPath`, `filter.*`, `diff.*` and the like are not read by a listing.
+
+Discovery clears the variables that point git at a repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`): a git hook that runs Codebase sets them for its own repository, and git must find the root's. It lets the caller's configuration through: `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`, `HOME` and `XDG_CONFIG_HOME`. They are the caller's choice, not the repository's, and can change what is listed (excludes, `core.worktree`), but not start a program: the `-c` above still wins over them. Projects inside submodules are not discovered: `git ls-files` does not enter them.
+
 ## Contributing
 
 Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.

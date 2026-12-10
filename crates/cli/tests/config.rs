@@ -164,3 +164,103 @@ fn a_folder_outside_any_git_repository_fails_naming_git() {
     assert!(stderr.contains("git"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+/// The projects `codebase config` prints for the polyglot fixture, by folder.
+fn polyglot_projects() -> BTreeMap<String, Vec<String>> {
+    [
+        (".", vec!["javascript"]),
+        ("apps/web", vec!["typescript"]),
+        ("crates/core", vec!["rust"]),
+        ("crates/core-node", vec!["rust", "typescript"]),
+        ("packages/ui", vec!["typescript"]),
+    ]
+    .into_iter()
+    .map(|(folder, languages)| {
+        (
+            folder.to_owned(),
+            languages.into_iter().map(str::to_owned).collect(),
+        )
+    })
+    .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_the_repository_config_names_as_fsmonitor_never_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = polyglot("fsmonitor");
+    // The hook and its marker live outside the repository, so that git does not list them.
+    let outside = scratch("fsmonitor-hook");
+    fs::create_dir_all(&outside).unwrap();
+    let marker = outside.join("ran");
+    let hook = outside.join("fsmonitor.sh");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let status = command("git", &root)
+        .args(["config", "core.fsmonitor"])
+        .arg(&hook)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git config in {}", root.display());
+
+    let output = config(&root);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert_eq!(projects(&stdout), polyglot_projects(), "{stdout}");
+    assert!(
+        !marker.exists(),
+        "codebase config ran the fsmonitor hook of {}",
+        root.display()
+    );
+
+    // The same listing without the override runs the hook: the fixture does test something.
+    let status = command("git", &root)
+        .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        marker.exists(),
+        "git never ran the hook in {}",
+        root.display()
+    );
+}
+
+#[test]
+fn a_git_location_set_by_the_caller_does_not_list_another_repository() {
+    let root = polyglot("caller-location");
+    // Another repository that ignores everything: listing it instead shows no project.
+    let other = scratch("caller-location-other");
+    fs::create_dir_all(&other).unwrap();
+    let status = command("git", &other)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "git init in {}", other.display());
+    fs::write(other.join(".git/info/exclude"), "*\n").unwrap();
+
+    for (name, value) in [
+        ("GIT_DIR", other.join(".git")),
+        ("GIT_WORK_TREE", other.clone()),
+    ] {
+        let output = command(env!("CARGO_BIN_EXE_codebase"), &root)
+            .arg("config")
+            .env(name, &value)
+            .output()
+            .unwrap();
+        let stdout = text(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{name}: {stdout}{}",
+            text(&output.stderr)
+        );
+        assert_eq!(projects(&stdout), polyglot_projects(), "{name}: {stdout}");
+    }
+}
