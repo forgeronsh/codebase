@@ -8,7 +8,8 @@
 //! that shape and is written by the code: `CODEBASE_GOLDEN=write cargo test -p codebase-core
 //! --test report` creates the file of a new version, and adds new paths to the file of the current
 //! one. Nothing else is ever written: a path or a type taken away, or a new type on a path that
-//! exists, needs a new version.
+//! exists, needs a new version. The range of an integer is not part of the shape: the contract
+//! leaves an integer's sign and width free within a version (see `json.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -301,4 +302,90 @@ fn the_shape_of_the_types_holds_what_no_fixture_shows() {
     assert_eq!(kinds("exit"), ["integer"]);
     assert_eq!(kinds("diagnostics[].fix.summary"), ["null", "string"]);
     assert_eq!(kinds("diagnostics[].provider"), ["string"]);
+}
+
+/// What in the source of the document could make it differ from the schema of its types: a serde
+/// attribute that schemars does not mirror, a schemars attribute that changes the schema alone, or
+/// a hand-written `Serialize`. A plain `rename = "..."` is mirrored by schemars, so the golden
+/// file sees it; anything else would let the document and the shape drift apart unseen.
+fn drift_risks(source: &str) -> Vec<String> {
+    let code: String = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut risks = Vec::new();
+    for (opening, allowed) in [("#[serde(", "rename = \""), ("#[schemars(", "title = \"")] {
+        for (start, _) in code.match_indices(opening) {
+            let rest = &code[start + opening.len()..];
+            let inner = rest.find(")]").map_or(rest, |end| &rest[..end]).trim();
+            let plain = inner.len() > allowed.len()
+                && inner.starts_with(allowed)
+                && inner.ends_with('"')
+                && inner[allowed.len()..inner.len() - 1]
+                    .chars()
+                    .all(|c| c != '"' && c != ',');
+            if !plain {
+                risks.push(format!("{opening}{inner})]"));
+            }
+        }
+    }
+    for line in code.lines() {
+        let line = line.trim();
+        if line.starts_with("impl") && line.contains("Serialize for") {
+            risks.push(line.to_owned());
+        }
+        if line.contains("Serializer") || line.contains("serde_with") {
+            risks.push(line.to_owned());
+        }
+    }
+    risks
+}
+
+#[test]
+fn the_document_is_written_by_derive_alone() {
+    let source = include_str!("../../src/diagnostics/json.rs");
+    assert!(
+        source.contains("struct Document"),
+        "not the document's source"
+    );
+    let risks = drift_risks(source);
+    assert!(
+        risks.is_empty(),
+        "json.rs may write a document its schema does not describe: {risks:#?}"
+    );
+}
+
+#[test]
+fn the_drift_guard_refuses_what_changes_the_output() {
+    let derived = "#[derive(Serialize, JsonSchema)]\nstruct Fixable {\n    safe: u32,\n";
+    let rename = "    #[serde(rename = \"unsafe\")]\n    unsafe_: u32,\n}\n";
+    assert_eq!(
+        drift_risks(&format!("{derived}{rename}")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        drift_risks("// #[serde(skip)] in a comment is not code\n"),
+        Vec::<String>::new()
+    );
+    for case in [
+        "    #[serde(skip)]\n",
+        "    #[serde(skip_serializing_if = \"Option::is_none\")]\n",
+        "    #[serde(serialize_with = \"as_text\")]\n",
+        "    #[serde(flatten)]\n",
+        "    #[serde(\n        skip\n    )]\n",
+        "    #[serde(rename = \"a\", skip)]\n",
+        "    #[serde(rename(serialize = \"a\"))]\n",
+        "#[serde(rename_all = \"camelCase\")]\n",
+        "#[serde(untagged)]\n",
+        "    #[schemars(with = \"String\")]\n",
+        "impl Serialize for Summary {\n",
+        "impl<'a> serde::Serialize for Tool<'a> {\n",
+        "fn as_text<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {\n",
+    ] {
+        assert!(
+            !drift_risks(&format!("{derived}{case}}}\n")).is_empty(),
+            "accepted: {case}"
+        );
+    }
 }
