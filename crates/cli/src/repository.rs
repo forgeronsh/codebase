@@ -3,15 +3,31 @@
 //! The root is the nearest folder, from where the command runs up, that holds the folder
 //! `.codebase`. The search stops at the first folder that holds `.git`: a repository without
 //! `.codebase` is refused, rather than taking the configuration of a folder that contains it.
+//!
+//! The repository's files are those under the root that git does not ignore, as git lists
+//! them; a path that goes through a link is left out, so that nothing is read outside the
+//! repository.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use codebase_core::adapter::{Adapter, AdapterError};
 use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, AssembleError, CONFIG_FILE, Codebase, Config, FOLDER,
 };
+use codebase_core::project::{self, Project};
+
+/// The variables with which git finds a repository. A git hook that runs codebase may set
+/// them for another repository; git must find the root's own, as the search for `.git` did.
+const GIT_LOCATION: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+];
 
 /// A repository's configuration and adapters, read from its root.
 #[derive(Debug)]
@@ -64,6 +80,14 @@ pub enum LoadError {
         /// The line of the problem, counted from 1.
         line: Option<usize>,
         /// What is wrong, and what to do.
+        message: String,
+    },
+    /// git could not list the repository's files.
+    #[error("the files of {} cannot be listed with git: {message}", .root.display())]
+    Git {
+        /// The repository's root.
+        root: PathBuf,
+        /// git's error, or why git did not run.
         message: String,
     },
     /// An adapter is refused.
@@ -153,6 +177,109 @@ pub fn load(start: &Path) -> Result<Loaded, LoadError> {
         },
     })?;
     Ok(Loaded { root, codebase })
+}
+
+/// The files under `root` that git does not ignore, tracked or not, relative to `root` with `/`
+/// between folders, in the order of their paths.
+///
+/// A file whose path goes through a link (the file itself, or one of its folders) is left out:
+/// reading it could leave the repository. So is a path that is not UTF-8, which no manifest
+/// discovery reads, and a path git lists that is no longer a file on disk.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn files(root: &Path) -> Result<Vec<String>, LoadError> {
+    let git_error = |message: String| LoadError::Git {
+        root: root.to_owned(),
+        message,
+    };
+    let mut git = Command::new("git");
+    git.args([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ])
+    .current_dir(root);
+    for name in GIT_LOCATION {
+        git.env_remove(name);
+    }
+    let output = git
+        .output()
+        .map_err(|error| git_error(format!("git cannot be run: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(git_error(
+            stderr.lines().next().unwrap_or("git failed").to_owned(),
+        ));
+    }
+    // A path git lists more than once (an unmerged file, one per stage) is kept once.
+    let listed: BTreeSet<&str> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty())
+        .collect();
+    let mut links = BTreeMap::new();
+    Ok(listed
+        .into_iter()
+        .filter(|path| is_plain_file(root, path, &mut links))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether `path` is a regular file reached from `root` through no link. `folders` remembers
+/// the answer for each folder already looked at.
+fn is_plain_file(root: &Path, path: &str, folders: &mut BTreeMap<String, bool>) -> bool {
+    let mut parts = path.split('/').peekable();
+    let mut relative = String::new();
+    let mut on_disk = root.to_owned();
+    while let Some(part) = parts.next() {
+        // git lists no `..` nor `.`; anything that could climb is refused all the same.
+        if part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+        if !relative.is_empty() {
+            relative.push('/');
+        }
+        relative.push_str(part);
+        on_disk.push(part);
+        let last = parts.peek().is_none();
+        if last {
+            return std::fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file());
+        }
+        let plain = *folders
+            .entry(relative.clone())
+            .or_insert_with(|| std::fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_dir()));
+        if !plain {
+            return false;
+        }
+    }
+    false
+}
+
+/// The projects of the repository at `root`, from its `files` as [`files`] lists them.
+///
+/// # Errors
+///
+/// [`LoadError::Read`] when a manifest cannot be read, and [`LoadError::Invalid`] naming the
+/// manifest that is not one.
+pub fn projects(root: &Path, files: &[String]) -> Result<Vec<Project>, LoadError> {
+    let on_disk = |path: &str| {
+        path.split('/')
+            .fold(root.to_owned(), |all, part| all.join(part))
+    };
+    let mut manifests = BTreeMap::new();
+    for path in files.iter().filter(|path| project::is_manifest(path)) {
+        manifests.insert(path.clone(), read(&on_disk(path))?);
+    }
+    project::discover(files, &manifests).map_err(|error| LoadError::Invalid {
+        path: on_disk(error.path()),
+        line: error.line(),
+        message: error.message().to_owned(),
+    })
 }
 
 fn read(path: &Path) -> Result<String, LoadError> {
