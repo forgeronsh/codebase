@@ -1,0 +1,15 @@
+#!/usr/bin/env sh
+# Tests: CI runs it in the `test` job, `scripts/check` locally.
+# JUnit XML reports go to reports/: CI turns them into the job summary and annotations, and
+# keeps them as an artifact.
+set -eu
+cd "$(dirname "$0")/.."
+
+if command -v cargo-nextest >/dev/null 2>&1; then
+  cargo nextest run --workspace --locked --profile ci
+  mkdir -p reports
+  cp target/nextest/ci/junit.xml reports/nextest.xml
+else
+  echo "test: cargo-nextest is not installed, running cargo test (no JUnit report)"
+  cargo test --workspace --locked
+fi

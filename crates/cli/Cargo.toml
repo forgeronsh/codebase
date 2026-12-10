@@ -1,0 +1,18 @@
+[package]
+name = "codebase-cli"
+version = "0.0.0"
+description = "The command line of codebase."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "codebase"
+path = "src/main.rs"
+
+[dependencies]
+codebase-core.workspace = true
+
+[lints]
+workspace = true

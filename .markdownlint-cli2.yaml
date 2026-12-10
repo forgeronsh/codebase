@@ -1,0 +1,11 @@
+# Markdown rules. Off: line length (prose wraps freely), inline HTML (the centred README header)
+# and a heading on the first line (the README starts with the banner).
+config:
+  default: true
+  MD013: false
+  MD033: false
+  MD041: false
+# The spike reports are French records, kept as written.
+ignores:
+  - research/spikes/*/**
+  - research/spikes/BRIEF.md

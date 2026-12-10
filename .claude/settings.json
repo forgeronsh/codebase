@@ -1,0 +1,25 @@
+{
+  "extraKnownMarketplaces": {
+    "nanofactory": {
+      "source": {
+        "source": "github",
+        "repo": "forgeronsh/nanofactory"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "nanofactory@nanofactory": true
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

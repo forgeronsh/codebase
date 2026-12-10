@@ -1,0 +1,19 @@
+#!/usr/bin/env sh
+# Lint, format check and type check: CI runs it in the `lint` job, `scripts/check` locally.
+# In CI ($GITHUB_ACTIONS=true), each tool prints in GitHub's format where it can, so that
+# findings become annotations on the diff.
+set -eu
+cd "$(dirname "$0")/.."
+
+cargo fmt --all --check
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  cargo clippy --workspace --all-targets --locked --message-format short -- -D warnings
+else
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+fi
+if command -v cargo-deny >/dev/null 2>&1; then
+  cargo deny check licenses bans sources
+else
+  echo "lint: cargo-deny is not installed, licences and sources not checked (CI checks them)"
+fi
+echo "lint: ok"
