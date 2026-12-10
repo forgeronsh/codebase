@@ -1,0 +1,5 @@
+# The routing of the polyglot fixture with two stand-in providers that run: one scoped to the
+# workspace for rust, one scoped to files for typescript. Copied over the fixture's .codebase.
+[intentions.lint.default]
+rust = "rust-workspace"
+typescript = "ts-files"

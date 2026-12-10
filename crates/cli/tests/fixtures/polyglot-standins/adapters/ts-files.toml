@@ -1,0 +1,12 @@
+# A stand-in built in the workspace (crates/cli/examples/standin_scoped.rs): it checks the
+# files it is given, in one run, as oxlint does.
+name = "ts-files"
+provider = "standin-files"
+executable = "standin_scoped"
+
+[intentions.lint]
+output = "lines"
+capabilities = ["check", "files", "position", "rule"]
+scope = "files"
+check = ["--check", "--files", "--", "{files}"]
+languages = ["typescript"]

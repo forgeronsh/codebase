@@ -1,4 +1,4 @@
-use super::{Adapter, AdapterError, Capability, Granted, OutputFormat, RequestError};
+use super::{Adapter, AdapterError, Capability, Granted, OutputFormat, RequestError, Scope};
 
 const OXLINT: &str = r#"
 name = "oxlint"
@@ -516,4 +516,102 @@ fn an_adapter_with_no_language_names_that_in_the_refusal() {
         .unwrap_err()
         .to_string();
     assert!(message.contains("declares no language"), "{message}");
+}
+
+const FILE_LINTER: &str = r#"
+name = "oxlint"
+provider = "oxlint"
+executable = "oxlint"
+
+[intentions.lint]
+output = "json"
+capabilities = ["check", "files"]
+scope = "files"
+check = ["--format=json", "--", "{files}"]
+languages = ["typescript"]
+"#;
+
+fn scope_of(adapter: &Adapter) -> Scope {
+    adapter.require("lint", &[]).unwrap().scope()
+}
+
+#[test]
+fn an_adapter_without_a_scope_runs_once_at_the_root() {
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    assert_eq!(scope_of(&adapter), Scope::Workspace);
+    let granted = adapter.require("lint", &[Capability::Check]).unwrap();
+    // A workspace-scoped tool gets no file list, whatever the selection.
+    assert_eq!(
+        granted.check_args_for(&["a.ts".to_owned()]),
+        Some(vec!["--format=json".to_owned()])
+    );
+}
+
+#[test]
+fn a_file_scoped_adapter_gets_the_files_where_it_says() {
+    let adapter = Adapter::parse(FILE_LINTER).unwrap();
+    assert_eq!(scope_of(&adapter), Scope::Files);
+    let granted = adapter
+        .require("lint", &[Capability::Check, Capability::Files])
+        .unwrap();
+    let files = ["src/a.ts".to_owned(), "src/b c.ts".to_owned()];
+    assert_eq!(
+        granted.check_args_for(&files),
+        Some(vec![
+            "--format=json".to_owned(),
+            "--".to_owned(),
+            "src/a.ts".to_owned(),
+            "src/b c.ts".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn the_scope_names_are_the_toml_vocabulary() {
+    for scope in Scope::ALL {
+        assert_eq!(Scope::from_name(scope.as_str()), Some(scope));
+    }
+    assert_eq!(Scope::from_name("project"), None);
+    let message = parse_err(&FILE_LINTER.replace("\"files\"\ncheck", "\"project\"\ncheck"));
+    assert!(message.contains("intentions.lint.scope"), "{message}");
+    assert!(message.contains("`project`"), "{message}");
+    assert!(message.contains("`workspace`, `files`"), "{message}");
+}
+
+#[test]
+fn a_file_scope_needs_the_files_capability() {
+    let message = parse_err(&FILE_LINTER.replace("[\"check\", \"files\"]", "[\"check\"]"));
+    assert!(message.contains("intentions.lint.scope"), "{message}");
+    assert!(message.contains("`files`"), "{message}");
+}
+
+#[test]
+fn a_file_scope_needs_the_placeholder_once_after_the_end_of_options() {
+    let without = FILE_LINTER.replace("\"--\", \"{files}\"", "\"--strict\"");
+    assert!(parse_err(&without).contains("{files}"));
+    let twice = FILE_LINTER.replace("\"{files}\"", "\"{files}\", \"--\", \"{files}\"");
+    assert!(parse_err(&twice).contains("once"));
+    // A file named like an option must not be read as one.
+    let bare = FILE_LINTER.replace("\"--\", \"{files}\"", "\"{files}\"");
+    assert!(parse_err(&bare).contains("`--`"));
+    let glued = FILE_LINTER.replace("\"--\", \"{files}\"", "\"--\", \"--files={files}\"");
+    assert!(parse_err(&glued).contains("whole argument"));
+}
+
+#[test]
+fn a_file_scope_without_check_arguments_is_refused() {
+    let source = FILE_LINTER
+        .replace("[\"check\", \"files\"]", "[\"files\"]")
+        .replace("check = [\"--format=json\", \"--\", \"{files}\"]\n", "");
+    assert!(parse_err(&source).contains("intentions.lint.scope"));
+}
+
+#[test]
+fn only_a_file_scoped_check_may_hold_the_placeholder() {
+    let workspace = OXLINT.replace("[\"--format=json\"]", "[\"--\", \"{files}\"]");
+    let message = parse_err(&workspace);
+    assert!(message.contains("intentions.lint.check"), "{message}");
+    assert!(message.contains("scope"), "{message}");
+    let fix = OXLINT.replace("[\"--fix\"]", "[\"--fix\", \"--\", \"{files}\"]");
+    assert!(parse_err(&fix).contains("intentions.lint.fix"));
 }
