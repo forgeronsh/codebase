@@ -1,6 +1,7 @@
 //! The domain of the project: the first module to replace with real code.
 
 pub mod adapter;
+pub mod config;
 
 /// Greets by name, or anyone when the name is blank.
 #[must_use]

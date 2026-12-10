@@ -111,8 +111,14 @@ fn assembles_the_adapters_the_configuration_names() {
     let config = Config::parse(CONFIG).unwrap();
     let codebase =
         Codebase::assemble(config, adapters(&[("oxlint", OXLINT), ("oxfmt", OXFMT)])).unwrap();
-    assert_eq!(codebase.adapter_for("lint").map(Adapter::name), Some("oxlint"));
-    assert_eq!(codebase.adapter_for("format").map(Adapter::name), Some("oxfmt"));
+    assert_eq!(
+        codebase.adapter_for("lint").map(Adapter::name),
+        Some("oxlint")
+    );
+    assert_eq!(
+        codebase.adapter_for("format").map(Adapter::name),
+        Some("oxfmt")
+    );
     assert!(codebase.adapter_for("test").is_none());
 }
 
@@ -130,7 +136,10 @@ check = ["--format", "sarif"]
 "#;
     let config = Config::parse("[intentions.lint]\nadapter = \"eslint\"\n").unwrap();
     let codebase = Codebase::assemble(config, adapters(&[("eslint", ESLINT)])).unwrap();
-    assert_eq!(codebase.adapter_for("lint").map(Adapter::provider), Some("eslint"));
+    assert_eq!(
+        codebase.adapter_for("lint").map(Adapter::provider),
+        Some("eslint")
+    );
 }
 
 #[test]

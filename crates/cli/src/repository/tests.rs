@@ -31,7 +31,9 @@ impl TempDir {
     }
 
     fn write(&self, relative: &[&str], contents: &str) -> PathBuf {
-        let path = relative.iter().fold(self.0.clone(), |path, part| path.join(part));
+        let path = relative
+            .iter()
+            .fold(self.0.clone(), |path, part| path.join(part));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
@@ -149,8 +151,14 @@ fn a_configuration_naming_an_adapter_with_no_file_names_the_expected_path() {
         .join(".codebase")
         .join("adapters")
         .join("nextest.toml");
-    assert!(message.contains(&expected.display().to_string()), "{message}");
-    assert!(message.contains(&format!("{}:2", config.display())), "{message}");
+    assert!(
+        message.contains(&expected.display().to_string()),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("{}:2", config.display())),
+        "{message}"
+    );
 }
 
 #[test]
@@ -178,7 +186,10 @@ fn a_repository_without_the_folder_says_how_to_create_it() {
     assert!(message.contains(".codebase"), "{message}");
     assert!(message.contains("config.toml"), "{message}");
     assert!(message.contains("adapters"), "{message}");
-    assert!(message.contains(&repo.path().display().to_string()), "{message}");
+    assert!(
+        message.contains(&repo.path().display().to_string()),
+        "{message}"
+    );
 }
 
 #[test]
