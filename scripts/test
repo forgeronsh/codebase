@@ -9,6 +9,8 @@ if command -v cargo-nextest >/dev/null 2>&1; then
   cargo nextest run --workspace --locked --profile ci
   mkdir -p reports
   cp target/nextest/ci/junit.xml reports/nextest.xml
+  # nextest runs no doctests, and a compile_fail doctest is how an API proves what it forbids.
+  cargo test --workspace --locked --doc
 else
   echo "test: cargo-nextest is not installed, running cargo test (no JUnit report)"
   cargo test --workspace --locked

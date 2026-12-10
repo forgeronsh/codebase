@@ -1,4 +1,4 @@
-use super::{Adapter, AdapterError, Capability, OutputFormat, RequestError};
+use super::{Adapter, AdapterError, Capability, Granted, OutputFormat, RequestError};
 
 const OXLINT: &str = r#"
 name = "oxlint"
@@ -47,8 +47,13 @@ fn parses_a_valid_adapter() {
 
     let lint = adapter.intention("lint").unwrap();
     assert_eq!(lint.output(), OutputFormat::Json);
-    assert_eq!(lint.check_args(), Some(&["--format=json".to_owned()][..]));
-    assert_eq!(lint.fix_args(), Some(&["--fix".to_owned()][..]));
+    let granted = adapter.require("lint", &[]).unwrap();
+    assert_eq!(granted.output(), OutputFormat::Json);
+    assert_eq!(
+        granted.check_args(),
+        Some(&["--format=json".to_owned()][..])
+    );
+    assert_eq!(granted.fix_args(), Some(&["--fix".to_owned()][..]));
     for capability in [
         Capability::Check,
         Capability::Fix,
@@ -215,7 +220,41 @@ fn grants_what_it_declares() {
         )
         .unwrap();
     assert_eq!(lint.fix_args(), Some(&["--fix".to_owned()][..]));
+    assert!(lint.declares(Capability::Position));
     assert!(adapter.require("lint", &[]).is_ok());
+}
+
+#[test]
+fn a_grant_gives_no_arguments_for_a_capability_not_declared() {
+    let adapter = Adapter::parse(ESLINT_SARIF).unwrap();
+    let lint: Granted<'_> = adapter.require("lint", &[Capability::Check]).unwrap();
+    assert!(lint.check_args().is_some());
+    assert!(!lint.declares(Capability::Fix));
+    assert_eq!(lint.fix_args(), None);
+}
+
+#[test]
+fn refuses_empty_arguments() {
+    for (field, empty) in [
+        (
+            "check",
+            OXLINT.replace("check = [\"--format=json\"]", "check = []"),
+        ),
+        ("fix", OXLINT.replace("fix = [\"--fix\"]", "fix = []")),
+    ] {
+        assert_ne!(empty, OXLINT, "the fixture must change for {field}");
+        let error = Adapter::parse(&empty).unwrap_err();
+        assert!(
+            matches!(&error, AdapterError::Invalid { field: named, .. } if *named == format!("intentions.lint.{field}")),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("intentions.lint.{field}")),
+            "{message}"
+        );
+        assert!(message.contains("empty"), "{message}");
+    }
 }
 
 #[test]

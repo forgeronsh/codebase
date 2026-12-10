@@ -17,6 +17,36 @@
 //! check = ["--format=json"]
 //! fix = ["--fix"]
 //! ```
+//!
+//! A provider's arguments are reached only through the [`Granted`] intention that
+//! [`Adapter::require`] returns once it has checked the capabilities a request needs:
+//!
+//! ```
+//! use codebase_core::adapter::{Adapter, Capability};
+//!
+//! let adapter = Adapter::parse(
+//!     "name = \"oxlint\"\nprovider = \"oxlint\"\nexecutable = \"oxlint\"\n\n\
+//!      [intentions.lint]\noutput = \"json\"\ncapabilities = [\"check\"]\ncheck = [\"--format=json\"]\n",
+//! )?;
+//! let lint = adapter.require("lint", &[Capability::Check])?;
+//! assert_eq!(lint.check_args(), Some(&["--format=json".to_owned()][..]));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! What [`Adapter::intention`] gives describes the intention but holds no arguments, so a caller
+//! that skips the check cannot invoke the provider:
+//!
+//! ```compile_fail,E0599
+//! use codebase_core::adapter::Adapter;
+//!
+//! let adapter = Adapter::parse(
+//!     "name = \"oxlint\"\nprovider = \"oxlint\"\nexecutable = \"oxlint\"\n\n\
+//!      [intentions.lint]\noutput = \"json\"\ncapabilities = [\"check\"]\ncheck = [\"--format=json\"]\n",
+//! )?;
+//! let lint = adapter.intention("lint").ok_or("not served")?;
+//! assert_eq!(lint.check_args(), Some(&["--format=json".to_owned()][..]));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
