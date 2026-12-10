@@ -258,18 +258,19 @@ fn a_clean_result_is_one_line_and_quiet_is_silent() {
 
 #[test]
 fn colour_adds_escapes_and_nothing_else() {
-    let report = fixture();
-    for mode in [Mode::Normal, Mode::Quiet] {
-        let coloured = render(&report, mode, COLOR);
-        let plain = render(&report, mode, PLAIN);
-        assert_eq!(strip_ansi(&coloured.stdout), plain.stdout);
-        assert_eq!(strip_ansi(&coloured.stderr), plain.stderr);
+    for report in [fixture(), fixture_with_uncovered()] {
+        for mode in [Mode::Normal, Mode::Quiet] {
+            let coloured = render(&report, mode, COLOR);
+            let plain = render(&report, mode, PLAIN);
+            assert_eq!(strip_ansi(&coloured.stdout), plain.stdout);
+            assert_eq!(strip_ansi(&coloured.stderr), plain.stderr);
+        }
+        assert!(
+            render(&report, Mode::Normal, COLOR)
+                .stdout
+                .contains('\u{1b}')
+        );
     }
-    assert!(
-        render(&report, Mode::Normal, COLOR)
-            .stdout
-            .contains('\u{1b}')
-    );
 }
 
 fn env(no_color: Option<&'static str>, is_terminal: bool) -> ColorEnv<'static> {
