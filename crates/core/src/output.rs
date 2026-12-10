@@ -396,6 +396,9 @@ pub(crate) fn check_path(path: &str) -> Result<(), String> {
     if path.contains('\\') {
         return refused("has a `\\`: paths use `/`");
     }
+    if path.contains('\0') {
+        return refused("has a NUL character: it names no file");
+    }
     if path.starts_with('/')
         || path
             .split('/')

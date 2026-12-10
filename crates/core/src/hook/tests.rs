@@ -139,6 +139,7 @@ fn a_finding_is_refused_as_a_providers_would_be() {
         json!({"path": "a/../../x.txt", "line": 1}),
         json!({"path": "C:/x.txt", "line": 1}),
         json!({"path": "a\\b.txt", "line": 1}),
+        json!({"path": "a\u{0}b.txt", "line": 1}),
         json!({"path": "", "line": 1}),
         json!({"path": "a.txt", "line": 0}),
         json!({"path": "a.txt", "line": 1, "column": 0}),
