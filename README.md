@@ -38,7 +38,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 `codebase lint` runs the provider that `.codebase/` names for `lint`, and prints what it found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`). Its exit code means the same thing whatever the provider:
 
-- `0`: the result passes: no finding, or warnings only. A warning never fails a run; the JSON document says `"ok": true`.
+- `0`: the result passes: no finding, or findings of severity warning or info only. Neither fails a run; the JSON document says `"ok": true`.
 - `1`: the result holds at least one finding of severity error (`"ok": false`).
 - `2`: Codebase could not give a result: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, or a provider that cannot be found, does not end with 0 or 1, or prints what cannot be read in full. Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause.
 

@@ -164,8 +164,9 @@ fn check(root: &Path, adapter: &Adapter) -> Result<Report, LintError> {
         .files_checked(findings.files_checked)
         .duration_ms(duration_ms);
     for path in paths {
-        // The paths were checked to stay under the root; a file that cannot be read is shown
-        // without its excerpt.
+        // `output::read` refused any path that is absolute or has a `..` segment, whatever the
+        // format, so the path names a file under the root (a symbolic link aside); a file that
+        // cannot be read is shown without its excerpt.
         if let Ok(text) = std::fs::read_to_string(root.join(&path)) {
             report = report.source(path, text);
         }

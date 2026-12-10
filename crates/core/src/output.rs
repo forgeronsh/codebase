@@ -15,8 +15,10 @@
 //! - `lines`: one tab-separated record per line, `finding`, path, line, column, end column (`-`
 //!   when none), severity (`error`, `warning`, `info`), rule and message, then a last line
 //!   `checked`, files checked, number of findings, ended by a new line. The count must match.
-//! - `sarif`: a SARIF 2.1.0 log ([`crate::diagnostics::sarif::from_sarif`]); it gives no number
-//!   of files checked.
+//! - `sarif`: a SARIF 2.1.0 log ([`crate::diagnostics::sarif::from_sarif`]) of at least one run,
+//!   none of whose invocations says `executionSuccessful: false`. The paths and regions of its
+//!   results and of their fixes are checked as those of the other formats (a fix's edit may be
+//!   empty: it inserts). It gives no number of files checked.
 //!
 //! Whatever the format, a finding's provider is the adapter's, not a name the output claims.
 
@@ -27,7 +29,7 @@ use serde::Deserialize;
 
 use crate::adapter::OutputFormat;
 use crate::diagnostics::sarif::from_sarif;
-use crate::diagnostics::{Diagnostic, Location, Region, Severity};
+use crate::diagnostics::{Diagnostic, Fix, Location, Region, Severity};
 
 /// How the provider's process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,15 +263,83 @@ fn read_lines(provider: &str, text: &str) -> Result<Findings, String> {
     })
 }
 
+/// The part of a SARIF log that says whether the analysis ran: unknown fields are ignored, as
+/// [`from_sarif`] ignores them.
+#[derive(Deserialize)]
+struct SarifRuns {
+    runs: Vec<SarifRun>,
+}
+
+#[derive(Deserialize)]
+struct SarifRun {
+    #[serde(default)]
+    invocations: Vec<SarifInvocation>,
+}
+
+/// `executionSuccessful` is required by SARIF 2.1.0: an invocation without it says nothing.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifInvocation {
+    execution_successful: bool,
+}
+
 fn read_sarif(provider: &str, text: &str) -> Result<Findings, String> {
     let mut diagnostics = from_sarif(text).map_err(|error| error.to_string())?;
-    for diagnostic in &mut diagnostics {
+    let log: SarifRuns = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    if log.runs.is_empty() {
+        return Err("the log holds no run, so no analysis is recorded".to_owned());
+    }
+    for (index, run) in log.runs.iter().enumerate() {
+        if run
+            .invocations
+            .iter()
+            .any(|invocation| !invocation.execution_successful)
+        {
+            return Err(format!(
+                "run {}: an invocation says the execution did not succeed",
+                index + 1
+            ));
+        }
+    }
+    for (index, diagnostic) in diagnostics.iter_mut().enumerate() {
+        let at = |reason: String| format!("result {}: {reason}", index + 1);
+        if let Some(location) = &diagnostic.location {
+            check_path(&location.path).map_err(at)?;
+            if let Some(region) = location.region {
+                check_region(region, false).map_err(at)?;
+            }
+        }
+        for edit in diagnostic.fix.iter().flat_map(Fix::edits) {
+            check_path(&edit.path).map_err(|reason| at(format!("a fix: {reason}")))?;
+            check_region(edit.region, true).map_err(|reason| at(format!("a fix: {reason}")))?;
+        }
         provider.clone_into(&mut diagnostic.provider);
     }
     Ok(Findings {
         diagnostics,
         files_checked: 0,
     })
+}
+
+/// A region that can exist: it does not end before it starts, and a finding's region is not
+/// empty (an edit's may be: it inserts).
+fn check_region(region: Region, may_be_empty: bool) -> Result<(), String> {
+    let start = region.start_line;
+    let end = region.end_line.unwrap_or(start);
+    if end < start {
+        return Err(format!(
+            "the region ends on line {end}, before its start line {start}"
+        ));
+    }
+    if end == start
+        && let (Some(first), Some(after)) = (region.start_column, region.end_column)
+        && (after < first || (after == first && !may_be_empty))
+    {
+        return Err(format!(
+            "the end column {after} is not after the column {first}"
+        ));
+    }
+    Ok(())
 }
 
 fn findings_phrase(count: usize) -> String {
