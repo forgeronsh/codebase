@@ -1,0 +1,5 @@
+# Named core-lib, so that it does not clash with the crate core.
+[package]
+name = "core-lib"
+version = "0.1.0"
+edition = "2024"

@@ -1,0 +1,7 @@
+# What napi-rs generates when it builds the binding, and the folders of the tools: never
+# committed, so never discovered.
+/crates/core-node/index.js
+/crates/core-node/index.d.ts
+*.node
+node_modules/
+target/
