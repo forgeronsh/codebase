@@ -1,5 +1,7 @@
 //! The domain of the project: the first module to replace with real code.
 
+pub mod adapter;
+
 /// Greets by name, or anyone when the name is blank.
 #[must_use]
 pub fn greet(name: &str) -> String {
