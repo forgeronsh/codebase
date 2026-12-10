@@ -182,7 +182,8 @@ pub enum AdapterError {
     Invalid {
         /// The adapter's name, as written.
         adapter: String,
-        /// The path of the field, such as `intentions.lint.fix`.
+        /// The path of the field, such as `intentions.lint.fix`, with an intention name that is
+        /// not a bare key quoted as TOML quotes it: `intentions."lint.x".fix`.
         field: String,
         /// What is wrong, and what to do.
         problem: String,
@@ -233,8 +234,12 @@ struct Document {
     intentions: BTreeMap<String, IntentionDocument>,
 }
 
+// `expecting` keeps the name of this type out of the parser's messages.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a table with `output` and `capabilities`"
+)]
 struct IntentionDocument {
     output: String,
     capabilities: Vec<String>,
@@ -256,8 +261,9 @@ impl Adapter {
     /// declared without its arguments, with empty arguments, or arguments without their
     /// capability.
     pub fn parse(source: &str) -> Result<Self, AdapterError> {
-        let document: Document =
-            toml::from_str(source).map_err(|error| AdapterError::Syntax(error.to_string()))?;
+        let document: Document = toml::from_str(source).map_err(|error| {
+            AdapterError::Syntax(shape_error(source).unwrap_or_else(|| error.to_string()))
+        })?;
         let invalid = |field: &str, problem: &str| AdapterError::Invalid {
             adapter: document.name.clone(),
             field: field.to_owned(),
@@ -283,9 +289,10 @@ impl Adapter {
             if name.trim().is_empty() {
                 return Err(invalid("intentions", "has an intention with a blank name"));
             }
+            let path = intention_path(&name);
             let output = OutputFormat::from_name(&written.output).ok_or_else(|| {
                 invalid(
-                    &format!("intentions.{name}.output"),
+                    &format!("{path}.output"),
                     &format!(
                         "has the unknown format `{}`: use one of {}",
                         written.output,
@@ -297,7 +304,7 @@ impl Adapter {
             for capability in &written.capabilities {
                 let known = Capability::from_name(capability).ok_or_else(|| {
                     invalid(
-                        &format!("intentions.{name}.capabilities"),
+                        &format!("{path}.capabilities"),
                         &format!(
                             "has the unknown capability `{capability}`: use one of {}",
                             quoted(Capability::ALL.iter().map(|known| known.as_str()))
@@ -310,7 +317,7 @@ impl Adapter {
                 (Capability::Check, &written.check),
                 (Capability::Fix, &written.fix),
             ] {
-                let field = format!("intentions.{name}.{capability}");
+                let field = format!("{path}.{capability}");
                 match (capabilities.contains(&capability), args.is_some()) {
                     (true, false) => {
                         return Err(invalid(
@@ -477,6 +484,74 @@ impl<'a> Granted<'a> {
     pub fn fix_args(&self) -> Option<&'a [String]> {
         self.intention.fix.as_deref()
     }
+}
+
+/// A message that names an intention, or the `intentions` table, written as something other
+/// than a table, which the parser reports by its position only. `None` when the text is not
+/// TOML or its intentions are tables, so the parser's own message stands.
+fn shape_error(source: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(source).ok()?;
+    let intentions = table.get("intentions")?;
+    let Some(intentions) = intentions.as_table() else {
+        return Some(format!(
+            "field `intentions` is {}, but it must be a table of intentions: \
+             add a table such as [intentions.lint]",
+            a_value(intentions)
+        ));
+    };
+    intentions.iter().find_map(|(name, value)| {
+        (!value.is_table()).then(|| {
+            let path = intention_path(name);
+            format!(
+                "field `{path}` is {}, but an intention must be a table: \
+                 write it as [{path}] with `output` and `capabilities`",
+                a_value(value)
+            )
+        })
+    })
+}
+
+/// The TOML type of a value, with its article, for a message.
+fn a_value(value: &toml::Value) -> String {
+    let kind = value.type_str();
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {kind}")
+}
+
+/// The path of an intention as TOML writes it, so that a name holding a dot does not read as
+/// a nested field.
+fn intention_path(name: &str) -> String {
+    format!("intentions.{}", toml_key(name))
+}
+
+/// A key as TOML writes it: bare when it can be, quoted and escaped otherwise.
+fn toml_key(key: &str) -> String {
+    let bare = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if bare {
+        return key.to_owned();
+    }
+    let mut quoted = String::with_capacity(key.len() + 2);
+    quoted.push('"');
+    for c in key.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn capabilities_phrase(capabilities: &[Capability]) -> String {
