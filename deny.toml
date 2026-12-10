@@ -1,9 +1,14 @@
-# What `cargo deny check licenses bans sources` accepts: no GPL, AGPL or LGPL.
+# What `cargo deny check` accepts: no yanked crate, no GPL, AGPL or LGPL.
 
 [graph]
 all-features = false
 
+[advisories]
+version = 2
+yanked = "deny"
+
 [licenses]
+version = 2
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -21,8 +26,12 @@ confidence-threshold = 0.9
 # The list is the policy, not an inventory: a licence no dependency uses yet is fine.
 unused-allowed-license = "allow"
 
+[licenses.private]
+# The workspace crates are not published.
+ignore = true
+
 [bans]
-multiple-versions = "allow"
+multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 

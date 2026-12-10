@@ -12,8 +12,8 @@ else
   cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
 if command -v cargo-deny >/dev/null 2>&1; then
-  cargo deny check licenses bans sources
+  cargo deny check advisories licenses bans sources
 else
-  echo "lint: cargo-deny is not installed, licences and sources not checked (CI checks them)"
+  echo "lint: cargo-deny is not installed, advisories, licences and sources not checked (CI checks them)"
 fi
 echo "lint: ok"
