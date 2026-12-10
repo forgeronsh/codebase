@@ -264,3 +264,67 @@ fn a_git_location_set_by_the_caller_does_not_list_another_repository() {
         assert_eq!(projects(&stdout), polyglot_projects(), "{name}: {stdout}");
     }
 }
+
+/// The lines `codebase config` prints for an intention's routing, in order.
+fn routing_lines(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("lint default ") || line.starts_with("lint exception "))
+        .collect()
+}
+
+#[test]
+fn shows_the_defaults_and_the_exceptions_of_an_intention() {
+    let root = polyglot("routing");
+    let output = config(&root);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert_eq!(
+        routing_lines(&stdout),
+        [
+            "lint default rust: clippy (clippy)",
+            "lint default typescript: oxlint (oxlint)",
+            "lint exception packages/ui typescript: biome (biome)",
+        ],
+        "{stdout}"
+    );
+    // The projects are still listed.
+    assert_eq!(projects(&stdout), polyglot_projects(), "{stdout}");
+}
+
+#[test]
+fn an_intention_named_with_an_adapter_alone_prints_as_before() {
+    let root = polyglot("routing-alone");
+    fs::write(
+        root.join(".codebase/config.toml"),
+        "[intentions.lint]\nadapter = \"biome\"\n",
+    )
+    .unwrap();
+    let output = config(&root);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(stdout.contains("\nlint: biome (biome)\n"), "{stdout}");
+    assert!(routing_lines(&stdout).is_empty(), "{stdout}");
+}
+
+#[test]
+fn a_language_the_adapter_does_not_declare_fails_with_the_config_file_and_line() {
+    let root = polyglot("routing-undeclared");
+    fs::write(
+        root.join(".codebase/config.toml"),
+        "[intentions.lint.default]\nrust = \"clippy\"\ntypescript = \"clippy\"\n",
+    )
+    .unwrap();
+    let output = config(&root);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
+    let path = root.join(".codebase").join("config.toml");
+    assert!(
+        stderr.contains(&format!("{}:3: ", path.display())),
+        "{stderr} does not name {}:3",
+        path.display()
+    );
+    assert!(stderr.contains("`typescript`"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

@@ -3,9 +3,11 @@
 pub mod adapter;
 pub mod config;
 pub mod diagnostics;
+pub mod filetype;
 pub mod hook;
 pub mod output;
 pub mod project;
+pub mod routing;
 mod toml_path;
 
 /// Greets by name, or anyone when the name is blank.
