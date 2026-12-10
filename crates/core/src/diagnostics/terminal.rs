@@ -6,7 +6,9 @@
 //! never the only carrier of meaning: without it the text is the same, escapes removed. Every
 //! symbol is one cell wide; source text is measured with its Unicode cell widths (a tab counts as
 //! four cells), so that carets land under the cause. Text from providers and files never reaches
-//! the terminal raw: control characters are replaced, so a scanned file cannot send an escape.
+//! the terminal raw: control characters are replaced, so a scanned file cannot send an escape, and
+//! bidi controls are shown as their code (`<U+202E>`), so a line never reads in an order other
+//! than its bytes ("trojan source", CB-36).
 //!
 //! A warning is shown as a warning in every view, never as a failure: only errors fail (CB-35).
 
@@ -221,26 +223,28 @@ impl Painter {
         }
     }
 
-    /// Text from a provider or a file, on one line: line breaks and tabs become spaces, and any
-    /// other control character a visible replacement, so that no escape sequence reaches the
-    /// terminal and a finding stays on its lines.
+    /// Text from a provider or a file, on one line: line breaks and tabs become spaces, any other
+    /// control character a visible replacement, and a bidi control its code, so that no escape
+    /// sequence reaches the terminal, a finding stays on its lines and reads in byte order.
     fn text(&self, text: &str) -> String {
         text.chars()
             .map(|c| match c {
                 '\t' | '\n' | '\r' => " ".to_owned(),
                 c if c.is_control() => self.replacement().to_owned(),
+                c if is_bidi(c) => code(c),
                 c => c.to_string(),
             })
             .collect()
     }
 
-    /// A line of a file: tabs take [`TAB`] cells, and other control characters a replacement of
-    /// one cell, the widths [`cells`] counts.
+    /// A line of a file: tabs take [`TAB`] cells, other control characters a replacement of one
+    /// cell, and bidi controls their code, the widths [`cells`] counts.
     fn excerpt_text(&self, text: &str) -> String {
         text.chars()
             .map(|c| match c {
                 '\t' => " ".repeat(TAB),
                 c if c.is_control() => self.replacement().to_owned(),
+                c if is_bidi(c) => code(c),
                 c => c.to_string(),
             })
             .collect()
@@ -528,12 +532,28 @@ fn digits(number: u32) -> usize {
     number.to_string().len()
 }
 
+/// The bidi controls: the marks, embeddings, overrides and isolates that change the order in which
+/// a line is drawn. Other format characters (joiners in emoji sequences) do not reorder text.
+const fn is_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// A character shown as its code point, in ASCII: `<U+202E>`.
+fn code(c: char) -> String {
+    format!("<U+{:04X}>", u32::from(c))
+}
+
 /// The cells a character of a file takes once shown: a tab [`TAB`], a control character the one of
-/// its replacement, a wide character (CJK) two, a combining mark none.
+/// its replacement, a bidi control those of its code, a wide character (CJK) two, a combining mark
+/// none.
 fn cells(c: char) -> usize {
     match c {
         '\t' => TAB,
         c if c.is_control() => 1,
+        c if is_bidi(c) => code(c).len(),
         c => UnicodeWidthChar::width(c).unwrap_or(0),
     }
 }
