@@ -309,6 +309,7 @@ fn paths_outside_the_root_are_refused() {
         "src\\a.txt",
         "C:/a.txt",
         "a.txt/",
+        "a\0b.txt",
     ] {
         let reason = malformed(
             OutputFormat::Lines,
@@ -487,6 +488,8 @@ fn sarif_paths_outside_the_root_are_refused() {
         "src\\\\a.txt",
         "C:/a.txt",
         "a.txt/",
+        "src%00a.txt",
+        "src\0a.txt",
     ] {
         for result in [
             sarif_result(uri, REGION, None),
