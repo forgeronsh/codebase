@@ -5,7 +5,3 @@ config:
   MD013: false
   MD033: false
   MD041: false
-# The spike reports are French records, kept as written.
-ignores:
-  - research/spikes/*/**
-  - research/spikes/BRIEF.md

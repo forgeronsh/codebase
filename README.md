@@ -15,9 +15,6 @@
 </p>
 
 <p align="center">
-  <a href="docs/white-paper.md">White paper</a> ·
-  <a href="docs/README.md">Docs</a> ·
-  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
@@ -26,7 +23,7 @@
 
 Codebase is the one command a repository's work goes through: `codebase install`, `codebase lint`, `codebase format`, `codebase secrets`, `codebase workflow`, `codebase release`. It runs no tool itself. Each intention goes to an interchangeable provider (Prettier or Biome, proto or mise, Copier, turbo or moon, Renovate…) through an adapter that declares what it can and cannot do, and every result comes back in one shape, for a person in the terminal and as JSON for an agent. Hooks are plain executables that intercept inputs and results; the generic files live in `.codebase/`. The forge is treated as infrastructure, so that a repository can move off GitHub. Codebase is built for teams of agents working in parallel, where the time spent preparing worktrees, installing tools and redoing the same checks in several places is the cost to remove. It is an engine, not a set of tools: its own tools may come later as providers, and become defaults once validated.
 
-Status: design. The thesis is in the [white paper](docs/white-paper.md), the layout in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Status: design. The repository holds code only: the product, its architecture, the decisions, the spikes and the plan are Linear documents and issues of team `CB` (workspace `forgeronsh`).
 
 ## Getting started
 

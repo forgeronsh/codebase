@@ -13,7 +13,8 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 
 ## Where things are
 
-- `docs/` the white paper, the architecture and the rest of the documentation.
+- No `docs/` and no reports: every record of the work (product, architecture, research, spike reports, decisions, plans) is a Linear document or issue of team `CB`, never a file in git (Nanofactory NF-45).
+- `crates/` the Cargo workspace (see Rust below).
 - `.prototools` the pinned versions of the tools (proto); `scripts/setup` installs them and the git hooks.
 - `scripts/lint`, `scripts/test`, `scripts/build` the steps of the CI; `scripts/check` runs them all; `scripts/banner.py` redraws `assets/banner.svg` and `assets/banner.png`.
 - `.copier-answers.yml` the answers this repository was made from (`forgeronsh/template`, Copier). `copier update` brings the template's later versions; never edit the file by hand (skill `template`).
