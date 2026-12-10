@@ -1,6 +1,9 @@
 //! The diagnostics family as SARIF 2.1.0: every document validates against the schema, and reads
 //! back to the diagnostics it was made from.
 
+// The helpers are test code too: the lints that allow unwrap in tests see them through this.
+#![cfg(test)]
+
 use std::num::NonZeroU32;
 
 use codebase_core::diagnostics::sarif::{from_sarif, to_sarif};
@@ -16,18 +19,23 @@ fn n(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).unwrap()
 }
 
-/// Panics with every schema error when the document does not validate.
-fn assert_valid(document: &str) {
+/// What the vendored schema says is wrong with the document; empty when it is valid SARIF.
+fn schema_errors(document: &str) -> Vec<String> {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let validator = jsonschema::draft4::options()
         .should_validate_formats(true)
         .build(&schema)
         .unwrap();
     let instance: Value = serde_json::from_str(document).unwrap();
-    let errors: Vec<String> = validator
+    validator
         .iter_errors(&instance)
         .map(|error| format!("{} at {}", error, error.instance_path()))
-        .collect();
+        .collect()
+}
+
+/// Panics with every schema error when the document does not validate.
+fn assert_valid(document: &str) {
+    let errors = schema_errors(document);
     assert!(
         errors.is_empty(),
         "not valid SARIF 2.1.0:\n{}\n{document}",
@@ -215,4 +223,26 @@ fn a_document_that_is_not_sarif_is_refused() {
     assert!(from_sarif("{}").is_err());
     assert!(from_sarif(r#"{"version":"2.0.0","runs":[]}"#).is_err());
     assert!(from_sarif("not json").is_err());
+}
+
+// `uri-reference` is a format of draft 6 and later: under this draft-04 schema it is not checked,
+// so the writer's percent-encoding of paths is tested by reading back, not by the schema.
+#[test]
+fn the_validation_refuses_what_the_schema_refuses() {
+    let log = |result: &str| {
+        format!(
+            r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"t"}}}},"results":[{result}]}}]}}"#
+        )
+    };
+    let refused = [
+        log(
+            r#"{"message":{"text":"m"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.rs"},"region":{"startLine":0}}}]}"#,
+        ),
+        log(r#"{"message":{"text":"m"},"fixes":[{"artifactChanges":[]}]}"#),
+        log(r#"{"message":{"text":"m"},"level":"fatal"}"#),
+        log(r#"{"ruleId":"r"}"#),
+    ];
+    for document in refused {
+        assert!(!schema_errors(&document).is_empty(), "accepted: {document}");
+    }
 }
