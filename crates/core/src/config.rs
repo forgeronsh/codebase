@@ -189,6 +189,9 @@ struct LimitsDocument {
     output_mib: Option<Spanned<toml::Value>>,
 }
 
+/// The adapter name written for each language, with the lines of both.
+type AdapterPerLanguage = BTreeMap<Spanned<String>, Spanned<String>>;
+
 // `expecting` keeps the name of this type out of the parser's messages.
 #[derive(Deserialize)]
 #[serde(
@@ -199,9 +202,9 @@ struct IntentionDocument {
     #[serde(default)]
     adapter: Option<Spanned<String>>,
     #[serde(default)]
-    default: Option<BTreeMap<Spanned<String>, Spanned<String>>>,
+    default: Option<AdapterPerLanguage>,
     #[serde(default)]
-    folders: Option<BTreeMap<Spanned<String>, BTreeMap<Spanned<String>, Spanned<String>>>>,
+    folders: Option<BTreeMap<Spanned<String>, AdapterPerLanguage>>,
 }
 
 impl Config {
