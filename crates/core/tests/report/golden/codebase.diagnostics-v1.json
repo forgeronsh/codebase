@@ -1,0 +1,152 @@
+{
+  "$": [
+    "object"
+  ],
+  "diagnostics": [
+    "array"
+  ],
+  "diagnostics[]": [
+    "object"
+  ],
+  "diagnostics[].fix": [
+    "null",
+    "object"
+  ],
+  "diagnostics[].fix.edits": [
+    "array"
+  ],
+  "diagnostics[].fix.edits[]": [
+    "object"
+  ],
+  "diagnostics[].fix.edits[].column": [
+    "null",
+    "number"
+  ],
+  "diagnostics[].fix.edits[].end_column": [
+    "null",
+    "number"
+  ],
+  "diagnostics[].fix.edits[].end_line": [
+    "number"
+  ],
+  "diagnostics[].fix.edits[].line": [
+    "number"
+  ],
+  "diagnostics[].fix.edits[].path": [
+    "string"
+  ],
+  "diagnostics[].fix.edits[].text": [
+    "string"
+  ],
+  "diagnostics[].fix.safe": [
+    "bool"
+  ],
+  "diagnostics[].fix.summary": [
+    "null",
+    "string"
+  ],
+  "diagnostics[].id": [
+    "string"
+  ],
+  "diagnostics[].location": [
+    "null",
+    "object"
+  ],
+  "diagnostics[].location.column": [
+    "null",
+    "number"
+  ],
+  "diagnostics[].location.end_column": [
+    "null",
+    "number"
+  ],
+  "diagnostics[].location.end_line": [
+    "null",
+    "number"
+  ],
+  "diagnostics[].location.line": [
+    "null",
+    "number"
+  ],
+  "diagnostics[].location.path": [
+    "string"
+  ],
+  "diagnostics[].message": [
+    "string"
+  ],
+  "diagnostics[].provider": [
+    "string"
+  ],
+  "diagnostics[].rule": [
+    "string"
+  ],
+  "diagnostics[].severity": [
+    "string"
+  ],
+  "exit": [
+    "number"
+  ],
+  "next": [
+    "array"
+  ],
+  "next[]": [
+    "string"
+  ],
+  "ok": [
+    "bool"
+  ],
+  "schema": [
+    "string"
+  ],
+  "summary": [
+    "object"
+  ],
+  "summary.duration_ms": [
+    "number"
+  ],
+  "summary.errors": [
+    "number"
+  ],
+  "summary.files_checked": [
+    "number"
+  ],
+  "summary.files_with_findings": [
+    "number"
+  ],
+  "summary.fixable": [
+    "object"
+  ],
+  "summary.fixable.safe": [
+    "number"
+  ],
+  "summary.fixable.unsafe": [
+    "number"
+  ],
+  "summary.infos": [
+    "number"
+  ],
+  "summary.providers": [
+    "array"
+  ],
+  "summary.providers[]": [
+    "object"
+  ],
+  "summary.providers[].findings": [
+    "number"
+  ],
+  "summary.providers[].name": [
+    "string"
+  ],
+  "summary.warnings": [
+    "number"
+  ],
+  "tool": [
+    "object"
+  ],
+  "tool.name": [
+    "string"
+  ],
+  "tool.version": [
+    "string"
+  ]
+}

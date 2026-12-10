@@ -1,0 +1,12 @@
+---
+source: crates/core/tests/report/main.rs
+expression: "streams(&checked(&fixture(), Mode::Quiet, PLAIN))"
+---
+--- stdout
+packages/api/src/handler.ts:42:9: error[eqeqeq] use `===` instead of `==` (oxlint)
+packages/api/src/log.ts:2:3: warning[no-console] unexpected console statement (oxlint)
+packages/api/src/user.ts:9:8: warning[noUnusedVariables] `name` is declared but never used (biome)
+tools/build.py: warning[D100] missing docstring in public module (ruff)
+tools/build.py:120:8: error[F401] `os` imported but unused (ruff)
+error[configuration] the rule `noVar` is unknown (biome)
+--- stderr

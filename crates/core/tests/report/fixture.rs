@@ -1,5 +1,5 @@
 //! One result that holds every case the views must show: errors and warnings, a safe and an
-//! unsafe fix, a finding without position, one with a file and no region, a tab before the cause,
+//! unsafe fix, a fix without description, a finding without position, one with a file and no region, a tab before the cause,
 //! and excerpts whose line numbers take one, two and three digits.
 
 use std::num::NonZeroU32;
@@ -30,11 +30,16 @@ const BUILD: &str = "tools/build.py";
 
 pub fn fixture() -> Report {
     let loose_equality = Region::line(n(42)).columns(n(9), n(11));
-    let unused = Region::line(n(9)).columns(n(9), n(13));
+    let unused = Region::line(n(9)).columns(n(8), n(12));
     let diagnostics = vec![
         // Given out of order: the views sort by path, then position.
+        // A fix with no description, whose edit names a whole line: the nulls of the document.
         Diagnostic::new("ruff", "F401", Severity::Error, "`os` imported but unused")
-            .at(Location::file(BUILD).region(Region::line(n(120)).columns(n(8), n(10)))),
+            .at(Location::file(BUILD).region(Region::line(n(120)).columns(n(8), n(10))))
+            .with_fix(Fix::new(
+                Safety::Unsafe,
+                Edit::new(BUILD, Region::line(n(120)), ""),
+            )),
         Diagnostic::new(
             "oxlint",
             "eqeqeq",

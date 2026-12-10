@@ -28,7 +28,7 @@ fn is_gutter_mark(c: char) -> bool {
 ///
 /// After an arrow line (`-->` at column `a`), every line of the diagnostic up to the next blank
 /// line has its gutter mark (`│`, `|` or `=`) at column `a + 1`, with only spaces or a line
-/// number before it; the lines of a mini-diff (`- ` or `+ ` after the indent) are the exception.
+/// number before it; the lines of a mini-diff (`-` or `+` after the indent) are the exception.
 pub fn layout_errors(text: &str) -> Vec<String> {
     let mut errors = Vec::new();
     let lines: Vec<Vec<char>> = text.lines().map(|line| line.chars().collect()).collect();
@@ -58,7 +58,7 @@ pub fn layout_errors(text: &str) -> Vec<String> {
         let Some(column) = gutter else {
             continue;
         };
-        if trimmed.starts_with("- ") || trimmed.starts_with("+ ") {
+        if trimmed.starts_with('-') || trimmed.starts_with('+') {
             continue;
         }
         let aligned = line.get(column).copied().is_some_and(is_gutter_mark)
