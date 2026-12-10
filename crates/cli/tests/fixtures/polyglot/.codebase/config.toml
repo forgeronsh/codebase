@@ -1,1 +1,8 @@
-# The fixture binds no intention: it serves to discover projects.
+# The default adapter of each language, and an exception for packages/ui, which Biome lints:
+# the file type, not the project's language, picks the provider.
+[intentions.lint.default]
+rust = "clippy"
+typescript = "oxlint"
+
+[intentions.lint.folders."packages/ui"]
+typescript = "biome"
