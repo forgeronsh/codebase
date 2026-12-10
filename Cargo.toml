@@ -21,6 +21,9 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse", "ser
 # Dev-dependency of codebase-core: validates its SARIF output against the vendored 2.1.0 schema
 # (draft-04). No default features: no network, no file resolving of remote references.
 jsonschema = { version = "=0.65.0", default-features = false }
+# Dev-dependency of codebase-core: the snapshots of the diagnostics views, written by the code and
+# reviewed with `cargo insta review`. No default features: no terminal colours in its own output.
+insta = { version = "=1.49.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
