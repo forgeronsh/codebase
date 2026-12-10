@@ -1,0 +1,2 @@
+[intentions.lint]
+adapter = "lines-standin"

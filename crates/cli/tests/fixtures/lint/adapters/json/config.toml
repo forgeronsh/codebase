@@ -1,0 +1,2 @@
+[intentions.lint]
+adapter = "json-standin"
