@@ -1,7 +1,10 @@
 //! Diagnostics as a SARIF 2.1.0 log: one run per provider, in order of first appearance.
 //!
 //! The writer emits only what the schema accepts: lines and columns are non-zero by type, a fix
-//! has at least one edit by type, and paths are percent-encoded into URI references. Columns are
+//! has at least one edit by type, and paths are percent-encoded into URI references. A path with
+//! a `.` or `..` segment is refused, written or read: a reader resolves such a URI against the root
+//! to a file outside it, or to the root itself, and encoding the dots as `%2E` would not stop it,
+//! since RFC 3986 makes the two the same. Columns are
 //! declared as Unicode code points (`columnKind`), the unit of [`Region`]. SARIF has no field for
 //! the safety of a fix: it is the `safety` property of the fix (`safe` or `unsafe`), and a fix
 //! read without it is unsafe, since nobody said otherwise.
@@ -44,6 +47,9 @@ pub enum SarifError {
     /// A URI whose percent-encoding does not decode to UTF-8.
     #[error("the URI {0:?} is not a percent-encoded UTF-8 path")]
     Uri(String),
+    /// A path with a `.` or `..` segment, which can name a file outside the root.
+    #[error("the path {0:?} has a `.` or `..` segment, which can name a file outside the root")]
+    DotSegment(String),
 }
 
 /// Writes the diagnostics as a SARIF 2.1.0 log, pretty-printed.
@@ -52,11 +58,12 @@ pub enum SarifError {
 /// their order. [`from_sarif`] therefore returns the diagnostics grouped by provider.
 ///
 /// # Errors
-/// [`SarifError::Write`] if serialisation fails, which these types do not cause.
+/// [`SarifError::DotSegment`] if a path has a `.` or `..` segment, and [`SarifError::Write`] if
+/// serialisation fails, which these types do not cause.
 pub fn to_sarif(diagnostics: &[Diagnostic]) -> Result<String, SarifError> {
     let mut runs: Vec<Run> = Vec::new();
     for diagnostic in diagnostics {
-        let result = write_result(diagnostic);
+        let result = write_result(diagnostic)?;
         match runs
             .iter_mut()
             .find(|run| run.tool.driver.name == diagnostic.provider)
@@ -104,22 +111,23 @@ pub fn from_sarif(text: &str) -> Result<Vec<Diagnostic>, SarifError> {
     Ok(diagnostics)
 }
 
-fn write_result(diagnostic: &Diagnostic) -> SarifResult {
-    let locations = diagnostic
-        .location
-        .as_ref()
-        .map(|location| SarifLocation {
+fn write_result(diagnostic: &Diagnostic) -> Result<SarifResult, SarifError> {
+    let locations = match &diagnostic.location {
+        Some(location) => vec![SarifLocation {
             physical_location: Some(PhysicalLocation {
                 artifact_location: ArtifactLocation {
-                    uri: encode_uri(&location.path),
+                    uri: encode_uri(&location.path)?,
                 },
                 region: location.region.map(write_region),
             }),
-        })
-        .into_iter()
-        .collect();
-    let fixes = diagnostic.fix.as_ref().map(write_fix).into_iter().collect();
-    SarifResult {
+        }],
+        None => Vec::new(),
+    };
+    let fixes = match &diagnostic.fix {
+        Some(fix) => vec![write_fix(fix)?],
+        None => Vec::new(),
+    };
+    Ok(SarifResult {
         rule_id: Some(diagnostic.rule.clone()),
         level: Some(match diagnostic.severity {
             Severity::Error => Level::Error,
@@ -131,7 +139,7 @@ fn write_result(diagnostic: &Diagnostic) -> SarifResult {
         },
         locations,
         fixes,
-    }
+    })
 }
 
 const fn write_region(region: Region) -> SarifRegion {
@@ -152,12 +160,12 @@ const fn read_region(region: &SarifRegion) -> Region {
     }
 }
 
-fn write_fix(fix: &Fix) -> SarifFix {
+fn write_fix(fix: &Fix) -> Result<SarifFix, SarifError> {
     // `artifactChanges` must hold unique items: one change per file, and a fix keeps the edits
     // of a file together, so consecutive grouping is enough.
     let mut changes: Vec<ArtifactChange> = Vec::new();
     for edit in &fix.edits {
-        let uri = encode_uri(&edit.path);
+        let uri = encode_uri(&edit.path)?;
         let replacement = Replacement {
             deleted_region: write_region(edit.region),
             inserted_content: Some(Content {
@@ -174,7 +182,7 @@ fn write_fix(fix: &Fix) -> SarifFix {
             }),
         }
     }
-    SarifFix {
+    Ok(SarifFix {
         description: fix.description.as_ref().map(|text| Message {
             text: Some(text.clone()),
         }),
@@ -185,7 +193,7 @@ fn write_fix(fix: &Fix) -> SarifFix {
                 Safety::Unsafe => SafetyName::Unsafe,
             }),
         }),
-    }
+    })
 }
 
 fn read_result(
@@ -258,7 +266,8 @@ fn read_fix(fix: SarifFix, run: usize, result: usize) -> Result<Fix, SarifError>
 /// Percent-encodes every byte but the unreserved characters of RFC 3986 and `/`, so that any
 /// path is a valid URI reference (no scheme read from `C:`, no fragment from `#`). A leading `/`
 /// is encoded too: `//host/x` would name a host, and `/x` a file outside the root.
-fn encode_uri(path: &str) -> String {
+fn encode_uri(path: &str) -> Result<String, SarifError> {
+    refuse_dot_segments(path)?;
     let mut uri = String::with_capacity(path.len());
     for (index, byte) in path.bytes().enumerate() {
         let slash_kept = byte == b'/' && index > 0;
@@ -268,7 +277,20 @@ fn encode_uri(path: &str) -> String {
             uri.push_str(&format!("%{byte:02X}"));
         }
     }
-    uri
+    Ok(uri)
+}
+
+/// Checked on the path, not the URI: `/` is never encoded but at the start, so the segments of
+/// the path are those of the URI, and a decoded `%2E` is a dot.
+fn refuse_dot_segments(path: &str) -> Result<(), SarifError> {
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        Err(SarifError::DotSegment(path.to_owned()))
+    } else {
+        Ok(())
+    }
 }
 
 fn decode_uri(uri: &str) -> Result<String, SarifError> {
@@ -284,7 +306,9 @@ fn decode_uri(uri: &str) -> Result<String, SarifError> {
             bytes.push(byte);
         }
     }
-    String::from_utf8(bytes).map_err(|_| invalid())
+    let path = String::from_utf8(bytes).map_err(|_| invalid())?;
+    refuse_dot_segments(&path)?;
+    Ok(path)
 }
 
 fn hex(digit: u8) -> Option<u8> {

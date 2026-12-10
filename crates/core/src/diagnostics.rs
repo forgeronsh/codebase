@@ -69,7 +69,8 @@ impl Region {
 /// Where a diagnostic is: a file, and a region of it when the provider gives one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
-    /// The file, relative to the root, with `/` separators.
+    /// The file, relative to the root, with `/` separators and no `.` or `..` segment (SARIF
+    /// refuses one).
     pub path: String,
     /// The span in the file; absent when the provider names only the file.
     pub region: Option<Region>,
@@ -105,7 +106,8 @@ pub enum Safety {
 /// One text edit: the region is replaced by the text (an empty region inserts it).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Edit {
-    /// The file to edit, relative to the root, with `/` separators.
+    /// The file to edit, relative to the root, with `/` separators and no `.` or `..` segment
+    /// (SARIF refuses one).
     pub path: String,
     /// What is replaced.
     pub region: Region,
