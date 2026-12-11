@@ -1,5 +1,5 @@
 # Changes here are overwritten by `copier update`: never edit this file by hand.
-_commit: v0.5.0
+_commit: v0.5.2
 _src_path: gh:forgeronsh/template
 description: Run the tasks of any repository with one command
 license: Apache-2.0
