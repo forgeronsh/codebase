@@ -1,0 +1,43 @@
+Using rustfmt config file /tmp/cb75/repo/rustfmt.toml for /tmp/cb75/repo/src/lib.rs
+Formatting /tmp/cb75/repo/src/formatted.rs
+Formatting /tmp/cb75/repo/src/lib.rs
+Formatting /tmp/cb75/repo/src/unformatted.rs
+Diff in /tmp/cb75/repo/src/unformatted.rs:1:
+-pub fn add(a:i32,b:i32)->i32{⏎
+-    a+b⏎
++pub fn add(a: i32, b: i32) -> i32 {⏎
++    a + b⏎
+ }⏎
+ ⏎
+ pub fn middle() -> &'static str {⏎
+Diff in /tmp/cb75/repo/src/unformatted.rs:15:
+ }⏎
+ ⏎
+ pub fn greet(name: &str) -> String {⏎
+-    format!("hello {}",name)⏎
++    format!("hello {}", name)⏎
+ }⏎
+ ⏎
+Spent 0.001 secs in the parsing phase, and 0.000 secs in the formatting phase
+Using rustfmt config file /tmp/cb75/repo/rustfmt.toml for /tmp/cb75/repo/src/formatted.rs
+Formatting /tmp/cb75/repo/src/formatted.rs
+Spent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase
+Using rustfmt config file /tmp/cb75/repo/rustfmt.toml for /tmp/cb75/repo/src/unformatted.rs
+Formatting /tmp/cb75/repo/src/unformatted.rs
+Diff in /tmp/cb75/repo/src/unformatted.rs:1:
+-pub fn add(a:i32,b:i32)->i32{⏎
+-    a+b⏎
++pub fn add(a: i32, b: i32) -> i32 {⏎
++    a + b⏎
+ }⏎
+ ⏎
+ pub fn middle() -> &'static str {⏎
+Diff in /tmp/cb75/repo/src/unformatted.rs:15:
+ }⏎
+ ⏎
+ pub fn greet(name: &str) -> String {⏎
+-    format!("hello {}",name)⏎
++    format!("hello {}", name)⏎
+ }⏎
+ ⏎
+Spent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase

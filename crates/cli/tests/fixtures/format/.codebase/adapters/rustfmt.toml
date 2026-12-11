@@ -1,0 +1,13 @@
+# rustfmt checks the files it is given and has no machine output: `--check` prints a text diff,
+# and `-v` makes it name every file it formatted, so that a file it skipped is told from a clean one.
+# The edition comes from the rustfmt.toml of the repository.
+name = "rustfmt"
+provider = "rustfmt"
+executable = "rustfmt"
+
+[intentions.format]
+output = "rustfmt-diff"
+capabilities = ["check", "files", "position"]
+scope = "files"
+check = ["--check", "-v", "--color", "never", "--", "{files}"]
+languages = ["rust"]

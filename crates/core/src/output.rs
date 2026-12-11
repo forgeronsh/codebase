@@ -37,10 +37,29 @@
 //!   A message with no rule and no span (a count of warnings) is not a finding; one with a span
 //!   and no rule is refused, and so is a level other than `warning`, `error`, `note`, `help` and
 //!   `failure-note`. Other `reason`s are no finding. It gives no number of files checked.
+//! - `rustfmt-diff`: the text `rustfmt --check -v --color never` prints, which has no machine
+//!   form: for each file it handles, `Using rustfmt config file ... for <file>` when there is a
+//!   configuration, `Formatting <file>` for the file and each module it declares (none for a
+//!   file it could not parse), `Diff in <file>:<line>:` followed by the lines of a hunk after a
+//!   space, `-` or `+`, and a closing `Spent ... secs in the formatting phase`. rustfmt writes
+//!   absolute paths, which are read against the root the provider was asked to work in
+//!   ([`Asked`]): a path outside it, or with a `..`, is refused. Every line must be one of
+//!   these, the output must end with a closing line, and every file that was asked for must have
+//!   been named by a `Formatting` line: rustfmt prints a syntax error on stderr and exits 1
+//!   with the diffs of the other files on stdout, so a file it skipped is told from a formatted
+//!   one only by that line. It prints one closed group per file it is given, so a run with fewer
+//!   closed groups than files asked for is refused: a cut at the end of a group is whole in its
+//!   own lines, and the file whose group is missing may have been named already, with no diff,
+//!   in the group of a module's parent. A file with at least one diff is one finding, whatever the number of
+//!   its hunks and however often it is printed (a module is printed with its parent and again
+//!   as a file of its own), on the first changed line of its first hunk, with the rule
+//!   [`FORMAT_RULE`] and severity error (CB-35: only an error fails a result, and a file that is
+//!   not formatted fails the check). Its files checked are the files that were asked for.
+//!   Captured from rustfmt 1.8.0 (Rust 1.93.0).
 //!
 //! Whatever the dialect, a finding's provider is the adapter's, not a name the output claims.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -105,8 +124,20 @@ pub enum OutputError {
     },
 }
 
+/// What the provider was asked, which a dialect may need to judge what it printed: a tool that
+/// prints absolute paths (rustfmt) is read against the root, and a tool that names every file it
+/// handled is read against the files it was given.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asked<'a> {
+    /// The root of the repository, resolved (no link in it), as the provider sees it.
+    pub root: &'a str,
+    /// The files given to the provider, relative to the root with `/` separators; empty when
+    /// it was given none.
+    pub files: &'a [String],
+}
+
 /// Reads what a provider printed on stdout, in the dialect its adapter declares, given how it
-/// ended.
+/// ended and what it was asked.
 ///
 /// # Errors
 ///
@@ -116,6 +147,7 @@ pub fn read(
     provider: &str,
     status: Status,
     stdout: &[u8],
+    asked: &Asked<'_>,
 ) -> Result<Findings, OutputError> {
     match status {
         Status::Exited(0 | 1) => {}
@@ -137,6 +169,7 @@ pub fn read(
         OutputFormat::CodebaseLines => read_lines(provider, text).map_err(malformed)?,
         OutputFormat::Sarif => read_sarif(provider, text).map_err(malformed)?,
         OutputFormat::CargoJson => read_cargo(provider, text).map_err(malformed)?,
+        OutputFormat::RustfmtDiff => read_rustfmt(provider, text, asked).map_err(malformed)?,
     };
     if status == Status::Exited(1) && findings.diagnostics.is_empty() {
         return Err(OutputError::FindingsMissing);
@@ -490,6 +523,222 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
     ))
 }
 
+/// The rule of a format finding: rustfmt names none, and the finding says only that the file is
+/// not as rustfmt writes it.
+pub const FORMAT_RULE: &str = "format";
+
+/// The severity of a format finding. rustfmt gives none; a file that is not formatted fails the
+/// check, and only an error fails a result (CB-35).
+const FORMAT_SEVERITY: Severity = Severity::Error;
+
+const RUSTFMT_FORMATTING: &str = "Formatting ";
+const RUSTFMT_DIFF: &str = "Diff in ";
+const RUSTFMT_CONFIG: &str = "Using rustfmt config file ";
+const RUSTFMT_SPENT: &str = "Spent ";
+const RUSTFMT_SPENT_END: &str = " secs in the formatting phase";
+
+/// What `rustfmt --check -v` printed about one file with a diff.
+struct Unformatted {
+    path: String,
+    /// The line of the first change, where the finding is; none until a hunk shows one.
+    line: Option<u32>,
+    /// The line each hunk starts at: a file printed again (as a module of another) repeats them.
+    hunks: BTreeSet<u32>,
+}
+
+/// The hunk being read: its lines are counted to find where its first change is.
+struct Hunk {
+    path_index: usize,
+    /// The line of the original file the next hunk line is on.
+    next_line: u32,
+    changed: bool,
+}
+
+/// Reads the output of `rustfmt --check -v --color never`: for each file it handles, in this
+/// order, `Using rustfmt config file ... for <file>` (when there is a configuration),
+/// `Formatting <file>` (the file and each module it declares, not at all for a file it could not
+/// parse), `Diff in <file>:<line>:` with the lines of each hunk after a space, `-` or `+`, and
+/// `Spent ... secs in the formatting phase` closing the group. rustfmt writes absolute paths.
+///
+/// Every line must be one of these, the output must end with a closing line, and every file
+/// that was asked for must have been named by a `Formatting` line, which is what tells a file
+/// rustfmt skipped (a syntax error is printed on stderr, with the diffs of the others on stdout)
+/// from a file it found formatted.
+fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Findings, String> {
+    let Some(body) = text.strip_suffix('\n') else {
+        return Err("the output does not end with a new line, so it may be cut short".to_owned());
+    };
+    let mut formatted: HashSet<String> = HashSet::new();
+    let mut unformatted: Vec<Unformatted> = Vec::new();
+    let mut hunk: Option<Hunk> = None;
+    let mut closed = false;
+    let mut groups = 0_usize;
+    for (index, line) in body.split('\n').enumerate() {
+        let number = index + 1;
+        let at = |reason: String| format!("line {number}: {reason}");
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(open) = &mut hunk
+            && let Some(first) = line.chars().next()
+            && matches!(first, ' ' | '-' | '+')
+        {
+            // A removed line is on `next_line`; an added one goes before it.
+            if first != ' '
+                && let Some(file) = unformatted.get_mut(open.path_index)
+                && file.line.is_none()
+            {
+                file.line = Some(open.next_line);
+            }
+            if first != '+' {
+                open.next_line = open.next_line.saturating_add(1);
+            }
+            open.changed |= first != ' ';
+            closed = false;
+            continue;
+        }
+        if let Some(open) = hunk.take()
+            && !open.changed
+        {
+            return Err(at("the previous diff changes no line".to_owned()));
+        }
+        if let Some(path) = line.strip_prefix(RUSTFMT_FORMATTING) {
+            let path = relative_path(path, asked.root).map_err(at)?;
+            formatted.insert(path);
+            closed = false;
+        } else if let Some(rest) = line.strip_prefix(RUSTFMT_DIFF) {
+            let (path, first) = rest
+                .strip_suffix(':')
+                .and_then(|rest| rest.rsplit_once(':'))
+                .ok_or_else(|| at(format!("`{line}` is not `Diff in <file>:<line>:`")))?;
+            let first: u32 = first
+                .parse()
+                .ok()
+                .filter(|first| *first > 0)
+                .ok_or_else(|| at(format!("the line `{first}` is not a line number")))?;
+            let path = relative_path(path, asked.root).map_err(at)?;
+            let path_index = match unformatted.iter().position(|file| file.path == path) {
+                Some(found) => found,
+                None => {
+                    unformatted.push(Unformatted {
+                        path,
+                        line: None,
+                        hunks: BTreeSet::new(),
+                    });
+                    unformatted.len() - 1
+                }
+            };
+            if let Some(file) = unformatted.get_mut(path_index) {
+                file.hunks.insert(first);
+            }
+            hunk = Some(Hunk {
+                path_index,
+                next_line: first,
+                changed: false,
+            });
+            closed = false;
+        } else if line.starts_with(RUSTFMT_CONFIG) {
+            closed = false;
+        } else if line.starts_with(RUSTFMT_SPENT) && line.ends_with(RUSTFMT_SPENT_END) {
+            closed = true;
+            groups = groups.saturating_add(1);
+        } else {
+            return Err(at(format!(
+                "`{}` is not a line of `rustfmt --check -v`",
+                line.chars().take(60).collect::<String>()
+            )));
+        }
+    }
+    if let Some(open) = hunk
+        && !open.changed
+    {
+        return Err("the last diff changes no line".to_owned());
+    }
+    if !closed {
+        return Err(
+            "no closing `Spent ... secs in the formatting phase` line ends the output, so it \
+             may be cut short"
+                .to_owned(),
+        );
+    }
+    if let Some(missing) = asked.files.iter().find(|file| !formatted.contains(*file)) {
+        return Err(format!(
+            "rustfmt printed no `Formatting` line for `{missing}`: it skipped the file (a syntax \
+             error, for one), so the file is not known to be formatted"
+        ));
+    }
+    // rustfmt prints one group per file it is given, a module included in the group of its parent
+    // and again in a group of its own when it is given too, and possibly under another
+    // configuration (the one of its folder). A group that never came would leave its file read
+    // from the parent's group, which may show no diff: so a run with fewer closed groups than
+    // files asked for is cut short, wherever the cut falls.
+    if !asked.files.is_empty() && groups != asked.files.len() {
+        return Err(format!(
+            "rustfmt closed {groups} groups for the {} files it was given, so the output may be \
+             cut short or a file skipped",
+            asked.files.len()
+        ));
+    }
+    let diagnostics = unformatted
+        .into_iter()
+        .map(|file| {
+            let region = file
+                .line
+                .and_then(NonZeroU32::new)
+                .map_or_else(|| Region::line(NonZeroU32::MIN), Region::line);
+            Diagnostic::new(
+                provider,
+                FORMAT_RULE,
+                FORMAT_SEVERITY,
+                format!(
+                    "the file is not formatted as rustfmt writes it ({})",
+                    if file.hunks.len() == 1 {
+                        "1 change".to_owned()
+                    } else {
+                        format!("{} changes", file.hunks.len())
+                    }
+                ),
+            )
+            .at(Location::file(file.path).region(region))
+        })
+        .collect();
+    Ok(Findings {
+        diagnostics,
+        files_checked: u32::try_from(asked.files.len()).unwrap_or(u32::MAX),
+    })
+}
+
+/// A path as rustfmt printed it, made relative to the root. On Windows both are read as
+/// Windows reads them: `\` as `/`, a `\\?\` prefix dropped, the case of a drive letter and of
+/// names ignored.
+fn relative_path(printed: &str, root: &str) -> Result<String, String> {
+    let printed_text = portable(printed);
+    let root_text = portable(root);
+    let root_text = root_text.trim_end_matches('/');
+    let rest = strip_root(&printed_text, root_text)
+        .ok_or_else(|| format!("the path `{printed}` is not under the root"))?;
+    check_path(rest).map_err(|reason| format!("{reason}, and so it is outside the root"))?;
+    Ok(rest.to_owned())
+}
+
+fn strip_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    let rest = if cfg!(windows) {
+        let head = path.get(..root.len())?;
+        head.eq_ignore_ascii_case(root)
+            .then(|| path.get(root.len()..))?
+    } else {
+        path.strip_prefix(root).map(Some)?
+    }?;
+    rest.strip_prefix('/')
+}
+
+fn portable(path: &str) -> String {
+    if cfg!(windows) {
+        let path = path.strip_prefix("\\\\?\\").unwrap_or(path);
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
 /// A region that can exist: it does not end before it starts, and a finding's region is not
 /// empty (an edit's may be: it inserts).
 pub(crate) fn check_region(region: Region, may_be_empty: bool) -> Result<(), String> {
@@ -585,5 +834,7 @@ pub(crate) fn check_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod rustfmt_tests;
 #[cfg(test)]
 mod tests;

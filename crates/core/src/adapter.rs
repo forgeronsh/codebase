@@ -217,6 +217,8 @@ pub enum OutputFormat {
     Sarif,
     /// Cargo's `--message-format=json`, as `cargo clippy` prints it: one JSON message per line.
     CargoJson,
+    /// The text diff that `rustfmt --check -v` prints for the files it would change.
+    RustfmtDiff,
 }
 
 impl OutputFormat {
@@ -228,17 +230,19 @@ impl OutputFormat {
             Self::CodebaseLines => "codebase-lines",
             Self::Sarif => "sarif",
             Self::CargoJson => "cargo-json",
+            Self::RustfmtDiff => "rustfmt-diff",
         }
     }
 }
 
 impl OutputFormat {
     /// Every dialect, in the order of the TOML vocabulary.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::CodebaseJson,
         Self::CodebaseLines,
         Self::Sarif,
         Self::CargoJson,
+        Self::RustfmtDiff,
     ];
 
     fn from_name(name: &str) -> Option<Self> {
