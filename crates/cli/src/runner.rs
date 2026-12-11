@@ -3,13 +3,31 @@
 //!
 //! On Unix the process starts in a process group of its own, and the whole group is stopped
 //! when the run ends, whatever the end: a child it left behind holding stdout open neither
-//! blocks the run nor outlives it. On Windows only the direct child is stopped; a run still
-//! returns at its timeout, since nothing waits for the pipes past it.
+//! blocks the run nor outlives it. On Linux a process that left the group is stopped too, as an
+//! orphan of Codebase, a child subreaper (decision CB-68). On Windows only the direct child is
+//! stopped; a run still returns at its timeout, since nothing waits for the pipes past it.
 
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
+mod orphans;
+
+/// Where a process that left the run's group is not looked for: the group stop is all there is.
+#[cfg(not(target_os = "linux"))]
+mod orphans {
+    use std::io;
+    use std::process::{Child, Command};
+
+    pub fn mark() {}
+    pub fn spawn(command: &mut Command) -> io::Result<Child> {
+        command.spawn()
+    }
+    pub fn untrack(_pid: u32) {}
+    pub fn stop() {}
+}
 
 /// How often the run looks whether the process exited.
 const POLL: Duration = Duration::from_millis(10);
@@ -112,11 +130,16 @@ pub fn run_with_input(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    orphans::mark();
     let started = Instant::now();
-    let mut child = command.spawn().map_err(RunError::Start)?;
+    let mut child = orphans::spawn(&mut command).map_err(RunError::Start)?;
     let result = feed(&mut child, input).and_then(|()| follow(&mut child, started, limits));
     stop(&mut child);
-    let code = child.wait().map_err(RunError::Io)?.code();
+    let waited = child.wait();
+    orphans::untrack(child.id());
+    // What the process left running outside its group became ours when its parent ended.
+    orphans::stop();
+    let code = waited.map_err(RunError::Io)?.code();
     let (stdout, stderr) = result?;
     Ok(Finished {
         code,

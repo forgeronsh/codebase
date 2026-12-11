@@ -8,8 +8,10 @@
 //! prints without end, `linger` prints its result and exits but leaves a child of its own that
 //! holds stdout open (its process id in `.linger.pid`), `escape` leaves such a child in its
 //! process group, then moves itself into the group of its parent and never ends (its own process
-//! id in `.escape.pid`; Unix only), `chatter` prints 1 MiB on stderr before its result.
-//! `--linger` is that child.
+//! id in `.escape.pid`; Unix only), `setsid` leaves a lingering child that moved to a session of
+//! its own, out of reach of the group (its process id in `.linger.pid`; Unix only) and never
+//! ends, `chatter` prints 1 MiB on stderr before its result. `--linger` is the lingering child,
+//! `--linger-setsid` the one that leaves its session.
 
 use std::fs;
 use std::io::{self, Write};
@@ -42,6 +44,7 @@ enum Behaviour {
     Flood,
     Linger,
     Escape,
+    Setsid,
     Chatter,
 }
 
@@ -75,6 +78,7 @@ fn behaviour(args: &[String]) -> Option<Behaviour> {
                 "flood" => Behaviour::Flood,
                 "linger" => Behaviour::Linger,
                 "escape" => Behaviour::Escape,
+                "setsid" => Behaviour::Setsid,
                 "chatter" => Behaviour::Chatter,
                 _ => return None,
             };
@@ -86,8 +90,10 @@ fn behaviour(args: &[String]) -> Option<Behaviour> {
 /// Runs a stand-in that prints its findings with `render`.
 pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--linger") {
-        return linger();
+    match args.first().map(String::as_str) {
+        Some("--linger") => return linger(),
+        Some("--linger-setsid") => return linger_in_own_session(),
+        _ => {}
     }
     let Some(behaviour) = behaviour(&args) else {
         eprintln!("usage: --check [--misbehave=<how>]");
@@ -151,7 +157,7 @@ pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
                 }
             }
         }
-        Behaviour::Linger => match spawn_lingering_child() {
+        Behaviour::Linger => match spawn_lingering_child("--linger") {
             Ok(()) => print(render(files, &findings).as_bytes()),
             Err(error) => {
                 eprintln!("cannot leave a child: {error}");
@@ -159,9 +165,16 @@ pub fn run(render: fn(u32, &[Finding]) -> String) -> ExitCode {
             }
         },
         Behaviour::Escape => {
-            let escaped = spawn_lingering_child().and_then(|()| escape());
+            let escaped = spawn_lingering_child("--linger").and_then(|()| escape());
             if let Err(error) = escaped {
                 eprintln!("cannot escape: {error}");
+                return ExitCode::from(2);
+            }
+            sleep_forever()
+        }
+        Behaviour::Setsid => {
+            if let Err(error) = spawn_lingering_child("--linger-setsid") {
+                eprintln!("cannot leave a child: {error}");
                 return ExitCode::from(2);
             }
             sleep_forever()
@@ -196,11 +209,11 @@ fn sleep_forever() -> ! {
     }
 }
 
-/// Starts this program again as `--linger`, holding the same stdout, and waits until it wrote
-/// its process id, so that a test always finds it.
-fn spawn_lingering_child() -> io::Result<()> {
+/// Starts this program again as `flag` (`--linger` or `--linger-setsid`), holding the same
+/// stdout, and waits until it wrote its process id, so that a test always finds it.
+fn spawn_lingering_child(flag: &str) -> io::Result<()> {
     Command::new(std::env::current_exe()?)
-        .arg("--linger")
+        .arg(flag)
         .stdin(Stdio::null())
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -223,6 +236,23 @@ fn linger() -> ExitCode {
         return ExitCode::from(2);
     }
     sleep_forever()
+}
+
+/// The lingering child that first leaves the session, and so the process group, of the stand-in:
+/// nothing that stops a group reaches it, and when the stand-in ends it has no parent left.
+#[cfg(unix)]
+fn linger_in_own_session() -> ExitCode {
+    if let Err(error) = rustix::process::setsid() {
+        eprintln!("cannot leave the session: {error}");
+        return ExitCode::from(2);
+    }
+    linger()
+}
+
+#[cfg(not(unix))]
+fn linger_in_own_session() -> ExitCode {
+    eprintln!("sessions are Unix only");
+    ExitCode::from(2)
 }
 
 /// Moves this process into the process group of its parent, leaving its own group to the child
