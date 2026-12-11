@@ -1263,7 +1263,13 @@ fn a_cargo_path_with_the_separator_of_windows_is_read_only_on_windows() {
         cargo_malformed(&output);
     }
     // Wherever it runs, a path that leaves the root is refused, whatever its separator.
-    for outside in ["..\\outside.rs", "C:\\Windows\\x.rs", "\\\\?\\C:\\x.rs"] {
+    for outside in [
+        "..\\outside.rs",
+        "C:\\Windows\\x.rs",
+        "\\\\?\\C:\\x.rs",
+        "\\\\?\\UNC\\server\\share\\x.rs",
+        "\\\\server\\share\\x.rs",
+    ] {
         record["message"]["spans"][0]["file_name"] = serde_json::json!(outside);
         cargo_malformed(&cargo_output(&[record.to_string()]));
     }

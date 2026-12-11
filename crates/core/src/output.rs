@@ -40,7 +40,10 @@
 //!   On 101 the output is read only if it ends with a `build-finished` that says `success:
 //!   false` and holds at least one error, every error being a lint finding by the rule above;
 //!   anything else (a successful build, no error) is refused. On 0 and 1 the `build-finished`
-//!   must say `success: true`.
+//!   must say `success: true`. A 101 run read this way is not the whole workspace: cargo does
+//!   not compile the crates that depend on one whose lints are denied, so their failures (a
+//!   type error, a build script that fails) are not in the output, and the run fails with the
+//!   denied lints alone, never as a clean result (question CB-210).
 //!   A suggestion clippy or rustc makes is the finding's fix: the first `children` entry whose
 //!   spans carry a `suggested_replacement` gives one edit per such span, its text the
 //!   replacement, and its description the entry's message. The fix is safe only when every one
@@ -584,8 +587,7 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
         .iter()
         .find(|span| span.is_primary)
         .ok_or("the message has spans but none is primary, so it has no place")?;
-    let path = portable(&span.file_name);
-    check_path(&path)?;
+    let path = cargo_path(&span.file_name)?;
     let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
     let column =
         NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
@@ -604,6 +606,20 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
     };
     check_region(region, false)?;
     Ok(Some(diagnostic.at(Location::file(path).region(region))))
+}
+
+/// A path as cargo printed it, with `/` separators and checked. On Windows a `\` is read as `/`,
+/// but a path that starts with `\\` (`\\server\share`, `\\?\UNC\...`) names another
+/// machine and is refused before the separators are read.
+fn cargo_path(printed: &str) -> Result<String, String> {
+    if printed.starts_with("\\\\") {
+        return Err(format!(
+            "the path `{printed}` is absolute: paths are relative to the root"
+        ));
+    }
+    let path = portable(printed);
+    check_path(&path)?;
+    Ok(path)
 }
 
 /// Whether a code is one of rustc's error codes, `E` followed by digits, and not a lint's name.
@@ -648,8 +664,7 @@ fn cargo_fix(children: &[CargoChild]) -> Result<Option<Fix>, String> {
 }
 
 fn cargo_edit(span: &CargoSuggestion) -> Result<Edit, String> {
-    let path = portable(&span.file_name);
-    check_path(&path)?;
+    let path = cargo_path(&span.file_name)?;
     let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
     let column =
         NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
