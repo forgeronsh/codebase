@@ -139,7 +139,7 @@ struct SkippedJson<'a> {
     /// Relative to the root, with `/`; each invalid byte of a path that is not UTF-8 is written
     /// as U+FFFD.
     path: &'a str,
-    /// Why: `link`, `not_utf8` or `invalid_part`.
+    /// Why: `link`, `not_utf8`, `invalid_part` or `ignored` (`.codebase/ignore.toml`).
     reason: &'static str,
 }
 

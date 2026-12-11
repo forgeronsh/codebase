@@ -10,6 +10,7 @@ pub const LINT: Kind = Kind {
     command: "codebase lint",
     central_rules: true,
     sarif: true,
+    changed: false,
     unsafe_fixes: true,
     workspace_fix: true,
     max_passes: diagnose::MAX_FIX_PASSES,

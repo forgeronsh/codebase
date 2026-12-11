@@ -68,6 +68,12 @@ The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the t
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
+### Only the files changed since a base
+
+`codebase format --changed` (with `--check` or `--fix`) keeps, among the files git does not ignore, those that changed since a base, and nothing else is checked or fixed. By default the base is the merge base of `HEAD` and the default branch, so a change counts whether it is committed, staged or neither, and a new file git does not ignore counts too; what the default branch gained since the branch left it does not. The default branch is the one `origin/HEAD` points at, else `main` or `master` (local, then on `origin`). `--base REF` names another branch, tag or commit in its place, and the changes are again those since its merge base with `HEAD`: `--base HEAD` keeps only what is not committed yet.
+
+A file the change deleted is not given to the provider, and a run where nothing else changed checks no file and exits `0`. With no default branch git can name, or with a base git does not know, the run gives no result, with exit code `2` and the name of the base; `--base` without `--changed`, or without a value, is refused the same way. The option is the format scope of CB-81: `codebase lint` does not take it.
+
 ## Lint Rust with clippy
 
 `codebase lint` runs clippy through cargo, once for the whole workspace, and reads cargo's JSON (`output = "cargo-json"`). The adapter passes clippy's own flags, and Codebase does not rewrite them. With `-D warnings`, every finding is an error and fails the lint (exit code `1`), as `cargo clippy -- -D warnings` fails:
@@ -124,6 +130,28 @@ A file-scoped tool (`scope = "files"`) gets only the files of the selection, and
 One pass may not be enough (a tool's first pass can uncover what a second removes), so the fix is repeated while a pass changes a file of the selection, at most five times. The run says how many passes it made, the last one being the one that changed nothing: `fix: 2 passes` in the terminal and `fix_passes` in the JSON document (`0` when no fix ran; an addition within `codebase.diagnostics/v1`, see [`json.rs`](crates/core/src/diagnostics/json.rs)). `codebase format --fix` makes one pass.
 
 Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
+
+## Leave files out of an intention
+
+By default every file git lists (tracked, or not tracked and not ignored) goes to the intentions. A repository that tracks files on purpose that an intention would refuse, such as a deliberately unformatted test fixture or vendored code, leaves them out in `.codebase/ignore.toml`, one section per intention:
+
+```toml
+# .codebase/ignore.toml
+[all]                                   # every intention
+paths = ["vendor/"]
+
+[format]
+paths = ["tests/fixtures/**/unformatted.rs"]
+
+[lint]
+paths = []
+```
+
+- The sections are `all`, `format` and `lint`. Another section, another field, or `paths` that is not a list of strings is refused, with the line, so that a typo does not leave files in. The file is optional: without it, nothing changes.
+- `paths` are patterns as in a `.gitignore` at the root of the repository: a folder ends with `/`, `!` brings a path back, a later pattern wins. As in git, a path cannot come back when a folder that holds it is left out. An empty line, or a line that starts with `#`, is not a pattern. The repository's own `.gitignore` is not read here: git ignores those files already.
+- An intention leaves out the patterns of `[all]` and of its own section. What `[format]` leaves out, `lint` still checks, and the reverse.
+- A file left out is not an error and not silent: it is listed in `skipped` with the reason `ignored` (`skipped, ignored: 2 files` in the terminal), and, when the files are routed to tools, `files_checked` does not count it.
+- A tool that runs on the whole workspace with no file list still runs on all of it; the findings it gives in a file left out are dropped from the result, and `files_checked` is what the tool reports.
 
 ## Documentation
 
