@@ -732,3 +732,26 @@ fn a_file_scoped_adapter_named_alone_without_languages_is_refused() {
     assert!(run.stderr.contains("languages"), "{run:?}");
     assert!(repo.runs().is_empty());
 }
+
+#[test]
+fn an_after_hook_finding_on_an_uncovered_file_is_kept_and_the_file_stays_uncovered() {
+    let mut repo = Repo::new("hook-on-uncovered");
+    repo.after_hook("add:README.md");
+    let document = repo.lint(&["--json"]).document();
+    // Routes do not apply to hooks (decision CB-71): the finding on the markdown file is kept
+    // although no provider covers markdown...
+    let found = findings(&document);
+    assert!(
+        found.iter().any(|(_, _, path)| path == "README.md"),
+        "{found:?}"
+    );
+    // ...and both facts are true, so the file is still listed.
+    assert!(
+        document["uncovered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "README.md" && file["file_type"] == "markdown"),
+        "{document}"
+    );
+}
