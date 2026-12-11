@@ -93,6 +93,12 @@ enum SecretsError {
          missed: use a newer git"
     )]
     NoRemergeDiff,
+    #[error(
+        "the scope holds the octopus merge `{0}` (three parents or more): git does not show what \
+         such a merge changed (`--remerge-diff` skips it), so a secret that only the merge brings \
+         would be missed: scan a range that leaves it out, and check that merge by hand"
+    )]
+    Octopus(String),
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error("the staged files cannot be listed with git: {0}")]
@@ -413,6 +419,12 @@ fn commits_scan(
     .lines()
     .map(str::to_owned)
     .collect();
+    if !merges.is_empty() {
+        let printed = git(root, places, &["rev-list", "--min-parents=3", revisions])?;
+        if let Some(octopus) = String::from_utf8_lossy(&printed).lines().next() {
+            return Err(SecretsError::Octopus(octopus.to_owned()));
+        }
+    }
     if !merges.is_empty()
         && git(root, places, &["log", "--remerge-diff", "-n", "0", "--all"]).is_err()
     {
@@ -446,8 +458,10 @@ fn holds_shallow_edge(
 }
 
 /// gitleaks names the file of a conflict a merge resolved `b/<path>`, as git's header of such a
-/// file confuses its reader. For a finding of a merge whose file is not in the merge but is
-/// without that prefix, the file is the one without it.
+/// file confuses its reader. For a finding of a merge named `b/<path>`, the file is `<path>` when
+/// the merge resolved a conflict in `<path>` and did not change a file named `b/<path>` itself. A
+/// merge that does both keeps the name gitleaks gave: the finding is still reported, with its
+/// commit.
 fn name_the_file_of_a_merge(
     root: &Path,
     places: &Locations,
@@ -464,20 +478,66 @@ fn name_the_file_of_a_merge(
     let Some(location) = finding.location.as_mut() else {
         return;
     };
-    let holds = |path: &str| {
-        git_output(
-            root,
-            places,
-            &["cat-file", "-e", &format!("{commit}:{path}")],
-        )
-        .is_ok_and(|output| output.status.success())
+    let Some(stripped) = location.path.strip_prefix("b/").map(str::to_owned) else {
+        return;
     };
-    if let Some(stripped) = location.path.strip_prefix("b/").map(str::to_owned)
-        && !holds(&location.path)
-        && holds(&stripped)
-    {
+    let Some(sections) = merge_sections(root, places, &commit) else {
+        return;
+    };
+    if sections.conflicted.contains(&stripped) && !sections.changed.contains(&location.path) {
         location.path = stripped;
     }
+}
+
+/// The files a merge changed against git's own automatic merge of its parents, and those of them
+/// where that automatic merge had a conflict, as `git show --remerge-diff` prints them.
+struct MergeSections {
+    changed: HashSet<String>,
+    conflicted: HashSet<String>,
+}
+
+fn merge_sections(root: &Path, places: &Locations, commit: &str) -> Option<MergeSections> {
+    let printed = git(
+        root,
+        places,
+        &[
+            "-c",
+            "core.quotepath=off",
+            "show",
+            "--remerge-diff",
+            "--format=",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            commit,
+        ],
+    )
+    .ok()?;
+    let text = String::from_utf8_lossy(&printed);
+    let mut sections = MergeSections {
+        changed: HashSet::new(),
+        conflicted: HashSet::new(),
+    };
+    let mut in_hunk = false;
+    let mut conflict = false;
+    for line in text.lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            conflict = false;
+        } else if in_hunk {
+            continue;
+        } else if line.starts_with("remerge CONFLICT") {
+            conflict = true;
+        } else if let Some(path) = line.strip_prefix("+++ b/") {
+            sections.changed.insert(path.to_owned());
+            if conflict {
+                sections.conflicted.insert(path.to_owned());
+            }
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+        }
+    }
+    Some(sections)
 }
 
 /// The limits of a provider: those of the repository's configuration when it has one, else the
