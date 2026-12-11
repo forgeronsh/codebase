@@ -26,8 +26,9 @@
 //! `scope` is the tool's own scope, separate from the intention's: a [`Scope::Workspace`] tool
 //! (the default) checks the whole workspace in one run and gets no file list, as
 //! `cargo clippy --workspace` does; a [`Scope::Files`] tool gets the files it is routed, all in
-//! one run, where the adapter puts the argument `{files}` in `check`. A file-scoped adapter
-//! declares the capability `files`, holds `{files}` once as a whole argument, and puts the
+//! one run (or, when the command line would pass the budget of the system, in as few batches as
+//! fit: the command, not the adapter, decides), where the adapter puts the argument `{files}` in
+//! `check`. A file-scoped adapter declares the capability `files`, holds `{files}` once as a whole argument, and puts the
 //! argument `--` right before it, so that a file named like an option is not read as one:
 //!
 //! ```toml

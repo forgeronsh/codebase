@@ -3,6 +3,7 @@
 //! their facets;
 //! `codebase lint` runs the lint provider; `codebase [name]` greets.
 
+mod batches;
 mod hooks;
 mod lint;
 mod repository;

@@ -2,6 +2,18 @@
   "$": [
     "object"
   ],
+  "batched": [
+    "array"
+  ],
+  "batched[]": [
+    "object"
+  ],
+  "batched[].adapter": [
+    "string"
+  ],
+  "batched[].batches": [
+    "integer"
+  ],
   "diagnostics": [
     "array"
   ],

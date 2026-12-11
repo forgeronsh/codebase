@@ -691,3 +691,46 @@ fn a_failure_message_reaches_the_terminal_without_controls() {
         .collect();
     assert!(raw.is_empty(), "{raw:?} in\n{}", rendered.stdout);
 }
+
+#[test]
+fn the_json_document_says_how_many_batches_a_provider_ran_and_is_empty_when_none_was_split() {
+    let report = Report::new("0.0.0", Vec::new())
+        .batched("ts-files", 3)
+        .batched("a-lint", 2);
+    let json: serde_json::Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+    let entries: Vec<(&str, u64)> = json["batched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["adapter"].as_str().unwrap(),
+                entry["batches"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(entries, [("a-lint", 2), ("ts-files", 3)]);
+    let json: serde_json::Value = serde_json::from_str(&to_json(&fixture()).unwrap()).unwrap();
+    assert_eq!(json["batched"], serde_json::json!([]));
+}
+
+#[test]
+fn a_split_run_is_not_a_failure_and_the_terminal_view_says_how_many_batches_it_took() {
+    let report = Report::new("0.0.0", Vec::new())
+        .files_checked(9)
+        .batched("ts-files", 3);
+    assert!(report.ok());
+    assert_eq!(report.exit_code(), 0);
+    for mode in [Mode::Normal, Mode::Quiet] {
+        let rendered = checked(&report, mode, PLAIN);
+        assert!(
+            rendered
+                .stdout
+                .contains("ts-files ran in 3 batches: its file list passed the command-line limit"),
+            "{mode:?}: {}",
+            rendered.stdout
+        );
+    }
+    let unsplit = checked(&fixture(), Mode::Normal, PLAIN);
+    assert!(!unsplit.stdout.contains("batches"), "{}", unsplit.stdout);
+}

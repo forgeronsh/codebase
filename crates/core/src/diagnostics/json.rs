@@ -79,6 +79,12 @@ struct Document<'a> {
     /// providers found: the `diagnostics` are the findings of those that ran, and the files of
     /// the failed provider were not checked by it.
     failed: Vec<FailedJson<'a>>,
+    /// The providers that ran in several batches because their file list passed the command-line
+    /// budget, by adapter name (CB-65). Added within v1; its empty value is an empty list, which
+    /// means every provider ran once, as in a document written before the key existed. It changes
+    /// neither `ok` nor `exit`. A tool whose check of a file depends on the others it is given
+    /// saw only its batch, so its findings can differ from those of a single run.
+    batched: Vec<BatchedJson<'a>>,
     next: Vec<&'a str>,
 }
 
@@ -97,6 +103,14 @@ struct FailedJson<'a> {
     /// Why: `not_found`, `start`, `timeout`, `output_limit`, `exit_code` or `unreadable`.
     reason: &'static str,
     message: &'a str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct BatchedJson<'a> {
+    /// The adapter that runs the provider.
+    adapter: &'a str,
+    /// How many runs it took, at least 2.
+    batches: u32,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -216,6 +230,14 @@ impl<'a> Document<'a> {
                     command: &failed.command,
                     reason: failed.reason,
                     message: &failed.message,
+                })
+                .collect(),
+            batched: report
+                .batched_ordered()
+                .into_iter()
+                .map(|batched| BatchedJson {
+                    adapter: &batched.adapter,
+                    batches: batched.batches,
                 })
                 .collect(),
             next: report

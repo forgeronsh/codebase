@@ -136,7 +136,7 @@ Discovery clears the variables that point git at a repository (`GIT_DIR`, `GIT_W
 
 ## Several providers in one lint
 
-A routed `codebase lint` lists the files git does not ignore (narrowed by the `before` hook, if any), routes them as above, runs each adapter that got at least one file exactly once, in name order, and merges what they found into one result: one document, one terminal view, one exit code. A repository with two Rust crates and three TypeScript projects costs one run of the Rust provider and one of the TypeScript provider, not five.
+A routed `codebase lint` lists the files git does not ignore (narrowed by the `before` hook, if any), routes them as above, runs each adapter that got at least one file once, in name order (more than once only when a file list passes the command-line budget, see below), and merges what they found into one result: one document, one terminal view, one exit code. A repository with two Rust crates and three TypeScript projects costs one run of the Rust provider and one of the TypeScript provider, not five.
 
 How many runs an adapter needs is its **tool scope**, declared per intention, separate from the intention's:
 
@@ -148,7 +148,7 @@ capabilities = ["check"]
 check = ["--message-format=json"]
 languages = ["rust"]
 
-# oxlint: one run with all its files
+# oxlint: one run with all its files (as few runs as fit the command line)
 [intentions.lint]
 output = "json"
 capabilities = ["check", "files"]
@@ -158,7 +158,17 @@ languages = ["typescript", "javascript"]
 ```
 
 - `scope = "workspace"` (the default) runs the provider at the root, once, with the `check` arguments and no file list. Its findings still count only on the files routed to it.
-- `scope = "files"` runs the provider at the root, once, with every file routed to it: the argument `{files}` is replaced by the paths, relative to the root, one argument each. The adapter must declare the capability `files`, hold `{files}` once as a whole argument, and put the argument `--` right before it, so that a file named like an option is never read as one. A file-scoped adapter named alone is routed too, and must declare `languages`: without them no file is routed to it, and lint is refused (exit `2`) rather than passing with nothing checked.
+- `scope = "files"` runs the provider at the root, once (see [Long file lists](#long-file-lists)), with every file routed to it: the argument `{files}` is replaced by the paths, relative to the root, one argument each. The adapter must declare the capability `files`, hold `{files}` once as a whole argument, and put the argument `--` right before it, so that a file named like an option is never read as one. A file-scoped adapter named alone is routed too, and must declare `languages`: without them no file is routed to it, and lint is refused (exit `2`) rather than passing with nothing checked.
+
+### Long file lists
+
+An operating system refuses a command line past its limit, and a file-scoped provider would then not start. So Codebase measures the command line it would build (the executable, the `check` arguments and the files, each argument counted with what the system adds to it) before it starts the provider. While it fits the budget, the run is the one run above. Past it, Codebase cuts the files, in path order, into consecutive batches that each fit, and runs the provider once per batch, one after the other, under the limits of a run (timeout, output limit) counted per batch. The findings and `files_checked` of the batches are merged into the provider's result, which is then the result of one provider as before.
+
+- The budget is a constant per system, set below what CI measured on that system: 2,000,000 bytes on Linux, 900,000 on macOS and 28,000 on Windows (and on any other system, the smallest of them). The measures and the runner images they come from are in `crates/cli/src/batches.rs`. A system that is not measured has never been tested, and takes the smallest budget.
+- A batch that fails (it cannot start, runs past the timeout, prints more than the output limit, ends with another exit code than 0 or 1, or prints what cannot be read) is the failure of its provider, as above: the findings of its earlier batches are not kept, since the provider did not check everything it was routed.
+- A single file whose command line alone passes the budget, because of its path, is a failure of the provider, `start`, and its message names the file.
+- A tool whose check of one file depends on the others it is given (a type-aware or cross-file rule) sees only its batch, so a finding can differ from the single run. The terminal view says so under the summary (`oxlint ran in 3 batches: its file list passed the command-line limit`), and the JSON document has `batched`, one entry per provider that ran in several batches with its `adapter` and its number of `batches`. It is empty when every provider ran once, and changes neither `ok` nor the exit code.
+- Passing the list on stdin or in a file is not built: it would need a second placement of the list in the adapter, and not every tool reads its files that way.
 
 A provider's output is not trusted: a finding counts only when its file is one of those routed to the provider that reported it. A finding on a file routed to another provider, on a file no provider covers, or on a file outside the selection is dropped. A finding with no file is kept.
 
