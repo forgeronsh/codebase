@@ -883,24 +883,36 @@ fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Finding
                 .to_owned(),
         );
     }
-    if let Some(missing) = asked.files.iter().find(|file| !formatted.contains(*file)) {
-        return Err(format!(
-            "rustfmt printed no `Formatting` line for `{missing}`: it skipped the file (a syntax \
-             error, for one), so the file is not known to be formatted"
-        ));
-    }
-    // rustfmt prints one group per file it is given, a module included in the group of its parent
-    // and again in a group of its own when it is given too, and possibly under another
+    // rustfmt prints one closed group per file it is given, a module included in the group of its
+    // parent and again in a group of its own when it is given too, and possibly under another
     // configuration (the one of its folder). A group that never came would leave its file read
     // from the parent's group, which may show no diff: so a run with fewer closed groups than
-    // files asked for is cut short, wherever the cut falls.
+    // files asked for is cut short, wherever the cut falls. A file with a syntax error has no
+    // group at all, so it is told by the count.
     if !asked.files.is_empty() && groups != asked.files.len() {
+        let missing = asked
+            .files
+            .iter()
+            .filter(|file| !formatted.contains(*file))
+            .map(|file| format!("`{file}`"))
+            .collect::<Vec<_>>();
+        let named = if missing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; it printed no `Formatting` line for {}: it skipped the file (a syntax error, \
+                 for one), so the file is not known to be formatted",
+                missing.join(", ")
+            )
+        };
         return Err(format!(
             "rustfmt closed {groups} groups for the {} files it was given, so the output may be \
-             cut short or a file skipped",
+             cut short or a file skipped{named}",
             asked.files.len()
         ));
     }
+    // With a group for every file, a file named by no `Formatting` line is one rustfmt closed a
+    // group for and chose not to format (`#![rustfmt::skip]`): it would change nothing in it.
     let diagnostics = unformatted
         .into_iter()
         .map(|file| {

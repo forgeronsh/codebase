@@ -237,6 +237,24 @@ fn a_file_rustfmt_cannot_parse_gives_exit_2_and_never_a_clean_result() {
 }
 
 #[test]
+fn a_file_that_asks_rustfmt_to_skip_it_does_not_make_the_check_unusable() {
+    let repo = Repo::new("skip-attribute");
+    repo.write("src/skipped.rs", "#![rustfmt::skip]\npub fn   a( ){ }\n");
+    let run = repo.codebase(&["format", "--check", "--json"]);
+    // The fixture's unformatted file is reported, the skipped one is not, and the run is usable.
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["failed"].as_array().unwrap().len(), 0, "{run:?}");
+    let paths: Vec<&str> = document["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["location"]["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["src/unformatted.rs"], "{run:?}");
+}
+
+#[test]
 fn format_without_a_mode_gives_no_result() {
     let repo = Repo::new("no-mode");
     let run = repo.codebase(&["format"]);
