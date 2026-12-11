@@ -80,7 +80,19 @@ pub struct Kind {
     pub central_rules: bool,
     /// Whether the command can print its result as a SARIF log (`--sarif`).
     pub sarif: bool,
+    /// Whether a fix can be asked to apply the tool's unsafe fixes too (`--unsafe-fixes`).
+    pub unsafe_fixes: bool,
+    /// Whether a fix may use a tool that takes no file list (a workspace tool): what it changes
+    /// outside the selection is put back and reported.
+    pub workspace_fix: bool,
+    /// The most passes a fix makes: it is repeated while a pass changes files.
+    pub max_passes: u32,
 }
+
+/// The most passes a fix makes: it is repeated while a pass changes files, so that a tool whose
+/// first pass uncovers what a second removes ends clean, and a tool that never settles does not
+/// run for ever.
+pub const MAX_FIX_PASSES: u32 = 5;
 
 /// The type given to an uncovered file whose name has no known type.
 const UNKNOWN_TYPE: &str = "unknown";
@@ -94,6 +106,20 @@ pub enum DiagnoseError {
         "`--json` and `--sarif` are two formats of one result: run `{command} --json` or `{command} --sarif`, not both"
     )]
     TwoFormats { command: String },
+    #[error("`--unsafe-fixes` goes with `--fix`: run `{command} --fix --unsafe-fixes`")]
+    UnsafeWithoutFix { command: String },
+    #[error(
+        "adapter `{adapter}` declares no unsafe level (`unsafe-fix`), so `--unsafe-fixes` has \
+         nothing to add to its fix: nothing was written; run `--fix` for the fixes the tool \
+         applies by itself"
+    )]
+    NoUnsafeLevel { adapter: String },
+    #[error(
+        "adapter `{adapter}`: its fix also changed `{file}`, which is not in the selection: the \
+         file was put back, but the files of the selection may have been fixed; run the command \
+         again without `--fix` to see what remains"
+    )]
+    FixReached { adapter: String, file: String },
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error(transparent)]
@@ -192,10 +218,12 @@ fn run_mode(
     let intention = kind.intention;
     let mut json = false;
     let mut sarif = false;
+    let mut unsafe_fixes = false;
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
             "--sarif" if kind.sarif => sarif = true,
+            "--unsafe-fixes" if kind.unsafe_fixes => unsafe_fixes = true,
             other => {
                 return Err(DiagnoseError::Usage {
                     option: other.to_owned(),
@@ -203,6 +231,11 @@ fn run_mode(
                 });
             }
         }
+    }
+    if unsafe_fixes && mode != Mode::Fix {
+        return Err(DiagnoseError::UnsafeWithoutFix {
+            command: kind.command.to_owned(),
+        });
     }
     if json && sarif {
         return Err(DiagnoseError::TwoFormats {
@@ -224,12 +257,16 @@ fn run_mode(
         Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    // What git lists, before a hook narrows it: the files a fix must not change are those of
+    // this list that the selection leaves out.
+    let listed: Vec<String> = selection.clone().unwrap_or_default();
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
             .map_err(|error| DiagnoseError::Json(error.to_string()))?;
         let answer = before.run(&loaded.root, request, limits)?;
         *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
     }
+    let mut fix_passes = 0;
     let fix_failed = match (mode, &plan) {
         (Mode::Check, _) => Vec::new(),
         // The one adapter of an unrouted run has the scope `workspace`: it gets no file list.
@@ -239,14 +276,33 @@ fn run_mode(
                 intention: intention.to_owned(),
             });
         }
-        (Mode::Fix, Plan::Routed) => fixes::run(
-            &loaded.root,
-            &loaded.codebase,
-            intention,
-            selection.as_deref().unwrap_or_default(),
-            limits,
-            batches::budget(),
-        )?,
+        (Mode::Fix, Plan::Routed) => {
+            let files = selection.as_deref().unwrap_or_default();
+            let kept: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+            let left_out: Vec<String> = listed
+                .iter()
+                .filter(|file| !kept.contains(file.as_str()))
+                .cloned()
+                .collect();
+            let fixed = fixes::run(
+                &loaded.root,
+                &loaded.codebase,
+                intention,
+                fixes::Selection {
+                    files,
+                    left_out: &left_out,
+                },
+                fixes::Level {
+                    unsafe_fixes,
+                    workspace_tools: kind.workspace_fix,
+                    max_passes: kind.max_passes,
+                },
+                limits,
+                batches::budget(),
+            )?;
+            fix_passes = fixed.passes;
+            fixed.failed
+        }
     };
     let mut provided = match plan {
         Plan::Single(adapter) => check(
@@ -276,6 +332,7 @@ fn run_mode(
     report.tool_version = version.to_owned();
     // What discovery left out is the result's to say, whatever a hook does to the findings.
     report.skipped = skipped;
+    report.fix_passes = fix_passes;
     // The central rules come from the map shipped with Codebase and from nowhere else. They are
     // given before the `after` hook so that it sees them, and again after it so that it cannot
     // set one.
@@ -758,6 +815,9 @@ mod tests {
         command: "codebase lint",
         central_rules: true,
         sarif: true,
+        unsafe_fixes: true,
+        workspace_fix: true,
+        max_passes: MAX_FIX_PASSES,
     };
 
     /// The runner stops and reaps every child of the process that its run did not start (it is a

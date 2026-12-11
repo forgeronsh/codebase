@@ -191,6 +191,7 @@ expression: to_json(&fixture_with_central_rules()).unwrap()
       }
     ]
   },
+  "fix_passes": 0,
   "next": [
     "codebase lint --fix",
     "codebase lint --fix --unsafe"

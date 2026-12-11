@@ -175,6 +175,7 @@ expression: to_json(&fixture()).unwrap()
     "not_covered": [],
     "unknown_rules": []
   },
+  "fix_passes": 0,
   "next": [
     "codebase lint --fix",
     "codebase lint --fix --unsafe"

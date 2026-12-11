@@ -131,6 +131,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
             blocks.push(
                 painter.summary(report)
                     + &painter.rule_map(report).collect::<String>()
+                    + &painter.fixed(report)
                     + &painter.batched(report).collect::<String>()
                     + &painter.failed(report).collect::<String>(),
             );
@@ -532,6 +533,15 @@ impl Painter {
             )
         });
         gaps.chain(unknown)
+    }
+
+    /// The passes of a fix, when one ran. Information, not a failure.
+    fn fixed(&self, report: &Report) -> String {
+        match report.fix_passes {
+            0 => String::new(),
+            1 => "fix: 1 pass\n".to_owned(),
+            passes => format!("fix: {passes} passes\n"),
+        }
     }
 
     /// One line per provider that ran in several batches, by adapter. Information, not a failure.

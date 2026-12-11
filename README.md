@@ -107,6 +107,22 @@ A `version` command that fails does not fail the lint. `rule_map` and `central_r
 
 Each run says whether its provider ran to the end, in `invocations[0].executionSuccessful`. A provider that gave no result (`failed` in the JSON document, exit code `2`) is a run with no results and `executionSuccessful: false`, and a tool notification that names its command and what went wrong; a log with no failed run and no result is a log with no run. `--sarif` and `--json` are two formats of one result: asked together they are refused with exit code `2` and a usage message on stderr, and nothing on stdout.
 
+### Fix
+
+`codebase lint --fix` runs each routed tool's own fix command, then lints again and reports what remains, so that the exit code says what is still wrong (`0` when nothing is, `1` when findings remain, `2` when a provider gave no result). Codebase applies no edit itself and keeps each tool's own line between safe and unsafe: the adapter's `fix` arguments are the tool's safe level (clippy's `--fix` applies the suggestions it marks machine-applicable and nothing else). A tool that has an unsafe level of its own names the arguments that add it in `unsafe-fix`, and `codebase lint --fix --unsafe-fixes` runs `fix` with them added (before the final `--` of a file-scoped tool); without `--unsafe-fixes` they are never passed, so no fix the tool classes unsafe is applied. `--unsafe-fixes` without `--fix` is refused, and so is `--fix --unsafe-fixes` for an adapter with no `unsafe-fix` (clippy has none), before anything is written.
+
+```toml
+# .codebase/adapters/clippy.toml
+[intentions.lint]
+capabilities = ["check", "fix", "position", "rule"]
+fix = ["clippy", "--fix", "--workspace", "--all-targets", "--allow-dirty", "--allow-staged", "--allow-no-vcs"]
+# unsafe-fix = ["--fix-dangerously"]   # for a tool that has an unsafe level of its own
+```
+
+A file-scoped tool (`scope = "files"`) gets only the files of the selection, and a fix that would also change a file outside it is refused before anything is written. A workspace tool (clippy) gets no file list: after each pass, a file git lists that the selection leaves out (a `before` hook narrowed it) is put back if the tool changed it, and the run ends with exit code `2`, naming the file; the files of the selection may then have been fixed, and `codebase lint` shows what remains.
+
+One pass may not be enough (a tool's first pass can uncover what a second removes), so the fix is repeated while a pass changes a file of the selection, at most five times. The run says how many passes it made, the last one being the one that changed nothing: `fix: 2 passes` in the terminal and `fix_passes` in the JSON document (`0` when no fix ran; an addition within `codebase.diagnostics/v1`, see [`json.rs`](crates/core/src/diagnostics/json.rs)). `codebase format --fix` makes one pass.
+
 Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
 
 ## Documentation

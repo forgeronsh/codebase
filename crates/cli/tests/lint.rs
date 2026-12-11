@@ -493,10 +493,10 @@ fn an_adapter_without_check_is_refused_before_anything_runs() {
 #[test]
 fn an_unknown_option_is_refused() {
     let repo = Repo::new("usage", "clean", "json");
-    let run = repo.lint(&["--fix"]);
+    let run = repo.lint(&["--frobnicate"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
-    assert!(run.stderr.contains("`--fix`"), "{run:?}");
+    assert!(run.stderr.contains("`--frobnicate`"), "{run:?}");
 }
 
 /// How long past its timeout a run may take to end: the stop, the reaping, and a slow machine.

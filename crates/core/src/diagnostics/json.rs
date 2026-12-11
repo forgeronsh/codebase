@@ -94,6 +94,12 @@ struct Document<'a> {
     /// which means the map covered every provider and knew every rule, or was not applied, as in
     /// a document written before the key existed. It changes neither `ok` nor `exit`.
     rule_map: RuleMapJson<'a>,
+    /// How many passes the fix made before this check, when the command was asked to fix: it
+    /// repeats the fix while a pass changes files, up to a fixed number, and the last pass is the
+    /// one that changed nothing (unless the number was reached). Added within v1 (CB-92,
+    /// CB-66); its empty value is `0`, which means no fix ran, as in a document written before
+    /// the key existed.
+    fix_passes: u32,
     next: Vec<&'a str>,
 }
 
@@ -316,6 +322,7 @@ impl<'a> Document<'a> {
                     })
                     .collect(),
             },
+            fix_passes: report.fix_passes,
             next: report
                 .next
                 .iter()

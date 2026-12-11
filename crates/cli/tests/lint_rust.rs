@@ -462,7 +462,11 @@ fn split_the_unsafe_fix(root: &Path) -> (PathBuf, String) {
     let text = fs::read_to_string(&lib).unwrap();
     let total = "pub fn total(values: &Vec<u32>) -> u32 {\n    values.iter().sum()\n}\n";
     assert!(text.contains(total));
-    fs::write(&lib, format!("pub mod args;\n{}", text.replace(total, ""))).unwrap();
+    fs::write(
+        &lib,
+        format!("{}\npub mod args;\n", text.replace(total, "")),
+    )
+    .unwrap();
     let args = root.join("src/args.rs");
     fs::write(&args, total).unwrap();
     (args, total.to_owned())

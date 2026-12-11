@@ -694,3 +694,50 @@ fn an_empty_or_blank_version_is_refused_and_named() {
         "{message}"
     );
 }
+
+#[test]
+fn the_unsafe_level_is_arguments_added_to_fix() {
+    let adapter = Adapter::parse(&OXLINT.replace(
+        "fix = [\"--fix\"]",
+        "fix = [\"--fix\"]\nunsafe-fix = [\"--fix-dangerously\"]",
+    ))
+    .unwrap();
+    let granted = adapter.require("lint", &[Capability::Fix]).unwrap();
+    assert_eq!(granted.fix_args(), Some(&["--fix".to_owned()][..]));
+    assert_eq!(
+        granted.unsafe_fix_args(),
+        Some(&["--fix-dangerously".to_owned()][..])
+    );
+}
+
+#[test]
+fn a_tool_with_no_unsafe_level_declares_none() {
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    let granted = adapter.require("lint", &[Capability::Fix]).unwrap();
+    assert_eq!(granted.unsafe_fix_args(), None);
+}
+
+#[test]
+fn an_unsafe_level_without_fix_or_empty_or_blank_is_refused_with_its_field() {
+    for (source, wanted) in [
+        (
+            ESLINT_SARIF.to_owned() + "unsafe-fix = [\"--unsafe\"]\n",
+            "no `fix`",
+        ),
+        (
+            OXLINT.replace("fix = [\"--fix\"]", "fix = [\"--fix\"]\nunsafe-fix = []"),
+            "is empty",
+        ),
+        (
+            OXLINT.replace(
+                "fix = [\"--fix\"]",
+                "fix = [\"--fix\"]\nunsafe-fix = [\" \"]",
+            ),
+            "blank argument",
+        ),
+    ] {
+        let message = parse_err(&source);
+        assert!(message.contains("intentions.lint.unsafe-fix"), "{message}");
+        assert!(message.contains(wanted), "{message}");
+    }
+}

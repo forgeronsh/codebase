@@ -93,7 +93,7 @@ fn run_check(files: &[String]) -> io::Result<u8> {
             }
         }
     }
-    print!("{lines}checked\t{}\t{count}\n", files.len());
+    println!("{lines}checked\t{}\t{count}", files.len());
     Ok(u8::from(count > 0))
 }
 
