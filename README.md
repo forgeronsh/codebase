@@ -64,7 +64,9 @@ The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the t
 - an adapter that does not declare the capability `fix` (and `check`, for the run that follows) for `format`;
 - an adapter whose scope is `workspace`, which gets no file list and would rewrite files the selection leaves out;
 - a file-scoped adapter whose `fix` does not end with `--`: Codebase puts the routed files after the `fix` arguments, and the `--` keeps a file named like an option from being read as one;
-- a provider that would also change a file outside the selection. rustfmt follows the `mod` declarations of the files it is given, so a selected `src/lib.rs` that declares a module git ignores would have rustfmt rewrite that module. Codebase runs the check on the routed files first, and if a file outside them would change, it stops and names the file.
+- a provider that would also change a file outside the selection. rustfmt follows the `mod` declarations of the files it is given, so a selected `src/lib.rs` that declares a module git ignores would have rustfmt rewrite that module. Codebase runs the check on the routed files first, and if a file outside them would change, it stops and names the file. This rests on the provider's `check` seeing the same files as its `fix` writes (rustfmt's two modes share the module walk): a formatter adapter must have that property.
+
+When that first check gives no result (rustfmt cannot parse a selected file, or a file declares a module by a path with `..` or outside the root), the adapter is not fixed at all: its valid unformatted files stay as they are and the run exits `2`, with the failure reported by the check that follows.
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
