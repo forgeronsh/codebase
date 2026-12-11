@@ -454,3 +454,44 @@ fn a_run_that_succeeded_says_so_in_the_sarif_log() {
         assert_eq!(run["invocations"][0]["executionSuccessful"], true);
     }
 }
+
+/// The fixture with its `&Vec` argument in a module of its own, so that the file of the fix
+/// clippy does not apply by itself is not also the file of one it does.
+fn split_the_unsafe_fix(root: &Path) -> (PathBuf, String) {
+    let lib = root.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).unwrap();
+    let total = "pub fn total(values: &Vec<u32>) -> u32 {\n    values.iter().sum()\n}\n";
+    assert!(text.contains(total));
+    fs::write(&lib, format!("pub mod args;\n{}", text.replace(total, ""))).unwrap();
+    let args = root.join("src/args.rs");
+    fs::write(&args, total).unwrap();
+    (args, total.to_owned())
+}
+
+#[test]
+fn fix_applies_what_clippy_applies_and_leaves_the_file_of_a_fix_it_does_not_byte_identical() {
+    let root = repo("fix-safe");
+    let (args, before) = split_the_unsafe_fix(&root);
+    let run = lint_with(&root, &["--fix", "--json"]);
+    let lib = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    assert!(!lib.contains("flag == true"), "{lib}\n{run:?}");
+    assert_eq!(fs::read_to_string(args).unwrap(), before, "{run:?}");
+    // The check that follows reports what remains, the `&Vec` argument, so the exit code is 1.
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let rules: Vec<String> = findings(&document(&run))
+        .into_iter()
+        .map(|(rule, ..)| rule)
+        .collect();
+    assert_eq!(rules, ["clippy::ptr_arg"], "{run:?}");
+}
+
+#[test]
+fn unsafe_fixes_is_refused_for_an_adapter_with_no_unsafe_level_and_nothing_is_written() {
+    let root = repo("fix-unsafe-refused");
+    let lib = root.join("src/lib.rs");
+    let before = fs::read_to_string(&lib).unwrap();
+    let run = lint_with(&root, &["--fix", "--unsafe-fixes"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("clippy"), "{run:?}");
+    assert_eq!(fs::read_to_string(&lib).unwrap(), before, "{run:?}");
+}
