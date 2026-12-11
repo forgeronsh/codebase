@@ -682,6 +682,16 @@ fn style() -> Style {
 mod tests {
     use super::*;
 
+    /// The runner stops and reaps every child of the process that its run did not start (it is a
+    /// subreaper), so unit tests that start providers must not overlap: one would reap the
+    /// provider of another ("No child processes"). Each takes this lock first.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SPAWNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The file-scoped stand-in provider, an example that `cargo test` builds.
     fn standin() -> PathBuf {
         let exe = std::env::current_exe().unwrap();
@@ -738,6 +748,7 @@ mod tests {
 
     #[test]
     fn a_list_that_fits_the_budget_is_one_run_and_is_not_reported_as_batched() {
+        let _serial = serial();
         let adapter = files_adapter();
         let files = names(5);
         let provided = check(
@@ -756,6 +767,7 @@ mod tests {
 
     #[test]
     fn a_list_past_the_budget_runs_in_batches_whose_results_are_merged() {
+        let _serial = serial();
         let adapter = files_adapter();
         let files = names(5);
         let provided = check(
@@ -775,6 +787,7 @@ mod tests {
 
     #[test]
     fn a_file_that_alone_passes_the_budget_fails_the_provider_and_is_named() {
+        let _serial = serial();
         let adapter = files_adapter();
         let files = names(3);
         let Err(LintError::Provider(failed)) = check(
@@ -796,6 +809,87 @@ mod tests {
         );
         // The command shown is the fixed part: it does not echo the list.
         assert!(!failed.command.contains("file01"), "{}", failed.command);
+    }
+
+    /// The stand-in that prints two findings of one rule at one place with different messages.
+    fn dup_adapter() -> Adapter {
+        let exe = std::env::current_exe().unwrap();
+        let path = exe
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("examples")
+            .join(format!("standin_dup{}", std::env::consts::EXE_SUFFIX));
+        assert!(
+            path.is_file(),
+            "{} is missing: the stand-ins are examples, built by `cargo test`",
+            path.display()
+        );
+        Adapter::parse(&format!(
+            "name = \"dup\"\nprovider = \"standin-dup\"\nexecutable = '{}'\n\n\
+             [intentions.lint]\noutput = \"codebase-json\"\n\
+             capabilities = [\"check\", \"files\", \"position\", \"rule\"]\n\
+             scope = \"files\"\ncheck = [\"--\", \"{{files}}\"]\nlanguages = [\"typescript\"]\n",
+            path.display()
+        ))
+        .unwrap()
+    }
+
+    fn messages(provided: &Provided) -> Vec<&str> {
+        provided
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn two_findings_of_one_output_at_one_place_are_both_kept() {
+        let _serial = serial();
+        let adapter = dup_adapter();
+        let files = vec!["src/x.ts".to_owned()];
+        let provided = check(
+            Path::new("."),
+            &adapter,
+            LINT.intention,
+            &files,
+            Limits::default(),
+            batches::budget(),
+        )
+        .unwrap_or_else(|error| panic!("the stand-in failed: {error}"));
+        assert_eq!(
+            messages(&provided),
+            ["first problem", "second, different problem"]
+        );
+    }
+
+    #[test]
+    fn a_finding_an_earlier_batch_reported_is_dropped_and_the_findings_of_one_output_are_not() {
+        let _serial = serial();
+        // Each batch prints the same two findings, as a file printed in two batches would: the
+        // second batch adds nothing, and the first keeps both of its own.
+        let adapter = dup_adapter();
+        let files = vec!["src/x.ts".to_owned(), "src/y.ts".to_owned()];
+        let granted = adapter
+            .require(LINT.intention, &[Capability::Check])
+            .unwrap();
+        let fixed =
+            batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
+        let budget = fixed + batches::fixed_cost("", &files[..1]);
+        let provided = check(
+            Path::new("."),
+            &adapter,
+            LINT.intention,
+            &files,
+            Limits::default(),
+            budget,
+        )
+        .unwrap_or_else(|error| panic!("the stand-in failed: {error}"));
+        assert_eq!(provided.batched, vec![("dup".to_owned(), 2)]);
+        assert_eq!(
+            messages(&provided),
+            ["first problem", "second, different problem"]
+        );
     }
 
     /// A copy of a two-file crate under the target folder of the clone, so that rustup finds the
@@ -833,6 +927,7 @@ mod tests {
 
     #[test]
     fn a_file_printed_in_two_batches_is_one_finding() {
+        let _serial = serial();
         // The first batch holds `a.rs`, and rustfmt prints its module `c.rs`; the second holds
         // `c.rs`, which it prints as a file of its own: the same file twice.
         let root = module_crate("module-in-two-batches");
