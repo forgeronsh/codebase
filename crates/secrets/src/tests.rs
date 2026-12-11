@@ -380,3 +380,53 @@ fn a_scope_of_commits_with_nothing_in_it_has_no_findings() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_scan_that_reads_merges_shows_them_as_what_they_changed_and_changes_nothing_else() {
+    let plain = args_of(&Scope::History);
+    let merges = Scan::new(
+        &Scope::History,
+        Path::new("/tmp/codebase-secrets-1/gitleaks.toml"),
+        Path::new("/tmp/codebase-secrets-1/ignore"),
+        Path::new("/work/repo/.git"),
+    )
+    .unwrap()
+    .reading_merges();
+    let args = merges.args();
+    assert_eq!(args.len(), plain.len());
+    assert!(
+        args.iter()
+            .any(|arg| arg == "--log-opts=--remerge-diff --all")
+    );
+    let others = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .filter(|arg| !arg.starts_with("--log-opts"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(others(args), others(&plain));
+
+    let range = Scope::Range {
+        base: id('a'),
+        head: id('b'),
+    };
+    let ranged = Scan::new(&range, Path::new("/c"), Path::new("/i"), Path::new("/s"))
+        .unwrap()
+        .reading_merges();
+    let wanted = format!(
+        "--log-opts=--remerge-diff {}..{}",
+        "a".repeat(40),
+        "b".repeat(40)
+    );
+    assert!(ranged.args().contains(&wanted));
+    // Staged files have no merge: there is nothing to add.
+    let staged = Scan::new(
+        &Scope::Staged,
+        Path::new("/c"),
+        Path::new("/i"),
+        Path::new("/s"),
+    )
+    .unwrap()
+    .reading_merges();
+    assert!(!staged.args().iter().any(|arg| arg.contains("remerge")));
+}

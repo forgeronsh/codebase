@@ -23,7 +23,8 @@
 //!   scanner as two full object ids ([`CommitId`]), never as the text a person typed, so that a
 //!   name cannot be taken for an option and the range cannot move under the scan. The findings
 //!   of a range or a history name their commit, and the same file and line in two commits are two
-//!   findings. The other conditions hold for every scope.
+//!   findings. A scope that holds a merge commit is read with its merges shown as what they
+//!   changed ([`Scan::reading_merges`]). The other conditions hold for every scope.
 //! - **Redaction is always on** (`--redact=100`) and the scanner prints its report on stdout as
 //!   JSON, not SARIF, which lacks the file and the line fingerprint. The scanner reaches no
 //!   network by itself, and it is not told to.
@@ -207,6 +208,23 @@ impl Scan {
             output: granted.output(),
             args,
         })
+    }
+
+    /// The same scan, told to show a merge commit as what the merge changed against git's own
+    /// automatic merge (`--remerge-diff`, git 2.36 or later), which is the lines the merge added
+    /// itself: its conflict resolutions and what it adds beside them. `git log -p`, which gitleaks
+    /// runs, shows a merge no diff at all, so a secret that only a merge brings is missed without
+    /// it; and what a merge only combines from its parents is not shown, so a secret of a parent is
+    /// not found twice. Meant for a scope that holds a merge: an older git refuses the option. It
+    /// changes nothing for the staged files.
+    #[must_use]
+    pub fn reading_merges(mut self) -> Self {
+        for arg in &mut self.args {
+            if let Some(revisions) = arg.strip_prefix("--log-opts=") {
+                *arg = format!("--log-opts=--remerge-diff {revisions}");
+            }
+        }
+        self
     }
 
     /// The scanner's executable, as the adapter names it.

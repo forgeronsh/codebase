@@ -17,12 +17,18 @@ A scope is required, and only one is allowed. The command runs in any folder of 
 - **`--range <base>..<head>`**: the commits that `head` has and `base` has not, as `git log base..head` lists them. The secrets of `base` and of what comes before it are not reported, and neither is a secret that is only in the working tree or the index. Each side is any revision git knows (a branch, a tag, `HEAD~2`, an id); both are required, and `...` is not a range here. Codebase resolves them to full commit ids before it runs the scanner, so a name is never taken for an option. A revision that is not a commit ends with exit code `2`; in a shallow clone, fetch more history first.
 - **`--history`**: every commit reachable from any reference, with what each of them added, including a secret that a later commit removed. A shallow clone does not hold the history: the run ends with exit code `2` and tells you to fetch the rest (`git fetch --unshallow`) rather than pass on part of it. With no commit, the scanner is not run and the result passes.
 
+**Merge commits.** `git log -p`, which gitleaks reads, shows a merge no diff, so a secret that only a merge brings (written in the resolution of a conflict, or added by a merge that does not conflict) would be missed. When the scope holds a merge, Codebase has the scanner read each merge as what it changed against git's own automatic merge of its parents (`--remerge-diff`): the lines the merge added itself, named with the merge commit. What a merge only combines from its parents adds no finding, so the secret of a parent is reported once, with the parent's commit. This needs git 2.36 or later; with an older git, a scope that holds a merge ends with exit code `2` rather than skip it. A scope with no merge is read as before and needs no particular git.
+
+**Shallow clones.** A shallow clone does not hold the commits it cut off. `--history` is refused in one. A `--range` is refused when one of its commits is on the edge of the clone (its parents are not there, so the commits between it and the base are missing), even if the base was fetched; fetch the rest (`git fetch --unshallow`, or `--deepen`). A range that is complete in a shallow clone, whose commits all have their parents there up to the base, is scanned.
+
 A finding of a range or of the history says its commit, by its full id, and the same file and line in two commits are two findings:
 
 ```text
 error[github-pat]: a secret was found by the rule `github-pat` in the commit `509d23320ba1fa21408c55d1692da53c80475d70`
  --> old.txt:1  (gitleaks)
 ```
+
+Some files are not read by gitleaks 8.30.1, in any scope, whatever Codebase gives it: for instance a file named `*.bin` holding a token is not reported, as raw gitleaks does not report it either (observed; the default configuration's own exclusions). A secret in such a file is not found by this command.
 
 A secret found in history is already published once it is pushed: removing it from a later commit does not make it safe. Revoke it, then decide whether to rewrite the history.
 

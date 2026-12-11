@@ -76,6 +76,18 @@ enum SecretsError {
          secrets: fetch the rest with `git fetch --unshallow`"
     )]
     Shallow,
+    #[error(
+        "the range reaches the edge of this shallow clone: a commit of it has parents that are \
+         not here, so a scan would miss commits of the range: fetch the rest with \
+         `git fetch --unshallow`, or deeper (`git fetch --deepen=<n>`)"
+    )]
+    ShallowRange,
+    #[error(
+        "the scope holds a merge commit and this git cannot show what a merge changed \
+         (`--remerge-diff`, git 2.36 or later), so a secret that only the merge brings would be \
+         missed: use a newer git"
+    )]
+    NoRemergeDiff,
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error("the staged files cannot be listed with git: {0}")]
@@ -126,7 +138,7 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
                 // Nothing to look at: the scanner is not run.
                 Vec::new()
             } else {
-                let found = run_scanner(&root, &Scope::Staged, limits)?;
+                let found = run_scanner(&root, &Scope::Staged, false, limits)?;
                 codebase_secrets::normalise(found, &staged)
                     .map_err(|mismatch| scanner_failure(&Scope::Staged, mismatch.to_string()))?
             }
@@ -135,18 +147,13 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
             let base = resolve(&root, &base)?;
             let head = resolve(&root, &head)?;
             let range = format!("{}..{}", base.as_str(), head.as_str());
-            commits_scan(
-                &root,
-                Scope::Range { base, head },
-                &["rev-list", &range],
-                limits,
-            )?
+            commits_scan(&root, Scope::Range { base, head }, &range, limits)?
         }
         Request::History => {
             if is_shallow(&root) {
                 return Err(SecretsError::Shallow);
             }
-            commits_scan(&root, Scope::History, &["rev-list", "--all"], limits)?
+            commits_scan(&root, Scope::History, "--all", limits)?
         }
     };
     let mut report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
@@ -326,15 +333,20 @@ fn resolve(root: &Path, revision: &str) -> Result<CommitId, SecretsError> {
     CommitId::parse(printed.trim()).map_err(|_| not_a_commit())
 }
 
-/// Runs the scanner on a scope of commits and keeps what it found to the commits git lists for
-/// that scope (`list` is the `git rev-list` that does).
+/// Runs the scanner on a scope of commits, named for git by `revisions` (`<base>..<head>` or
+/// `--all`), and keeps what it found to the commits git lists for that scope.
+///
+/// Two things git knows and the scanner does not are settled here. A shallow clone's edge is a
+/// commit whose parents are missing: a range that holds one is refused, for the commits between
+/// are not here to be read. A merge commit is shown by `git log -p` with no diff, so a scope that
+/// holds one is read with what each merge changed against git's own automatic merge.
 fn commits_scan(
     root: &Path,
     scope: Scope,
-    list: &[&str],
+    revisions: &str,
     limits: Limits,
 ) -> Result<Vec<Diagnostic>, SecretsError> {
-    let printed = git(root, list)?;
+    let printed = git(root, &["rev-list", revisions])?;
     let commits: HashSet<String> = String::from_utf8_lossy(&printed)
         .lines()
         .map(str::to_owned)
@@ -343,9 +355,64 @@ fn commits_scan(
         // Nothing to look at: the scanner is not run.
         return Ok(Vec::new());
     }
-    let found = run_scanner(root, &scope, limits)?;
-    codebase_secrets::normalise_commits(found, &commits)
-        .map_err(|outside| scanner_failure(&scope, outside.to_string()))
+    if is_shallow(root) && holds_shallow_edge(root, &commits)? {
+        return Err(SecretsError::ShallowRange);
+    }
+    let merges: HashSet<String> =
+        String::from_utf8_lossy(&git(root, &["rev-list", "--min-parents=2", revisions])?)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+    if !merges.is_empty() && git(root, &["log", "--remerge-diff", "-n", "0", "--all"]).is_err() {
+        return Err(SecretsError::NoRemergeDiff);
+    }
+    let found = run_scanner(root, &scope, !merges.is_empty(), limits)?;
+    let mut kept = codebase_secrets::normalise_commits(found, &commits)
+        .map_err(|outside| scanner_failure(&scope, outside.to_string()))?;
+    for finding in &mut kept {
+        name_the_file_of_a_merge(root, finding, &merges);
+    }
+    Ok(kept)
+}
+
+/// Whether one of `commits` is on the edge of a shallow clone: git's `shallow` file lists the
+/// commits whose parents were cut off.
+fn holds_shallow_edge(root: &Path, commits: &HashSet<String>) -> Result<bool, SecretsError> {
+    let printed = git(root, &["rev-parse", "--git-path", "shallow"])?;
+    let text = String::from_utf8_lossy(&printed);
+    let path = root.join(text.trim_end_matches(['\n', '\r']));
+    let edge = std::fs::read_to_string(&path).map_err(|error| {
+        SecretsError::Git(format!(
+            "the shallow file of the clone cannot be read: {error}"
+        ))
+    })?;
+    Ok(edge.lines().any(|line| commits.contains(line.trim())))
+}
+
+/// gitleaks names the file of a conflict a merge resolved `b/<path>`, as git's header of such a
+/// file confuses its reader. For a finding of a merge whose file is not in the merge but is
+/// without that prefix, the file is the one without it.
+fn name_the_file_of_a_merge(root: &Path, finding: &mut Diagnostic, merges: &HashSet<String>) {
+    let Some(commit) = codebase_secrets::commit_of(finding) else {
+        return;
+    };
+    if !merges.contains(commit) {
+        return;
+    }
+    let commit = commit.to_owned();
+    let Some(location) = finding.location.as_mut() else {
+        return;
+    };
+    let holds = |path: &str| {
+        git_output(root, &["cat-file", "-e", &format!("{commit}:{path}")])
+            .is_ok_and(|output| output.status.success())
+    };
+    if let Some(stripped) = location.path.strip_prefix("b/").map(str::to_owned)
+        && !holds(&location.path)
+        && holds(&stripped)
+    {
+        location.path = stripped;
+    }
 }
 
 /// The limits of a provider: those of the repository's configuration when it has one, else the
@@ -390,11 +457,13 @@ fn scanner_failure(scope: &Scope, message: String) -> SecretsError {
 fn run_scanner(
     root: &Path,
     scope: &Scope,
+    merges: bool,
     limits: Limits,
 ) -> Result<Vec<Diagnostic>, SecretsError> {
     let folder = ConfigurationFolder::create()?;
     let source = git_directory(root)?;
     let scan = Scan::new(scope, &folder.file, &folder.ignore, &source)?;
+    let scan = if merges { scan.reading_merges() } else { scan };
     let failure = |message: String| scanner_failure(scope, message);
     let mut provider = Command::new(scan.executable());
     provider.args(scan.args()).current_dir(root);
