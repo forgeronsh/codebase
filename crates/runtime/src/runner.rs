@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::interrupt;
+
 #[cfg(target_os = "linux")]
 mod orphans;
 
@@ -78,6 +80,10 @@ pub enum RunError {
     /// Its output or its end could not be read.
     #[error("cannot be followed: {0}")]
     Io(io::Error),
+    /// The process running Codebase was interrupted, and the run was stopped for it
+    /// ([`crate::interrupt`]).
+    #[error("was stopped: Codebase was interrupted")]
+    Interrupted,
 }
 
 /// What a pipe gave, up to a limit.
@@ -129,6 +135,9 @@ pub fn run_with_input(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+    if interrupt::requested() {
+        return Err(RunError::Interrupted);
     }
     orphans::mark();
     let started = Instant::now();
@@ -197,6 +206,9 @@ fn follow(
         }
         if exited && let (Some(_), Some(_)) = (&stdout, &stderr) {
             return Ok((stdout.unwrap_or_default(), stderr.unwrap_or_default()));
+        }
+        if interrupt::requested() {
+            return Err(RunError::Interrupted);
         }
         let now = Instant::now();
         let Some(left) = deadline

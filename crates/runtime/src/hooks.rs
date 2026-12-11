@@ -139,6 +139,8 @@ pub enum HookError {
          move the file into the repository"
     )]
     LeavesRoot { file: String },
+    #[error("hook `{file}` was stopped: Codebase was interrupted")]
+    Interrupted { file: String },
     #[error("hook `{file}` cannot be followed: {source}")]
     Follow {
         file: String,
@@ -202,6 +204,7 @@ impl Hook {
                         file: file(),
                         source,
                     },
+                    RunError::Interrupted => HookError::Interrupted { file: file() },
                 }
             })?;
         if finished.code == Some(0) {
