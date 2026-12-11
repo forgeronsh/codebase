@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{LoadError, files, find_root, load, projects};
+use codebase_core::diagnostics::report::skip;
+
+use super::{LoadError, Skipped, files, find_root, list, load, projects};
 
 /// A folder in the system's temporary directory, removed when dropped: tests never write into
 /// the clone.
@@ -355,7 +357,9 @@ mod links {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use super::{TempDir, files, git, polyglot, projects};
+    use codebase_core::diagnostics::report::skip;
+
+    use super::{TempDir, files, git, list, polyglot, projects, skipped};
 
     /// A crate outside the repository, that a link inside it points to.
     fn outside() -> TempDir {
@@ -414,5 +418,146 @@ mod links {
         );
         let found = folders(repo.path());
         assert!(!found.iter().any(|f| f == "tools"), "{found:?}");
+    }
+
+    #[test]
+    fn a_link_to_a_file_and_a_file_in_a_linked_folder_are_reported_as_links() {
+        let repo = polyglot();
+        let target = outside();
+        symlink(
+            target.path().join("Cargo.toml"),
+            repo.path().join("file-link.toml"),
+        )
+        .unwrap();
+        symlink(target.path(), repo.path().join("linked")).unwrap();
+        let listing = list(repo.path()).unwrap();
+        assert_eq!(
+            listing.skipped,
+            [
+                skipped("file-link.toml", skip::LINK),
+                skipped("linked", skip::LINK),
+            ]
+        );
+        assert!(
+            !listing
+                .files
+                .iter()
+                .any(|f| f == "file-link.toml" || f.starts_with("linked"))
+        );
+    }
+
+    #[test]
+    fn a_tracked_file_under_a_folder_replaced_by_a_link_is_reported_as_a_link() {
+        let repo = polyglot();
+        repo.write(&["tools/Cargo.toml"], "[package]\nname = \"tools\"\n");
+        git(repo.path(), &["add", "tools/Cargo.toml"]);
+        fs::remove_dir_all(repo.path().join("tools")).unwrap();
+        symlink(outside().path(), repo.path().join("tools")).unwrap();
+        let listing = list(repo.path()).unwrap();
+        // Git lists the link itself, untracked, and the tracked path under it.
+        assert_eq!(
+            listing.skipped,
+            [
+                skipped("tools", skip::LINK),
+                skipped("tools/Cargo.toml", skip::LINK),
+            ]
+        );
+    }
+}
+
+fn skipped(path: &str, reason: &'static str) -> Skipped {
+    Skipped {
+        path: path.to_owned(),
+        reason,
+    }
+}
+
+#[test]
+fn a_repository_with_nothing_left_out_lists_no_skipped_file() {
+    let repo = polyglot();
+    let listing = list(repo.path()).unwrap();
+    assert_eq!(listing.skipped, []);
+    assert_eq!(listing.files, files(repo.path()).unwrap());
+}
+
+#[test]
+fn a_deleted_tracked_file_is_neither_kept_nor_reported() {
+    let repo = polyglot();
+    repo.write(&["gone.txt"], "x");
+    git(repo.path(), &["add", "gone.txt"]);
+    fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    let listing = list(repo.path()).unwrap();
+    assert!(!listing.files.iter().any(|f| f == "gone.txt"));
+    assert_eq!(listing.skipped, []);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_that_is_not_a_plain_name_is_reported_as_an_invalid_part() {
+    let repo = polyglot();
+    // The case CB-52 left silent: a Linux file named with a colon.
+    repo.write(&["notes:today.md"], "x");
+    repo.write(&["back\\slash", "a.md"], "x");
+    repo.write(&["plain", "C:"], "x");
+    let listing = list(repo.path()).unwrap();
+    assert_eq!(
+        listing.skipped,
+        [
+            skipped("back\\slash/a.md", skip::INVALID_PART),
+            skipped("notes:today.md", skip::INVALID_PART),
+            skipped("plain/C:", skip::INVALID_PART),
+        ]
+    );
+    assert!(listing.files.iter().all(|f| !f.contains([':', '\\'])));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_is_not_utf8_is_reported_with_each_invalid_byte_replaced() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = polyglot();
+    // Two invalid bytes in a row, then a truncated three-byte sequence of two bytes: two
+    // replacements each, one per byte.
+    fs::create_dir(repo.path().join("odd")).unwrap();
+    for name in [&b"a\xff\xfeb.txt"[..], &b"c\xe2\x82.txt"[..]] {
+        let path = repo.path().join("odd").join(OsStr::from_bytes(name));
+        if let Err(error) = fs::write(path, "x") {
+            // APFS refuses a name that is not valid UTF-8 (EILSEQ, 92 on macOS): no such path can
+            // reach discovery there, which is the property. `lossy` is tested on the bytes below.
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(error.raw_os_error(), Some(92), "{error}");
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            panic!("{error}");
+        }
+    }
+    let listing = list(repo.path()).unwrap();
+    assert_eq!(
+        listing.skipped,
+        [
+            skipped("odd/a\u{FFFD}\u{FFFD}b.txt", skip::NOT_UTF8),
+            skipped("odd/c\u{FFFD}\u{FFFD}.txt", skip::NOT_UTF8),
+        ]
+    );
+    assert!(listing.files.iter().all(|f| !f.starts_with("odd/")));
+}
+
+#[test]
+fn each_invalid_byte_of_a_path_is_replaced_whatever_the_file_system() {
+    // `lossy` works on the bytes git prints, so it needs no file.
+    for (bytes, expected) in [
+        (&b"plain.txt"[..], "plain.txt"),
+        (&b"a\xff\xfeb"[..], "a\u{FFFD}\u{FFFD}b"),
+        // A truncated three-byte sequence is two invalid bytes.
+        (&b"c\xe2\x82.txt"[..], "c\u{FFFD}\u{FFFD}.txt"),
+        // At the end of the path the sequence is cut short.
+        (&b"d\xe2\x82"[..], "d\u{FFFD}\u{FFFD}"),
+        ("é\u{FFFD}".as_bytes(), "é\u{FFFD}"),
+    ] {
+        assert_eq!(super::lossy(bytes), expected);
     }
 }

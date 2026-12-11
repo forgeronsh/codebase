@@ -110,6 +110,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                 .into_iter()
                 .map(|diagnostic| painter.quiet_line(diagnostic) + "\n")
                 .chain(painter.uncovered(report, ""))
+                .chain(painter.skipped(report, ""))
                 .chain(painter.failed(report))
                 .collect(),
             stderr: String::new(),
@@ -436,7 +437,10 @@ impl Painter {
                 duration(report.duration_ms)
             ),
         );
-        let uncovered: String = self.uncovered(report, "  ").collect();
+        let uncovered: String = self
+            .uncovered(report, "  ")
+            .chain(self.skipped(report, "  "))
+            .collect();
         if report.diagnostics.is_empty() && !report.failed.is_empty() {
             let symbol = self.paint(Role::Error, symbols.failure);
             return format!(
@@ -506,6 +510,24 @@ impl Painter {
                 let file_type = self.paint(Role::Info, &self.text(file_type));
                 format!(
                     "{indent}no provider for {file_type}: {}\n",
+                    plural(count, "file", "files")
+                )
+            })
+    }
+
+    /// One line per reason files were skipped, by reason: `skipped, link: 2 files`.
+    fn skipped<'a>(
+        &'a self,
+        report: &'a Report,
+        indent: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
+        report
+            .skipped_by_reason()
+            .into_iter()
+            .map(move |(reason, count)| {
+                let reason = self.paint(Role::Info, &self.text(reason));
+                format!(
+                    "{indent}skipped, {reason}: {}\n",
                     plural(count, "file", "files")
                 )
             })

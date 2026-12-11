@@ -116,6 +116,18 @@
   "schema": [
     "string"
   ],
+  "skipped": [
+    "array"
+  ],
+  "skipped[]": [
+    "object"
+  ],
+  "skipped[].path": [
+    "string"
+  ],
+  "skipped[].reason": [
+    "string"
+  ],
   "summary": [
     "object"
   ],

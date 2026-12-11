@@ -755,3 +755,34 @@ fn an_after_hook_finding_on_an_uncovered_file_is_kept_and_the_file_stays_uncover
         "{document}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_files_discovery_leaves_out_are_listed_with_their_reason_and_change_nothing_else() {
+    let repo = Repo::new("skipped");
+    let before = repo.lint(&["--json"]);
+    assert_eq!(before.document()["skipped"], serde_json::json!([]));
+    std::os::unix::fs::symlink("README.md", repo.root.join("readme-link.md")).unwrap();
+    fs::write(repo.root.join("notes:today.md"), "x").unwrap();
+    let after = repo.lint(&["--json"]);
+    let document = after.document();
+    assert_eq!(
+        document["skipped"],
+        serde_json::json!([
+            { "path": "notes:today.md", "reason": "invalid_part" },
+            { "path": "readme-link.md", "reason": "link" },
+        ])
+    );
+    // They are not uncovered either: that list says a type has no provider.
+    let uncovered = document["uncovered"].to_string();
+    assert!(!uncovered.contains("readme-link"), "{uncovered}");
+    assert!(!uncovered.contains("notes:today"), "{uncovered}");
+    assert_eq!(after.code, before.code);
+    assert_eq!(document["ok"], before.document()["ok"]);
+    assert_eq!(document["exit"], before.document()["exit"]);
+
+    let view = repo.lint(&[]);
+    for line in ["skipped, invalid_part: 1 file", "skipped, link: 1 file"] {
+        assert!(view.stdout.contains(line), "{line} not in {view:?}");
+    }
+}

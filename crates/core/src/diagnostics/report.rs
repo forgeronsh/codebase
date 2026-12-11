@@ -4,7 +4,8 @@
 //! The core reads no file: the binary hands over the text of the files the findings point to
 //! ([`Report::source`]), and a finding whose file was not given is shown without an excerpt.
 //! Likewise it names no file type: the command says which files no provider covered, and of which
-//! type ([`Report::uncovered`]), and which providers gave no result ([`Report::failed`]).
+//! type ([`Report::uncovered`]), which files discovery left out ([`Report::skipped`]), and which
+//! providers gave no result ([`Report::failed`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +46,30 @@ pub struct Uncovered {
     pub path: String,
     /// Its file type (`dockerfile`, `markdown`), given by the command, never guessed here.
     pub file_type: String,
+}
+
+/// Why discovery left a file out. Spelled once, here: the JSON document and the terminal view
+/// write these strings as they are.
+pub mod skip {
+    /// The path goes through a link, so reading it could leave the repository.
+    pub const LINK: &str = "link";
+    /// The path is not valid UTF-8.
+    pub const NOT_UTF8: &str = "not_utf8";
+    /// A part of the path is more than a name on some platform (`\`, `:` or NUL).
+    pub const INVALID_PART: &str = "invalid_part";
+}
+
+/// A file that discovery left out on purpose, so that it is listed rather than skipped in
+/// silence (CB-62). It is information: it changes neither [`Report::ok`] nor the exit code. It is
+/// not an [`Uncovered`] file, which no provider covers by its type: Codebase did not look at
+/// this one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Skipped {
+    /// The path, relative to the root with `/`; each invalid byte of a path that is not UTF-8 is
+    /// written as U+FFFD.
+    pub path: String,
+    /// One of the constants of [`skip`].
+    pub reason: &'static str,
 }
 
 /// Why a provider gave no result. Spelled once, here: the JSON document and the terminal view
@@ -98,6 +123,8 @@ pub struct Report {
     pub next: Vec<Next>,
     /// The files no provider covered, in any order: the views sort them.
     pub uncovered: Vec<Uncovered>,
+    /// The files discovery left out, in any order: the views sort them.
+    pub skipped: Vec<Skipped>,
     /// The providers that gave no result, in any order: the views sort them.
     pub failed: Vec<FailedProvider>,
 }
@@ -137,6 +164,7 @@ impl Report {
             refused_sources: BTreeSet::new(),
             next: Vec::new(),
             uncovered: Vec::new(),
+            skipped: Vec::new(),
             failed: Vec::new(),
         }
     }
@@ -187,6 +215,16 @@ impl Report {
         self
     }
 
+    /// The same result, with one more file that discovery left out.
+    #[must_use]
+    pub fn skipped(mut self, path: impl Into<String>, reason: &'static str) -> Self {
+        self.skipped.push(Skipped {
+            path: path.into(),
+            reason,
+        });
+        self
+    }
+
     /// The same result, with one more provider that gave no result.
     #[must_use]
     pub fn failed(mut self, failed: FailedProvider) -> Self {
@@ -208,6 +246,24 @@ impl Report {
         let mut ordered: Vec<&Uncovered> = self.uncovered.iter().collect();
         ordered.sort();
         ordered
+    }
+
+    /// The skipped files by path, then reason.
+    #[must_use]
+    pub fn skipped_ordered(&self) -> Vec<&Skipped> {
+        let mut ordered: Vec<&Skipped> = self.skipped.iter().collect();
+        ordered.sort();
+        ordered
+    }
+
+    /// How many skipped files each reason has, by reason.
+    #[must_use]
+    pub fn skipped_by_reason(&self) -> BTreeMap<&str, u32> {
+        let mut counts = BTreeMap::new();
+        for file in &self.skipped {
+            *counts.entry(file.reason).or_default() += 1;
+        }
+        counts
     }
 
     /// How many uncovered files each file type has, by type.
