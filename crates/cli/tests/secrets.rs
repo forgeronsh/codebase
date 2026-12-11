@@ -391,6 +391,37 @@ fn a_scanner_that_fails_is_a_failure_that_does_not_repeat_its_stderr() {
     }
 }
 
+#[test]
+fn a_scanner_that_exits_1_without_a_report_is_a_failure_not_a_finding() {
+    let repo = Repo::new("crash");
+    repo.stage_secret("src/app.txt");
+    for (mode, args) in [
+        ("crash", &["--staged"][..]),
+        ("crash", &["--staged", "--json"][..]),
+        // Exit 1 says it found something, and its valid report holds nothing.
+        ("empty-exit-1", &["--staged"][..]),
+    ] {
+        let run = repo.run_with(args, &[("STANDIN_MODE", mode)]);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert!(run.stdout.is_empty(), "{}", run.stdout);
+        assert_clean("stderr", &run.stderr, &repo.value);
+        assert!(run.stderr.contains("gitleaks"), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn a_scanner_that_exits_0_with_a_report_that_is_not_json_is_a_failure() {
+    let repo = Repo::new("garbage");
+    repo.stage_secret("src/app.txt");
+    for args in [&["--staged"][..], &["--staged", "--json"][..]] {
+        let run = repo.run_with(args, &[("STANDIN_MODE", "garbage")]);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert!(run.stdout.is_empty(), "{}", run.stdout);
+        assert_clean("stderr", &run.stderr, &repo.value);
+        assert!(run.stderr.contains("gitleaks"), "{}", run.stderr);
+    }
+}
+
 // ---- the third: the configuration is Codebase's, the redaction is on
 
 #[test]
