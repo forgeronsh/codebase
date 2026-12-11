@@ -42,7 +42,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 - [Git hooks](docs/githooks.md): `codebase githooks install` chains the hook already there instead of replacing it.
 - [Routing](docs/routing.md): a provider per file type.
 - [Projects and providers](docs/projects.md): project discovery, the selection, and several providers in one lint.
-- [Secrets](docs/secrets.md): `codebase secrets --staged` scans the staged files for secrets without ever printing one.
+- [Secrets](docs/secrets.md): `codebase secrets` scans the staged files, a range of commits or the whole history for secrets without ever printing one.
 
 ## Contributing
 
