@@ -55,6 +55,19 @@ fn git(root: &Path, args: &[&str]) {
     assert!(git.status().unwrap().success(), "git {args:?}");
 }
 
+/// Puts `git` in `bin`, so that a `PATH` made of `bin` alone still finds it.
+fn link_git(bin: &Path) {
+    let found = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let found = String::from_utf8(found.stdout).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(found.trim(), bin.join("git")).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(found.trim(), bin.join("git.exe")).unwrap();
+}
+
 /// A temporary repository, with the folders a run needs beside it.
 struct Repo {
     root: PathBuf,
@@ -86,6 +99,8 @@ impl Repo {
             bin.join(format!("gitleaks{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
+        // `git` stays reachable in the `PATH` of a run, which holds nothing else.
+        link_git(&bin);
         git(&root, &["init", "-q"]);
         Self {
             root,
@@ -128,8 +143,6 @@ impl Repo {
         for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
             command.env_remove(name);
         }
-        // `git` is found by its absolute path first in the `PATH` of the run, so it is put
-        // beside the stand-in.
         command
     }
 
@@ -300,8 +313,16 @@ fn nothing_holds_the_value_or_its_hash_even_when_the_scanner_prints_it_unredacte
             // The files of the run: nothing was added or changed in the repository, nothing is
             // left in the temporary folder, and what the stand-in recorded of its arguments and
             // configuration holds neither.
-            assert_eq!(repo.files(), before, "{env:?}: the run wrote in the repository");
-            assert_eq!(fs::read_dir(&repo.tmp).unwrap().count(), 0, "a file was left");
+            assert_eq!(
+                repo.files(),
+                before,
+                "{env:?}: the run wrote in the repository"
+            );
+            assert_eq!(
+                fs::read_dir(&repo.tmp).unwrap().count(),
+                0,
+                "a file was left"
+            );
             assert_clean(
                 "the recorded arguments and configuration",
                 &fs::read_to_string(&repo.record).unwrap(),
@@ -325,7 +346,10 @@ fn the_unredacted_stand_in_really_prints_the_value_when_nothing_stops_it() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains(&repo.value), "{stdout}");
-    assert!(stdout.contains(&sha256::hex(repo.value.as_bytes())), "{stdout}");
+    assert!(
+        stdout.contains(&sha256::hex(repo.value.as_bytes())),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -339,7 +363,11 @@ fn a_scanner_that_fails_is_a_failure_that_does_not_repeat_its_stderr() {
         assert_clean("stderr", &run.stderr, &repo.value);
         assert!(run.stderr.contains("gitleaks"), "{}", run.stderr);
         assert!(run.stderr.contains("exited with code 3"), "{}", run.stderr);
-        assert_eq!(fs::read_dir(&repo.tmp).unwrap().count(), 0, "a file was left");
+        assert_eq!(
+            fs::read_dir(&repo.tmp).unwrap().count(),
+            0,
+            "a file was left"
+        );
     }
 }
 
@@ -389,7 +417,11 @@ fn a_gitleaks_toml_that_allowlists_the_file_changes_nothing() {
         .env("STANDIN_SECRET", &repo.value)
         .output()
         .unwrap();
-    assert_eq!(control.status.code(), Some(0), "the control does not exclude the file");
+    assert_eq!(
+        control.status.code(),
+        Some(0),
+        "the control does not exclude the file"
+    );
 
     let without = Repo::new("own-config-without");
     without.stage_secret("src/app.txt");
@@ -475,7 +507,11 @@ fn a_run_without_a_scope_or_with_an_unknown_option_is_a_usage_error() {
         let run = repo.run(args);
         assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
         assert!(run.stdout.is_empty(), "{}", run.stdout);
-        assert!(run.stderr.contains("codebase secrets --staged"), "{}", run.stderr);
+        assert!(
+            run.stderr.contains("codebase secrets --staged"),
+            "{}",
+            run.stderr
+        );
         assert!(!repo.record.exists());
     }
 }
@@ -504,17 +540,6 @@ fn a_scanner_that_is_not_installed_is_named() {
             .join(format!("gitleaks{}", std::env::consts::EXE_SUFFIX)),
     )
     .unwrap();
-    // `git` stays reachable: it is linked next to the missing scanner.
-    let git_path = String::from_utf8(
-        Command::new("sh")
-            .args(["-c", "command -v git"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(git_path.trim(), repo.bin.join("git")).unwrap();
     let run = repo.run(&["--staged"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{}", run.stdout);

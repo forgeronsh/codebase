@@ -87,6 +87,7 @@ name = "codebase-cli"
 version = "0.0.0"
 dependencies = [
  "codebase-core",
+ "codebase-secrets",
  "rustix",
  "serde_json",
  "thiserror",
