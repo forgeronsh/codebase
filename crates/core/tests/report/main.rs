@@ -8,6 +8,7 @@
 mod fixture;
 mod golden;
 mod layout;
+mod sarif;
 
 use std::num::NonZeroU32;
 
