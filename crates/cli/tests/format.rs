@@ -1358,6 +1358,35 @@ fn a_file_written_by_someone_else_during_a_staged_check_is_kept_and_the_run_exit
     assert_eq!(repo.index(), index);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_already_put_back_has_no_copy_left_for_the_recovery_by_hand() {
+    // Two partly staged files; the provider writes to one of them during a check. The other is
+    // put back normally: only the first keeps its copy in `worktree/`, so that `cp -R worktree/.
+    // .` (the recovery the message gives) can never overwrite a file that is already done.
+    let repo = Repo::new("recovery-copies");
+    repo.write("src/other.rs", OTHER);
+    repo.stage(&["src/unformatted.rs", "src/other.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    let other = format!("{OTHER}{UNSTAGED_TAIL}");
+    repo.write("src/other.rs", &other);
+    repo.write(
+        ".codebase/adapters/rustfmt.toml",
+        "name = \"rustfmt\"\nprovider = \"rustfmt\"\nexecutable = \"sh\"\n\n\
+         [intentions.format]\noutput = \"rustfmt-diff\"\n\
+         capabilities = [\"check\", \"files\", \"position\"]\nscope = \"files\"\n\
+         check = [\"-c\", \"echo '// another writer' >> src/unformatted.rs; printf 'Formatting %s/src/unformatted.rs\\\\nSpent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase\\\\n' \\\"$(pwd -P)\\\"\", \"sh\", \"--\", \"{files}\"]\n\
+         languages = [\"rust\"]\n",
+    );
+    let run = repo.codebase(&["format", "--staged", "--check"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert_eq!(repo.read("src/other.rs"), other, "{run:?}");
+    let worktree = repo.top.join(".git/codebase-staged/worktree/src");
+    assert!(worktree.join("unformatted.rs").exists(), "{run:?}");
+    assert!(!worktree.join("other.rs").exists(), "{run:?}");
+}
+
 /// Installs a pre-commit hook that runs `codebase format --staged --fix`, as a person would.
 #[cfg(unix)]
 fn install_the_hook(repo: &Repo) {

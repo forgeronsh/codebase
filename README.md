@@ -84,7 +84,7 @@ Nothing should write to the working tree during a `--staged` run: while a file i
 
 In a git hook, a staged run reads and writes the index git gave the hook (`GIT_INDEX_FILE`): with `git commit -a` or `git commit -- <path>` that is the temporary index that holds what the commit will contain, so the commit holds the fix. With `git commit -- <path>`, git then puts back in the repository's own index what it had staged before the hook, so a fix of the committed path stays in the commit and the working tree, and shows as a change still to stage.
 
-A run never stages a change you did not stage: it stages only the fix of a file that was staged, and stages nothing when a fix does not end normally. A failure, a refusal, or an interrupt (Ctrl-C, or the system asking Codebase to end) after the set-aside puts the unstaged part back and stages nothing. If something cannot be put back, or the process is killed without being able to, the folder `codebase-staged` stays, holding your copies at the paths they have in the repository (`cp -R worktree/. .` from the root puts them back), and the next `--staged` run refuses, naming it, until you remove it. The same folder keeps two runs from being at the staged files together. git writes and stages the files, so the repository's `.gitattributes` conversions and filters apply, as for a `git add` of yours. As for `--fix` alone, a staged file that declares a module the selection leaves out (an unstaged `mod`) makes rustfmt reach that module: if it would change, the fix refuses and names it.
+A run never stages a change you did not stage: it stages only the fix of a file that was staged, and stages nothing when a fix does not end normally. A failure, a refusal, or an interrupt (Ctrl-C, or the system asking Codebase to end) after the set-aside puts the unstaged part back and stages nothing. If something cannot be put back, or the process is killed without being able to, the folder `codebase-staged` stays, holding your copies at the paths they have in the repository (`cp -R worktree/. .` from the root puts them back; a copy is removed once its file is put back, so that the command never undoes a file already restored or merged), and the next `--staged` run refuses, naming it, until you remove it. The same folder keeps two runs from being at the staged files together. git writes and stages the files, so the repository's `.gitattributes` conversions and filters apply, as for a `git add` of yours. As for `--fix` alone, a staged file that declares a module the selection leaves out (an unstaged `mod`) makes rustfmt reach that module: if it would change, the fix refuses and names it.
 
 ### Only the files changed since a base
 
@@ -113,6 +113,8 @@ capabilities = ["check", "position", "rule"]
 check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--", "-D", "warnings"]
 languages = ["rust"]
 ```
+
+cargo prints a finding again for each target that compiles the same code (a library and its tests, for instance), so the reader keeps one finding for messages that agree on level, code, text and spans. The limit: two identical warnings inside one compilation (two functions that include the same file, two modules loaded from one file by a path attribute) are the same message to the reader, which gives one finding where rustc printed two. cargo's JSON has no field that tells a repeat from a replay, and the finding stays, once, at that place: fixing it fixes both.
 
 ### Central rule names
 
