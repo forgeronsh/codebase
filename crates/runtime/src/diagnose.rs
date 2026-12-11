@@ -1272,7 +1272,8 @@ mod tests {
         let granted = adapter.require("format", &[Capability::Check]).unwrap();
         let fixed =
             batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
-        let budget = fixed + batches::fixed_cost("", &files[..1]);
+        // The budget holds the longest path alone, never the two together: two batches.
+        let budget = fixed + batches::fixed_cost("", &files[1..]);
         let provided = check(&root, &adapter, "format", &files, Limits::default(), budget)
             .unwrap_or_else(|error| panic!("rustfmt failed: {error}"));
         assert_eq!(provided.batched, vec![("rustfmt".to_owned(), 2)]);
