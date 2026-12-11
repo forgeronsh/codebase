@@ -190,6 +190,9 @@
   "summary.files_checked": [
     "integer"
   ],
+  "summary.files_unknown": [
+    "boolean"
+  ],
   "summary.files_with_findings": [
     "integer"
   ],

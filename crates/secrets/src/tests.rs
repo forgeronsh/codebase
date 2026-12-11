@@ -326,7 +326,7 @@ fn history_findings() -> Vec<Diagnostic> {
 }
 
 #[test]
-fn the_commit_of_a_finding_is_read_back_from_the_sentence_the_core_wrote() {
+fn the_commit_of_a_finding_is_the_field_the_core_set_and_not_its_sentence() {
     let findings = history_findings();
     let commits: Vec<Option<&str>> = findings.iter().map(commit_of).collect();
     let a = "a".repeat(40);
@@ -337,6 +337,14 @@ fn the_commit_of_a_finding_is_read_back_from_the_sentence_the_core_wrote() {
     );
     // A staged finding has none.
     assert_eq!(commit_of(&leak("r", "a.txt", 1)), None);
+    // A sentence that says a commit names none: only the field does.
+    let said = Diagnostic::new(
+        "gitleaks",
+        "r",
+        Severity::Error,
+        format!("a secret was found by the rule `r` in the commit `{a}`"),
+    );
+    assert_eq!(commit_of(&said), None);
 }
 
 #[test]
