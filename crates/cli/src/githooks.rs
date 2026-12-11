@@ -4,8 +4,13 @@
 //! configuration and the hooks folder, and applies the plan to the files. It is not
 //! [`hooks`](crate::hooks), the hooks of an intention.
 //!
-//! `codebase githooks run <hook>` is what a dispatcher calls: the step of the hook. It runs
-//! nothing yet.
+//! `codebase githooks run <hook>` is what a dispatcher calls: the step of the hook (CB-90). At
+//! `pre-commit` it is `codebase secrets --staged`, at `commit-msg` it is `codebase commit-msg
+//! FILE`, with the file git gives. The step is the wiring of two intentions that depend on
+//! neither this crate nor each other (decision CB-175); what each says, and its exit code, is
+//! theirs. A hook that cannot run its check refuses the commit: every exit code but 0 does, and
+//! both commands give 2 when they have no result (a program they need is missing, did not end,
+//! printed what cannot be read), so nothing here maps an error to an acceptance.
 
 use std::fs;
 use std::io::{self, Write};
@@ -19,6 +24,7 @@ use codebase_githooks::{
 };
 
 use crate::runner::{self, Limits};
+use crate::{commit_msg, secrets};
 
 const USAGE: &str = "usage: codebase githooks install | uninstall | run <pre-commit|commit-msg>";
 
@@ -61,7 +67,7 @@ pub fn run(args: &[String]) -> ExitCode {
     {
         ["install"] => change(plan_install),
         ["uninstall"] => change(|dir, observed| Ok(plan_uninstall(dir, observed))),
-        ["run", name, ..] => step(name),
+        ["run", name, rest @ ..] => return step(name, rest),
         _ => Err(Error::Usage),
     };
     match result {
@@ -73,12 +79,35 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// The step of a hook, called by its dispatcher. It does nothing yet: what the hooks check is
-/// the next ticket's.
-fn step(name: &str) -> Result<(), Error> {
-    Hook::parse(name)
-        .map(|_| ())
-        .ok_or_else(|| Error::UnknownHook(name.to_string()))
+/// The step of a hook, called by its dispatcher with the arguments git gave the hook: none at
+/// `pre-commit`, the message file at `commit-msg`. Anything else is not git's call, and gives no
+/// acceptance. It says that the commit is refused whenever the check did not end with 0, so that
+/// a person reading git's output knows why the commit did not happen.
+fn step(name: &str, args: &[&str]) -> ExitCode {
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let code = match (Hook::parse(name), args.as_slice()) {
+        (Some(Hook::PreCommit), []) => secrets::run(&["--staged".to_owned()]),
+        (Some(Hook::CommitMsg), [_]) => commit_msg::run(&args),
+        (Some(hook), _) => {
+            eprintln!(
+                "codebase: the {} hook takes {}: {USAGE}",
+                hook.name(),
+                match hook {
+                    Hook::PreCommit => "no argument",
+                    Hook::CommitMsg => "one argument, the message file",
+                }
+            );
+            ExitCode::from(2)
+        }
+        (None, _) => {
+            eprintln!("codebase: {}", Error::UnknownHook(name.to_string()));
+            ExitCode::from(2)
+        }
+    };
+    if code != ExitCode::SUCCESS {
+        eprintln!("codebase: {name} hook: the commit is refused");
+    }
+    code
 }
 
 /// An install or an uninstall: read where git looks for hooks and what is there, plan, apply,
