@@ -1,0 +1,15 @@
+# rustfmt through cargo, on the whole workspace, with the flags `scripts/lint` had before it went
+# through Codebase. `cargo fmt` reads the edition from each crate's Cargo.toml and walks the
+# workspace's members only, so the deliberately unformatted files of the test fixtures, which are
+# projects of their own, are not seen. `--check` prints a text diff and exits 1 when a file
+# would change.
+name = "rustfmt"
+provider = "rustfmt"
+executable = "cargo"
+
+[intentions.format]
+output = "rustfmt-diff"
+capabilities = ["check", "position"]
+scope = "workspace"
+check = ["fmt", "--all", "--check", "--", "-v", "--color", "never"]
+languages = ["rust"]
