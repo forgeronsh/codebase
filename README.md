@@ -68,6 +68,29 @@ The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the t
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
+## Lint Rust with clippy
+
+`codebase lint` runs clippy through cargo, once for the whole workspace, and reads cargo's JSON (`output = "cargo-json"`). The adapter passes clippy's own flags, and Codebase does not rewrite them. With `-D warnings`, every finding is an error and fails the lint (exit code `1`), as `cargo clippy -- -D warnings` fails:
+
+```toml
+# .codebase/config.toml
+[intentions.lint.default]
+rust = "clippy"
+
+# .codebase/adapters/clippy.toml
+name = "clippy"
+provider = "clippy"
+executable = "cargo"
+
+[intentions.lint]
+output = "cargo-json"
+capabilities = ["check", "position", "rule"]
+check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--", "-D", "warnings"]
+languages = ["rust"]
+```
+
+Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
+
 ## Documentation
 
 - [Exit codes and limits of a run](docs/exit-codes-and-limits.md): what `codebase lint` returns, and the timeout and output limits of a provider or a hook.

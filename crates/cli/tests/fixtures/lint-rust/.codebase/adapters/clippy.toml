@@ -1,0 +1,12 @@
+# clippy through cargo, on the whole workspace and every target, in cargo's JSON. `-D warnings`
+# makes every finding an error, so that a warning fails the lint; cargo then exits with 101,
+# which the cargo-json dialect reads when every error is a lint finding (CB-203).
+name = "clippy"
+provider = "clippy"
+executable = "cargo"
+
+[intentions.lint]
+output = "cargo-json"
+capabilities = ["check", "position", "rule"]
+check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--", "-D", "warnings"]
+languages = ["rust"]
