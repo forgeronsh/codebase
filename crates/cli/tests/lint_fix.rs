@@ -327,3 +327,46 @@ fn a_link_the_workspace_tool_replaces_with_a_file_is_put_back_as_the_link() {
         "{run:?}"
     );
 }
+
+/// B2 of the second review round of CB-92: when the workspace tool also reached a file outside
+/// the selection, the guard put it back and took the files of the selection for creations of
+/// the tool, which it removed. A file the caller selected is never removed.
+#[test]
+fn a_selected_file_survives_when_the_workspace_tool_reaches_a_gitignored_one() {
+    let repo = with_ignored_folder("selected-survives");
+    let run = repo.lint(&["--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("gen/gen.rs"), "{run:?}");
+    // The file of the selection is still there, and is the one the tool fixed.
+    assert!(repo.root.join("src/inside.rs").exists(), "{run:?}");
+    assert_eq!(repo.read("src/inside.rs"), "let a = fixed;\n", "{run:?}");
+    // The message names only what the tool touched outside the selection.
+    assert!(!run.stderr.contains("src/inside.rs"), "{run:?}");
+}
+
+/// Every file of the selection survives, however many there are and whatever their folders.
+#[test]
+fn every_selected_file_survives_the_guard() {
+    let repo = with_ignored_folder("all-selected-survive");
+    repo.write("src/a.rs", "let a = SAFE;\n");
+    repo.write("src/deep/b.rs", "let b = UNSAFE;\n");
+    repo.write("c.rs", "let c = SAFE;\n");
+    let run = repo.lint(&["--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    for file in ["src/inside.rs", "src/a.rs", "src/deep/b.rs", "c.rs"] {
+        assert!(repo.root.join(file).exists(), "{file}: {run:?}");
+    }
+    assert_eq!(repo.read("src/deep/b.rs"), "let b = UNSAFE;\n", "{run:?}");
+}
+
+/// A file that was there before is not a creation of the tool, whatever its folder: the tool
+/// that rewrites a file of a folder the selection leaves out has it put back, never removed.
+#[test]
+fn a_file_that_was_there_before_is_never_removed_as_a_creation() {
+    let repo = with_ignored_folder("there-before");
+    repo.write("gen/other.rs", "let o = plain;\n");
+    let run = repo.lint(&["--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert_eq!(repo.read("gen/other.rs"), "let o = plain;\n", "{run:?}");
+    assert_eq!(repo.read("gen/gen.rs"), "let g = SAFE;\n", "{run:?}");
+}
