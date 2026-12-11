@@ -22,6 +22,12 @@ status=0
 # (husky does), so a shell script runs with $0 set to this file's path, which is the path git
 # gave the hook before the install; any other hook is run as it is.
 run_chained() {{
+  # A script is passed to the shell as one argument: past what the system takes for one
+  # (128 KiB on Linux) it could not start. A larger one runs as the file it is.
+  if [ "$(wc -c < "$chained")" -gt 100000 ]; then
+    "$chained" "$@"
+    return $?
+  fi
   first=$(head -n 1 "$chained")
   interp=
   flag=

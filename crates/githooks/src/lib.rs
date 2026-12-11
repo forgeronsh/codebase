@@ -15,5 +15,5 @@ pub use dispatcher::{dispatcher, is_dispatcher};
 pub use hook::Hook;
 pub use location::hooks_dir;
 pub use plan::{
-    HookPlan, Observed, Outcome, Plan, PlanError, Slot, Step, plan_install, plan_uninstall,
+    HookPlan, Observed, Outcome, Plan, PlanError, Slot, Step, Warning, plan_install, plan_uninstall,
 };
