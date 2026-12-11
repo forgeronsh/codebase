@@ -162,9 +162,20 @@ impl Repo {
 
     /// What the stand-in was given: its arguments, then the text of its configuration.
     fn recorded(&self) -> (Vec<String>, String) {
+        let (args, config, _) = self.recorded_all();
+        (args, config)
+    }
+
+    /// The arguments, the configuration and the ignore file the stand-in was given.
+    fn recorded_all(&self) -> (Vec<String>, String, String) {
         let text = fs::read_to_string(&self.record).unwrap();
-        let (args, config) = text.split_once("\n--- config\n").unwrap();
-        (args.lines().map(str::to_owned).collect(), config.to_owned())
+        let (args, rest) = text.split_once("\n--- config\n").unwrap();
+        let (config, ignore) = rest.split_once("\n--- ignore\n").unwrap();
+        (
+            args.lines().map(str::to_owned).collect(),
+            config.to_owned(),
+            ignore.to_owned(),
+        )
     }
 
     /// Every file under the repository except `.git`, by path, with its bytes.
@@ -547,4 +558,94 @@ fn a_scanner_that_is_not_installed_is_named() {
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("gitleaks"), "{}", run.stderr);
     assert!(run.stderr.contains("cannot be found"), "{}", run.stderr);
+}
+
+// ---- round 2 of the review: a `.gitleaksignore` of the repository hides nothing
+
+/// The fingerprint gitleaks gives the leak of `stage_secret`: file, rule, line.
+const FINGERPRINT: &str = "src/app.txt:standin-secret:3";
+
+#[test]
+fn the_scanner_is_given_an_ignore_file_of_codebase_and_a_source_that_is_not_the_work_tree() {
+    let repo = Repo::new("ignore-arguments");
+    repo.stage_secret("src/app.txt");
+    let run = repo.run(&["--staged"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let (args, _, ignore) = repo.recorded_all();
+    let at = args
+        .iter()
+        .position(|arg| arg == "--gitleaks-ignore-path")
+        .unwrap();
+    let path = PathBuf::from(&args[at + 1]);
+    assert!(
+        path.starts_with(&repo.tmp),
+        "{path:?} is not in the folder of Codebase"
+    );
+    assert!(!path.starts_with(&repo.root), "{path:?}");
+    // Empty: it hides nothing.
+    assert_eq!(ignore, "");
+    // The source of the scan, the last argument, is the git directory: gitleaks reads a
+    // `.gitleaksignore` in the source, and nothing a repository commits is in `.git`.
+    let source = PathBuf::from(args.last().unwrap());
+    assert!(source.is_absolute(), "{source:?}");
+    assert_eq!(
+        fs::canonicalize(&source).unwrap(),
+        fs::canonicalize(repo.root.join(".git")).unwrap()
+    );
+    assert_ne!(
+        fs::canonicalize(&source).unwrap(),
+        fs::canonicalize(&repo.root).unwrap()
+    );
+}
+
+#[test]
+fn a_gitleaksignore_of_the_repository_hides_nothing_staged_untracked_or_committed() {
+    for how in ["staged", "untracked", "committed"] {
+        let repo = Repo::new(&format!("ignore-{how}"));
+        repo.stage_secret("src/app.txt");
+        repo.write(".gitleaksignore", &format!("{FINGERPRINT}\n"));
+        match how {
+            "staged" => repo.stage(".gitleaksignore"),
+            "committed" => {
+                // Committed with the secret out of the index again: the ignore file alone is in
+                // history, the secret is staged after.
+                repo.stage(".gitleaksignore");
+                git(
+                    &repo.root,
+                    &[
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@example.com",
+                        "commit",
+                        "-q",
+                        "-m",
+                        "ignore",
+                        "--",
+                        ".gitleaksignore",
+                    ],
+                );
+            }
+            _ => {}
+        }
+        let run = repo.run(&["--staged", "--json"]);
+        assert_eq!(run.code, Some(1), "{how}: {run:?}");
+        assert_eq!(json(&run)["diagnostics"][0]["location"]["line"], 3, "{how}");
+    }
+}
+
+#[test]
+fn the_control_a_scanner_left_to_the_repository_obeys_its_gitleaksignore() {
+    // The stand-in, given no ignore file and the work tree as its source, reads the repository's
+    // `.gitleaksignore` as gitleaks does, and finds nothing: so the test above means something.
+    let repo = Repo::new("ignore-control");
+    repo.stage_secret("src/app.txt");
+    repo.write(".gitleaksignore", &format!("{FINGERPRINT}\n"));
+    let control = Command::new(standin())
+        .args(["git", "--staged"])
+        .current_dir(&repo.root)
+        .env("STANDIN_SECRET", &repo.value)
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(0), "the control hides nothing");
 }

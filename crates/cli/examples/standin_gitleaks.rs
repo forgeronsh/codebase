@@ -11,6 +11,10 @@
 //!   file that is not staged;
 //! - the configuration: `--config` first, else the `.gitleaks.toml` of the folder it runs in,
 //!   whose `paths = ["..."]` allowlist excludes files, as gitleaks' does;
+//! - the ignore files: the `.gitleaksignore` of the folder named by `--gitleaks-ignore-path` (or the
+//!   file itself), and the one of the scan's source, the last argument when it is not an option
+//!   (else the folder it runs in), each line `path:rule:line` hiding a leak, as gitleaks 8.30.1
+//!   reads both whatever it is told;
 //! - `gitleaks:allow` on a line, unless `--ignore-gitleaks-allow` is given;
 //! - redaction: with `--redact` or `--redact=100` the value fields print `REDACTED`, unless
 //!   `STANDIN_UNREDACTED` is set, which prints the value whatever it was told.
@@ -20,7 +24,8 @@
 //! sha256 of it in hex, and `STANDIN_MODE=chatty` also prints it on stderr. `STANDIN_MODE=fail`
 //! prints it on stderr and exits 3, as a scanner that crashed. `STANDIN_RECORD`, a file the
 //! test names, receives the arguments it got, one per line, then `--- config`, then the text of
-//! the configuration file it was given.
+//! the configuration file it was given, then `--- ignore`, then the text of the file named by
+//! `--gitleaks-ignore-path` (`(none)` without it).
 //!
 //! It exits 1 when it found something, else 0, and prints `[]` in that case.
 
@@ -44,7 +49,16 @@ fn main() -> ExitCode {
         let config = config_path
             .and_then(|path| fs::read_to_string(path).ok())
             .unwrap_or_else(|| "(none)".to_owned());
-        let text = format!("{}\n--- config\n{config}", args.join("\n"));
+        let ignore = args
+            .iter()
+            .position(|arg| arg == "--gitleaks-ignore-path")
+            .and_then(|at| args.get(at + 1))
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_else(|| "(none)".to_owned());
+        let text = format!(
+            "{}\n--- config\n{config}\n--- ignore\n{ignore}",
+            args.join("\n")
+        );
         if fs::write(record, text).is_err() {
             return ExitCode::from(2);
         }
@@ -71,6 +85,7 @@ fn main() -> ExitCode {
     } else {
         Vec::new()
     };
+    let hidden = ignored(&args);
     let files = if mode == "working-tree" {
         working_tree()
     } else {
@@ -83,6 +98,10 @@ fn main() -> ExitCode {
                 continue;
             }
             for (index, line) in text.lines().enumerate() {
+                let fingerprint = format!("{path}:standin-secret:{}", index + 1);
+                if hidden.contains(&fingerprint) {
+                    continue;
+                }
                 if line.contains(&value) && !(allow_comments && line.contains("gitleaks:allow")) {
                     leaks.push(leak(&path, index + 1, line, &value, redacted));
                 }
@@ -102,6 +121,40 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     ExitCode::from(u8::from(!leaks.is_empty()))
+}
+
+/// The fingerprints of the ignore files gitleaks reads: the one `--gitleaks-ignore-path` names
+/// (a file, or a folder that holds one; `.` without the option), and the one in the source of
+/// the scan, the last argument when it is not an option and not a value of one, else `.`.
+fn ignored(args: &[String]) -> Vec<String> {
+    let named = args
+        .iter()
+        .position(|arg| arg == "--gitleaks-ignore-path")
+        .and_then(|at| args.get(at + 1))
+        .map_or(".", String::as_str);
+    let value_of_an_option = |at: usize| {
+        at.checked_sub(1)
+            .and_then(|before| args.get(before))
+            .is_some_and(|before| matches!(before.as_str(), "--config" | "--gitleaks-ignore-path"))
+    };
+    let source = args
+        .iter()
+        .enumerate()
+        .rfind(|(at, arg)| !arg.starts_with('-') && !value_of_an_option(*at) && *at > 0)
+        .map_or(".", |(_, arg)| arg.as_str());
+    let mut fingerprints = Vec::new();
+    for place in [named, source] {
+        let path = Path::new(place);
+        let file = if path.is_dir() {
+            path.join(".gitleaksignore")
+        } else {
+            path.to_owned()
+        };
+        if let Ok(text) = fs::read_to_string(file) {
+            fingerprints.extend(text.lines().map(|line| line.trim().to_owned()));
+        }
+    }
+    fingerprints
 }
 
 /// The record of one leak, with every field gitleaks 8.30.1 prints.
