@@ -19,7 +19,11 @@
 //! error is on stderr, even with `--json`.
 //!
 //! The index is the one git gives the process: inside a git hook, the environment names the
-//! index the commit will take, which is the one to scan.
+//! index the commit will take, which is the one to scan. Git gives it as a path relative to the
+//! work tree at a plain `git commit` (`GIT_INDEX_FILE=.git/index`), and the scanner runs git in
+//! the git directory, where that path leads nowhere: the index would be read as empty and the
+//! scan would end with "no findings". So the variables that locate the repository are made
+//! absolute, from the folder the command started in, before any program is run with them.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +37,7 @@ use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, St
 use codebase_core::output::{self, Status};
 use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, IGNORE_FILE, Scan};
 
+use crate::repository::GIT_LOCATION;
 use crate::runner::{self, RunError};
 
 /// The exit code when Codebase could not give a result.
@@ -75,6 +80,39 @@ enum SecretsError {
     Json(String),
 }
 
+/// The variables that locate the repository or its index, as the environment has them, each
+/// made absolute from `start`, the folder the command started in: where git was started with a
+/// relative path, every program run in another folder would otherwise look in the wrong place.
+type Locations = Vec<(&'static str, PathBuf)>;
+
+fn locations(start: &Path) -> Locations {
+    GIT_LOCATION
+        .into_iter()
+        .filter_map(|name| {
+            let value = std::env::var_os(name)?;
+            Some((name, start.join(value)))
+        })
+        .collect()
+}
+
+/// Where the repository is, for the scanner. It runs git in the git directory `source` (so that no
+/// `.gitleaksignore` of the work tree is read), with the pathspec `.`: once git knows a work tree,
+/// that pathspec is the git directory's place in it and holds no staged file, and the diff is
+/// empty. So the work tree git is told is the git directory itself, which makes `.` the whole
+/// index, whatever the caller's `GIT_WORK_TREE`, `core.worktree` or `git --work-tree` say (an
+/// environment variable wins over the configuration). The git directory is named too, and the
+/// index and the other variables stay as the caller gave them, absolute.
+fn scanner_places<'a>(
+    places: &'a Locations,
+    source: &'a Path,
+) -> impl Iterator<Item = (&'a str, &'a Path)> {
+    places
+        .iter()
+        .filter(|(name, _)| !matches!(*name, "GIT_DIR" | "GIT_WORK_TREE"))
+        .map(|(name, path)| (*name, path.as_path()))
+        .chain([("GIT_DIR", source), ("GIT_WORK_TREE", source)])
+}
+
 /// Runs `codebase secrets` with the arguments after `secrets`.
 pub fn run(args: &[String]) -> ExitCode {
     match secrets(args) {
@@ -90,14 +128,15 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
     let json = parse(args)?;
     let started = Instant::now();
     let start = std::env::current_dir().map_err(SecretsError::CurrentDir)?;
-    let root = toplevel(&start)?;
-    let staged = staged_files(&root)?;
+    let places = locations(&start);
+    let root = toplevel(&start, &places)?;
+    let staged = staged_files(&root, &places)?;
     let limits = limits(&root)?;
     let diagnostics = if staged.is_empty() {
         // Nothing to look at: the scanner is not run.
         Vec::new()
     } else {
-        scan(&root, &staged, limits)?
+        scan(&root, &places, &staged, limits)?
     };
     let report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
         .files_checked(u32::try_from(staged.len()).unwrap_or(u32::MAX))
@@ -141,10 +180,11 @@ fn parse(args: &[String]) -> Result<bool, SecretsError> {
     Ok(json)
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
+fn git(root: &Path, places: &Locations, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
     let output = Command::new("git")
         .args(GIT_NO_PROGRAM)
         .args(args)
+        .envs(places.iter().map(|(name, path)| (name, path)))
         .current_dir(root)
         .output()
         .map_err(|error| SecretsError::Git(format!("git cannot be run: {error}")))?;
@@ -158,8 +198,8 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
 }
 
 /// The root of the repository `start` is in.
-fn toplevel(start: &Path) -> Result<PathBuf, SecretsError> {
-    let printed = git(start, &["rev-parse", "--show-toplevel"])?;
+fn toplevel(start: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
+    let printed = git(start, places, &["rev-parse", "--show-toplevel"])?;
     let text = String::from_utf8_lossy(&printed);
     let line = text.trim_end_matches(['\n', '\r']);
     if line.is_empty() {
@@ -172,8 +212,8 @@ fn toplevel(start: &Path) -> Result<PathBuf, SecretsError> {
 
 /// The git directory of the repository, absolute: the folder the scanner is told to scan, since
 /// it reads a `.gitleaksignore` in the folder it scans and a repository's is in the work tree.
-fn git_directory(root: &Path) -> Result<PathBuf, SecretsError> {
-    let printed = git(root, &["rev-parse", "--absolute-git-dir"])?;
+fn git_directory(root: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
+    let printed = git(root, places, &["rev-parse", "--absolute-git-dir"])?;
     let text = String::from_utf8_lossy(&printed);
     let line = text.trim_end_matches(['\n', '\r']);
     if line.is_empty() {
@@ -186,9 +226,10 @@ fn git_directory(root: &Path) -> Result<PathBuf, SecretsError> {
 
 /// The files staged for the next commit that still exist in the index, relative to the root with
 /// `/` between folders: what `git diff --cached` lists, without the files it deletes.
-fn staged_files(root: &Path) -> Result<Vec<String>, SecretsError> {
+fn staged_files(root: &Path, places: &Locations) -> Result<Vec<String>, SecretsError> {
     let printed = git(
         root,
+        places,
         &["diff", "--cached", "--name-only", "-z", "--diff-filter=d"],
     )?;
     let mut files: Vec<String> = printed
@@ -222,11 +263,12 @@ fn limits(root: &Path) -> Result<Limits, SecretsError> {
 /// Runs the scanner on the staged files and reads what it found, kept to the staged files.
 fn scan(
     root: &Path,
+    places: &Locations,
     staged: &[String],
     limits: Limits,
 ) -> Result<Vec<codebase_core::diagnostics::Diagnostic>, SecretsError> {
     let folder = ConfigurationFolder::create()?;
-    let source = git_directory(root)?;
+    let source = git_directory(root, places)?;
     let scan = Scan::new(&folder.file, &folder.ignore, &source)?;
     let command_name = format!("{} git --staged", scan.executable());
     let failure = |message: String| SecretsError::Scanner {
@@ -235,7 +277,10 @@ fn scan(
         message,
     };
     let mut provider = Command::new(scan.executable());
-    provider.args(scan.args()).current_dir(root);
+    provider
+        .args(scan.args())
+        .envs(scanner_places(places, &source))
+        .current_dir(root);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
