@@ -6,7 +6,8 @@
 //! What it takes from gitleaks, so that a test of what Codebase gives it means something:
 //!
 //! - the scope: with `--staged` it reads the content of the index (`git diff --cached`, then
-//!   `git show :path`), never the working tree; `STANDIN_MODE=working-tree` makes it a scanner
+//!   `git show :path`, run in the source of the scan, with the environment it has), never the
+//!   working tree; `STANDIN_MODE=working-tree` makes it a scanner
 //!   that reads the working tree anyway, to see what Codebase does with a report that names a
 //!   file that is not staged;
 //! - the configuration: `--config` first, else the `.gitleaks.toml` of the folder it runs in,
@@ -89,7 +90,7 @@ fn main() -> ExitCode {
     let files = if mode == "working-tree" {
         working_tree()
     } else {
-        staged()
+        staged(source(&args))
     };
     let mut leaks = Vec::new();
     if !value.is_empty() {
@@ -123,6 +124,20 @@ fn main() -> ExitCode {
     ExitCode::from(u8::from(!leaks.is_empty()))
 }
 
+/// The source of the scan: the last argument when it is not an option and not a value of one,
+/// else `.`.
+fn source(args: &[String]) -> &str {
+    let value_of_an_option = |at: usize| {
+        at.checked_sub(1)
+            .and_then(|before| args.get(before))
+            .is_some_and(|before| matches!(before.as_str(), "--config" | "--gitleaks-ignore-path"))
+    };
+    args.iter()
+        .enumerate()
+        .rfind(|(at, arg)| !arg.starts_with('-') && !value_of_an_option(*at) && *at > 0)
+        .map_or(".", |(_, arg)| arg.as_str())
+}
+
 /// The fingerprints of the ignore files gitleaks reads: the one `--gitleaks-ignore-path` names
 /// (a file, or a folder that holds one; `.` without the option), and the one in the source of
 /// the scan, the last argument when it is not an option and not a value of one, else `.`.
@@ -132,16 +147,7 @@ fn ignored(args: &[String]) -> Vec<String> {
         .position(|arg| arg == "--gitleaks-ignore-path")
         .and_then(|at| args.get(at + 1))
         .map_or(".", String::as_str);
-    let value_of_an_option = |at: usize| {
-        at.checked_sub(1)
-            .and_then(|before| args.get(before))
-            .is_some_and(|before| matches!(before.as_str(), "--config" | "--gitleaks-ignore-path"))
-    };
-    let source = args
-        .iter()
-        .enumerate()
-        .rfind(|(at, arg)| !arg.starts_with('-') && !value_of_an_option(*at) && *at > 0)
-        .map_or(".", |(_, arg)| arg.as_str());
+    let source = source(args);
     let mut fingerprints = Vec::new();
     for place in [named, source] {
         let path = Path::new(place);
@@ -177,18 +183,25 @@ fn leak(path: &str, line_number: usize, line: &str, value: &str, redacted: bool)
     )
 }
 
-/// The files of the index and their content, as `git show :path` gives it.
-fn staged() -> Vec<(String, String)> {
-    let listing = git(&["diff", "--cached", "--name-only", "-z", "--diff-filter=d"]);
+/// The files of the index and their content, as `git show :path` gives it. As gitleaks does, it
+/// runs git in the source of the scan with the environment it was given: a `GIT_INDEX_FILE` that
+/// a git hook gives as a path relative to the work tree is then looked for from the source,
+/// where there is no such file, and the index is read as empty.
+fn staged(source: &str) -> Vec<(String, String)> {
+    let listing = git(
+        source,
+        &["diff", "--cached", "--name-only", "-z", "--diff-filter=d"],
+    );
     listing
         .split('\0')
         .filter(|path| !path.is_empty())
-        .map(|path| (path.to_owned(), git(&["show", &format!(":{path}")])))
+        .map(|path| (path.to_owned(), git(source, &["show", &format!(":{path}")])))
         .collect()
 }
 
-fn git(args: &[&str]) -> String {
+fn git(source: &str, args: &[&str]) -> String {
     Command::new("git")
+        .current_dir(source)
         .args(args)
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())

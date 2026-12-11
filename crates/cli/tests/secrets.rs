@@ -491,6 +491,35 @@ fn what_is_staged_is_scanned_even_when_the_working_tree_no_longer_holds_it() {
     assert_eq!(json(&run)["diagnostics"][0]["location"]["line"], 3);
 }
 
+/// A git hook is given the index as a path relative to the work tree (`.git/index` at a plain
+/// `git commit`), and the scanner runs git in the source it is told to scan, which is not the work
+/// tree: the path must reach it as it is for git, or the index it looks for is not there and
+/// nothing is staged as far as it can see (CB-90).
+#[test]
+fn an_index_named_by_a_relative_path_is_the_one_scanned() {
+    let repo = Repo::new("relative-index");
+    repo.stage_secret("src/app.txt");
+    for env in [
+        &[("GIT_INDEX_FILE", ".git/index")][..],
+        &[("GIT_INDEX_FILE", ".git/index"), ("GIT_DIR", ".git")],
+        &[
+            ("GIT_INDEX_FILE", ".git/index"),
+            ("GIT_DIR", ".git"),
+            ("GIT_WORK_TREE", "."),
+        ],
+    ] {
+        let run = repo.run_with(&["--staged"], env);
+        assert_eq!(run.code, Some(1), "{env:?}: {run:?}");
+        assert!(
+            run.stdout.contains("src/app.txt:3"),
+            "{env:?}: {}",
+            run.stdout
+        );
+        assert_clean("stdout", &run.stdout, &repo.value);
+        assert_clean("stderr", &run.stderr, &repo.value);
+    }
+}
+
 #[test]
 fn a_report_that_names_a_file_that_is_not_staged_is_refused_whole() {
     // A scanner that reads the working tree, as a faulty one might: its report cannot be taken
