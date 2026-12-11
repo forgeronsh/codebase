@@ -36,7 +36,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 ## Exit codes
 
-`codebase lint` runs the providers that `.codebase/` routes `lint` to, and prints what they found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`). Its exit code means the same thing whatever the provider:
+`codebase lint` runs the providers that `.codebase/` routes `lint` to, and prints what they found for a person, or as one JSON document with `--json` (schema `codebase.diagnostics/v1`; [what may change within v1, and what a reader of an older v1 document can expect](crates/core/src/diagnostics/json.rs)). Its exit code means the same thing whatever the provider:
 
 - `0`: the result passes: no finding, or findings of severity warning or info only. Neither fails a run; the JSON document says `"ok": true`.
 - `1`: the result holds at least one finding of severity error (`"ok": false`).

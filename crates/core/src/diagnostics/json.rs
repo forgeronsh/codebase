@@ -1,11 +1,26 @@
 //! A diagnostics result as one JSON document, for an agent.
 //!
-//! The document is a contract (spike 08 style guide, section 8): `schema` comes first and names its
-//! version; within a version a field keeps its name, its type and its meaning, and a field is added,
-//! never taken away. An absent value is `null`, never a missing key, so that every document of a
-//! version has the same keys. Keys are `snake_case`, durations `*_ms`, paths relative to the root,
-//! lines and columns start at 1 and count Unicode scalar values. No timestamp and no absolute path:
-//! the same result gives the same document.
+//! The document is a contract (spike 08 style guide, section 8; decision CB-66, which amends
+//! CB-35): `schema` comes first and names its version, and these rules hold within a version.
+//!
+//! 1. A field may be added. A field is never removed, renamed or retyped, and its meaning never
+//!    changes: any of those needs a new version of the family.
+//! 2. Codebase always writes every key of the version it implements. An absent value is `null`
+//!    or an empty list, never a missing key.
+//! 3. A reader ignores a key it does not know. A key added after the first release of a version
+//!    may be missing from a document written before it: the reader then takes that key's empty
+//!    value, an empty list for a list and `null` otherwise. Each added key states its empty value
+//!    in its doc comment, and that value means the same as a document written before the key
+//!    existed (`failed` empty means no provider failed).
+//! 4. In the JSON Schema, the keys present at the first release of a version are required, and
+//!    a key added after it is not, its description giving the Codebase version that added it and
+//!    its empty value. Until the first release, every key is required. (Built when the first
+//!    release is prepared.)
+//!
+//! Keys are `snake_case`, durations `*_ms`, paths relative to the root, lines and columns start
+//! at 1 and count Unicode scalar values. No timestamp and no absolute path: the same result gives
+//! the same document. The golden test fails on any change of shape: an addition updates the golden
+//! file, and its pull request says that the key is an addition within the version (point 1).
 //!
 //! An integer field is a JSON integer, and that is all the contract holds of it: its sign and its
 //! width (the `format`, `minimum` and `maximum` the schema derives from the Rust type) may change
@@ -22,7 +37,8 @@ use super::report::Report;
 use super::{Diagnostic, Edit, Region, Safety, Severity};
 
 /// The name and version of the document's shape. Renaming, removing or retyping a field means a
-/// new version: the golden test of `tests/report/golden.rs` fails until it changes.
+/// new version, and adding one does not (see the module doc): the golden test of
+/// `tests/report/golden.rs` fails until the golden file or this version changes.
 pub const SCHEMA: &str = "codebase.diagnostics/v1";
 
 /// Writes the result as a pretty-printed JSON document.
