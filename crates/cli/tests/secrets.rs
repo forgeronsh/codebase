@@ -1482,6 +1482,72 @@ fn merges_are_read_as_what_they_changed_only_when_the_scope_holds_one() {
     );
 }
 
+/// A repository whose last commit is an octopus merge (three parents) that adds the planted
+/// value in a file of its own. Returns the base commit, the head of one merged branch and the
+/// merge.
+fn octopus_that_adds_the_value(repo: &Repo) -> (String, String, String) {
+    let base = repo.commit_clean("a.txt", "base");
+    let main = git_out(&repo.root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&repo.root, &["checkout", "-q", "-b", "one", &base]);
+    let one = repo.commit_clean("one.txt", "one");
+    git(&repo.root, &["checkout", "-q", "-b", "two", &base]);
+    repo.commit_clean("two.txt", "two");
+    git(&repo.root, &["checkout", "-q", &main]);
+    repo.commit_clean("main.txt", "main");
+    git_must(
+        &repo.root,
+        &["merge", "-q", "--no-commit", "--no-ff", "one", "two"],
+    );
+    let merge = repo.commit_adding("evil.txt", "an octopus merge that adds a file");
+    let parents = git_out(&repo.root, &["rev-list", "--no-walk", "--parents", &merge]);
+    assert_eq!(parents.split(' ').count(), 4, "not an octopus: {parents}");
+    (base, one, merge)
+}
+
+#[test]
+fn a_scope_that_holds_an_octopus_merge_is_refused_rather_than_read_in_part() {
+    let repo = Repo::new("merge-octopus");
+    let (base, _, merge) = octopus_that_adds_the_value(&repo);
+    let range = format!("{base}..HEAD");
+    for args in [
+        &["--history"][..],
+        &["--range", &range][..],
+        &["--history", "--json"][..],
+    ] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains("octopus"), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.contains(&merge), "{args:?}: {}", run.stderr);
+        assert_clean("stderr", &run.stderr, &repo.value);
+    }
+}
+
+#[test]
+fn a_range_without_the_octopus_merge_is_scanned_as_before() {
+    let repo = Repo::new("merge-octopus-outside");
+    let (base, one, _) = octopus_that_adds_the_value(&repo);
+    let run = repo.run(&["--range", &format!("{base}..{one}")]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let (args, ..) = repo.recorded_all();
+    assert!(!args.iter().any(|arg| arg.contains("remerge")), "{args:?}");
+}
+
+#[test]
+fn the_file_of_a_resolved_conflict_keeps_its_name_when_a_b_folder_holds_the_same_name() {
+    let repo = Repo::new("merge-b-folder");
+    repo.write("b/f.txt", "nothing here\n");
+    let (base, merge) = conflict_resolved_with_the_value(&repo);
+    let range = format!("{base}..HEAD");
+    for args in [&["--history"][..], &["--range", &range][..]] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(1), "{args:?}: {run:?}");
+        assert!(run.stdout.contains(&merge), "{args:?}: {}", run.stdout);
+        assert!(run.stdout.contains(" f.txt:2"), "{args:?}: {}", run.stdout);
+        assert!(!run.stdout.contains("b/f.txt"), "{args:?}: {}", run.stdout);
+    }
+}
+
 /// A clone of `repo` that holds `depth` commits, and the folder it is in.
 fn shallow_clone(repo: &Repo, name: &str, depth: &str) -> PathBuf {
     let clone = repo.root.parent().unwrap().join(name);
