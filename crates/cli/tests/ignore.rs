@@ -174,8 +174,7 @@ fn the_terminal_view_says_what_was_left_out() {
     repo.ignore("[format]\npaths = [\"src/unformatted.rs\"]\n");
     let run = repo.codebase(&["format", "--check"]);
     assert_eq!(run.code, Some(0), "{run:?}");
-    assert!(run.stdout.contains("src/unformatted.rs"), "{run:?}");
-    assert!(run.stdout.contains("ignored"), "{run:?}");
+    assert!(run.stdout.contains("skipped, ignored: 1 file"), "{run:?}");
 }
 
 #[test]
@@ -242,10 +241,11 @@ fn the_all_section_leaves_a_file_out_of_lint() {
 fn patterns_follow_gitignore_comments_folders_and_negation() {
     let repo = Repo::format("patterns");
     repo.ignore(
-        "[format]\npaths = [\n  \"# a comment is not a pattern\",\n  \"\",\n  \"src/\",\n  \"!src/unformatted.rs\",\n]\n",
+        "[format]\npaths = [\n  \"# a comment is not a pattern\",\n  \"\",\n  \"src/*.rs\",\n  \"!src/unformatted.rs\",\n]\n",
     );
     let run = repo.codebase(&["format", "--check", "--json"]);
-    // The folder is left out, except the file the negation brings back.
+    // The Rust files are left out, except the one the negation brings back (as in git, a path
+    // cannot come back when its folder is left out, so the pattern is not `src/`).
     assert_eq!(run.code, Some(1), "{run:?}");
     assert_eq!(
         run.skipped(),

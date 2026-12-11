@@ -56,7 +56,7 @@ use codebase_core::config::{
 };
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
-use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
+use codebase_core::diagnostics::report::{FailedProvider, Report, Skipped, reason, skip};
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, Asked, OutputError, Status};
@@ -201,11 +201,23 @@ fn run_mode(
     // of one unrouted adapter and no hook has no use for it outside a repository: there is no
     // selection, and nothing is filtered.
     let needs_selection = hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix;
-    let (mut selection, skipped) = match repository::list(&loaded.root) {
+    let (mut selection, mut skipped) = match repository::list(&loaded.root) {
         Ok(listing) => (Some(listing.files), listing.skipped),
         Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    // What `.codebase/ignore.toml` leaves out of this intention is not selected, and is said.
+    if let Some(files) = &mut selection {
+        let ignored = repository::left_out(&loaded.root, intention, files)?;
+        if !ignored.is_empty() {
+            files.retain(|file| !ignored.contains(file));
+            skipped.extend(ignored.into_iter().map(|path| Skipped {
+                path,
+                reason: skip::IGNORED,
+            }));
+            skipped.sort();
+        }
+    }
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
             .map_err(|error| DiagnoseError::Json(error.to_string()))?;

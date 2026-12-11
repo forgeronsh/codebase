@@ -18,6 +18,7 @@ use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, AssembleError, CONFIG_FILE, Codebase, Config, FOLDER,
 };
 use codebase_core::diagnostics::report::{Skipped, skip};
+use codebase_core::ignore::{IGNORE_FILE, Ignore};
 use codebase_core::project::{self, Project};
 
 /// The variables with which git finds a repository. A git hook that runs codebase may set
@@ -187,6 +188,68 @@ pub fn load(start: &Path) -> Result<Loaded, LoadError> {
         },
     })?;
     Ok(Loaded { root, codebase })
+}
+
+/// What `.codebase/ignore.toml` leaves out of `intention`, as the paths of `files` that match
+/// its patterns: nothing when the file is missing or no pattern applies.
+///
+/// git does the matching, with the syntax of a `.gitignore` at the root: only the patterns of
+/// the file are given to it (`--exclude`, not `--exclude-standard`), so what the repository's
+/// own `.gitignore` says does not enter here.
+///
+/// # Errors
+///
+/// [`LoadError::Read`] or [`LoadError::Invalid`] (with the line) for the file, and
+/// [`LoadError::Git`] when git cannot be run or fails.
+pub fn left_out(
+    root: &Path,
+    intention: &str,
+    files: &[String],
+) -> Result<BTreeSet<String>, LoadError> {
+    let path = root.join(FOLDER).join(IGNORE_FILE);
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let ignore = Ignore::parse(&read(&path)?).map_err(|error| LoadError::Invalid {
+        path: path.clone(),
+        line: error.line(),
+        message: error.message().to_owned(),
+    })?;
+    let patterns = ignore.patterns(intention);
+    if patterns.is_empty() || files.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut git = Command::new("git");
+    git.args(GIT_NO_PROGRAM)
+        .args(["ls-files", "-z", "--cached", "--others", "--ignored"])
+        .current_dir(root);
+    for pattern in patterns {
+        git.arg(format!("--exclude={pattern}"));
+    }
+    for name in GIT_LOCATION {
+        git.env_remove(name);
+    }
+    let output = git.output().map_err(|error| LoadError::Git {
+        root: root.to_owned(),
+        message: format!("git cannot be run: {error}"),
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(LoadError::Git {
+            root: root.to_owned(),
+            message: stderr.lines().next().unwrap_or("git failed").to_owned(),
+        });
+    }
+    let matched: BTreeSet<&[u8]> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .collect();
+    Ok(files
+        .iter()
+        .filter(|file| matched.contains(file.as_bytes()))
+        .cloned()
+        .collect())
 }
 
 /// What discovery found: the files it keeps, and the files it left out with the reason.
