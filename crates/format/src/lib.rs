@@ -21,6 +21,7 @@ const CHECK: Kind = Kind {
     intention: "format",
     command: "codebase format --check",
     central_rules: false,
+    sarif: false,
 };
 
 /// `codebase format --fix`.
@@ -28,6 +29,7 @@ const FIX: Kind = Kind {
     intention: "format",
     command: "codebase format --fix",
     central_rules: false,
+    sarif: false,
 };
 
 /// The intention's name, for a message.

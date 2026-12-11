@@ -78,6 +78,8 @@ pub struct Kind {
     pub command: &'static str,
     /// Whether the findings get the central rule of the rule map, beside the provider's own.
     pub central_rules: bool,
+    /// Whether the command can print its result as a SARIF log (`--sarif`).
+    pub sarif: bool,
 }
 
 /// The type given to an uncovered file whose name has no known type.
@@ -88,6 +90,10 @@ const UNKNOWN_TYPE: &str = "unknown";
 pub enum DiagnoseError {
     #[error("unknown option `{option}`: run `{command}`, or `{command} --json` for an agent")]
     Usage { option: String, command: String },
+    #[error(
+        "`--json` and `--sarif` are two formats of one result: run `{command} --json` or `{command} --sarif`, not both"
+    )]
+    TwoFormats { command: String },
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error(transparent)]
@@ -144,6 +150,8 @@ pub enum DiagnoseError {
 pub struct Diagnosed {
     pub report: Report,
     pub json: bool,
+    /// Whether the command was asked for a SARIF log.
+    pub sarif: bool,
 }
 
 /// What a run does before it reads the providers' findings.
@@ -183,9 +191,11 @@ fn run_mode(
 ) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
+    let mut sarif = false;
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
+            "--sarif" if kind.sarif => sarif = true,
             other => {
                 return Err(DiagnoseError::Usage {
                     option: other.to_owned(),
@@ -193,6 +203,11 @@ fn run_mode(
                 });
             }
         }
+    }
+    if json && sarif {
+        return Err(DiagnoseError::TwoFormats {
+            command: kind.command.to_owned(),
+        });
     }
     let start = std::env::current_dir().map_err(DiagnoseError::CurrentDir)?;
     let loaded = repository::load(&start)?;
@@ -288,7 +303,11 @@ fn run_mode(
         }
     }
     let report = with_sources(report, &loaded.root);
-    Ok(Diagnosed { report, json })
+    Ok(Diagnosed {
+        report,
+        json,
+        sarif,
+    })
 }
 
 mod fixes;
@@ -738,6 +757,7 @@ mod tests {
         intention: "lint",
         command: "codebase lint",
         central_rules: true,
+        sarif: true,
     };
 
     /// The runner stops and reaps every child of the process that its run did not start (it is a

@@ -9,6 +9,7 @@ pub const LINT: Kind = Kind {
     intention: "lint",
     command: "codebase lint",
     central_rules: true,
+    sarif: true,
 };
 
 /// Runs `codebase lint` with the arguments after `lint`; `version` is the one the result names.
