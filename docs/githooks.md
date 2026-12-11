@@ -26,7 +26,7 @@ The output is the one of those commands, and a refused commit ends with `codebas
 
 - The index scanned at `pre-commit` is the one the commit will take: with `git commit -a` or `git commit -- path`, the index git made for that commit, not the one in `.git/index`.
 - With nothing staged (an empty commit), there is nothing to scan: the scanner is not run and its absence refuses nothing. The message is checked all the same, so commitlint must be found.
-- Both checks need their tool where git runs the hook: `gitleaks` on the `PATH`, and commitlint in `node_modules/.bin` of the repository (or on the `PATH`). A graphical git client may give the hook a shorter `PATH` than your shell does.
+- Both checks need their tool where git runs the hook: `gitleaks` on the `PATH`, and commitlint in `node_modules/.bin` of the repository (or on the `PATH`). A graphical git client may give the hook a shorter `PATH` than your shell does, and a linked worktree has its own `node_modules`: commitlint is not looked for in the main one.
 - Each hook starts `codebase`, and `commit-msg` starts commitlint (Node) once per commit: measured on a Linux machine with gitleaks 8.30.1 and commitlint 21.3.0, an empty commit takes about 230 ms with the hooks instead of 4 ms without, and a commit of one file about 590 ms, of which gitleaks is about 360 ms. Codebase itself adds about 12 ms.
 
 ## An existing hook is kept
