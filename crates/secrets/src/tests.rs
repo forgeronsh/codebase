@@ -6,7 +6,12 @@ use codebase_core::diagnostics::{Diagnostic, Location, Region, Severity};
 use super::{CONFIGURATION, INTENTION, Mismatch, PROVIDER, Scan, ScanError, adapter, normalise};
 
 fn scan() -> Scan {
-    Scan::new(Path::new("/tmp/codebase-secrets-1/gitleaks.toml")).unwrap()
+    Scan::new(
+        Path::new("/tmp/codebase-secrets-1/gitleaks.toml"),
+        Path::new("/tmp/codebase-secrets-1/ignore"),
+        Path::new("/work/repo/.git"),
+    )
+    .unwrap()
 }
 
 fn leak(rule: &str, path: &str, line: u32) -> Diagnostic {
@@ -68,14 +73,22 @@ fn the_scanner_is_always_told_to_redact_never_to_reach_out_and_to_ignore_allow_c
 }
 
 #[test]
-fn the_configuration_is_given_by_codebase_as_the_last_argument() {
+fn the_configuration_the_ignore_file_and_the_git_directory_are_codebase_s() {
     let scan = scan();
-    let args = scan.args();
+    let args: Vec<&str> = scan.args().iter().map(String::as_str).collect();
     let n = args.len();
-    assert_eq!(args.get(n - 2).map(String::as_str), Some("--config"));
     assert_eq!(
-        args.get(n - 1).map(String::as_str),
-        Some("/tmp/codebase-secrets-1/gitleaks.toml")
+        args.get(n - 5..),
+        Some(
+            [
+                "--config",
+                "/tmp/codebase-secrets-1/gitleaks.toml",
+                "--gitleaks-ignore-path",
+                "/tmp/codebase-secrets-1/ignore",
+                "/work/repo/.git",
+            ]
+            .as_slice()
+        )
     );
     assert_eq!(scan.output(), OutputFormat::GitleaksJson);
     assert_eq!(scan.provider(), PROVIDER);
@@ -88,7 +101,10 @@ fn a_configuration_path_that_is_not_text_is_refused() {
     {
         use std::os::unix::ffi::OsStrExt;
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff/gitleaks.toml"));
-        assert!(matches!(Scan::new(path), Err(ScanError::ConfigurationPath)));
+        assert!(matches!(
+            Scan::new(path, Path::new("/i"), Path::new("/s")),
+            Err(ScanError::ConfigurationPath)
+        ));
     }
 }
 

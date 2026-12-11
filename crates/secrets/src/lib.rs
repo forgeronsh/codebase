@@ -10,9 +10,14 @@
 //!   repository's own `.gitleaks.toml` when it is given none, so a repository could exclude
 //!   itself; it is always given one with `--config`, which comes first in its order of
 //!   precedence. Its `.gitleaks.toml` is never read, and neither is a `gitleaks:allow` comment
-//!   (`--ignore-gitleaks-allow`). gitleaks reads a `.gitleaksignore` of the repository whatever
-//!   it is told: that file is a list of fingerprints (a baseline), which this delivery leaves
-//!   out.
+//!   (`--ignore-gitleaks-allow`).
+//! - **No ignore file of the repository counts.** gitleaks reads a `.gitleaksignore` (a list of
+//!   fingerprints) in the folder it scans, whatever `--gitleaks-ignore-path` says, and in the
+//!   path that option names. So it is given an empty file of Codebase's with that option, and
+//!   the git directory as the source to scan, not the work tree: nothing a repository stages,
+//!   leaves untracked or commits is in `.git`. `git --staged` reads the index from there as
+//!   from the root (verified on 8.30.1 with the ignore file staged, untracked and committed).
+//!   No exclusion is left.
 //! - **Redaction is always on** (`--redact=100`) and the scanner prints its report on stdout as
 //!   JSON, not SARIF, which lacks the file and the line fingerprint. The scanner reaches no
 //!   network by itself, and it is not told to.
@@ -66,6 +71,9 @@ check = [
 /// rules of gitleaks, with no allowlist, no path and no rule of the repository's.
 pub const CONFIGURATION: &str = "title = \"Codebase secrets\"\n\n[extend]\nuseDefault = true\n";
 
+/// The name of the empty ignore file written beside the configuration.
+pub const IGNORE_FILE: &str = "ignore";
+
 /// The name of the file the configuration is written to.
 pub const CONFIGURATION_FILE: &str = "gitleaks.toml";
 
@@ -79,7 +87,7 @@ pub enum ScanError {
     #[error(transparent)]
     Request(#[from] RequestError),
     /// The path of the configuration file is not text, so it cannot be an argument.
-    #[error("the path of the configuration file is not valid text")]
+    #[error("a path given to the scanner is not valid text")]
     ConfigurationPath,
 }
 
@@ -105,22 +113,23 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// The scan of the staged files with the configuration written at `configuration`.
+    /// The scan of the staged files with the configuration written at `configuration`, the
+    /// empty ignore file written at `ignore` (both Codebase's, outside the repository), and the
+    /// git directory `source` of the repository, absolute, as the folder to scan.
     ///
     /// # Errors
     ///
-    /// A [`ScanError`] when the path is not text or when the adapter of this crate is refused.
-    pub fn new(configuration: &Path) -> Result<Self, ScanError> {
+    /// A [`ScanError`] when a path is not text or when the adapter of this crate is refused.
+    pub fn new(configuration: &Path, ignore: &Path, source: &Path) -> Result<Self, ScanError> {
         let adapter = adapter()?;
         let granted = adapter.require(INTENTION, &[Capability::Check])?;
         let mut args = granted.check_args().unwrap_or_default().to_vec();
         args.push("--config".to_owned());
-        args.push(
-            configuration
-                .to_str()
-                .ok_or(ScanError::ConfigurationPath)?
-                .to_owned(),
-        );
+        args.push(text(configuration)?);
+        args.push("--gitleaks-ignore-path".to_owned());
+        args.push(text(ignore)?);
+        // The source is the last argument, the only one that is not an option.
+        args.push(text(source)?);
         Ok(Self {
             executable: adapter.executable().to_owned(),
             provider: adapter.provider().to_owned(),
@@ -152,6 +161,12 @@ impl Scan {
     pub fn args(&self) -> &[String] {
         &self.args
     }
+}
+
+fn text(path: &Path) -> Result<String, ScanError> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or(ScanError::ConfigurationPath)
 }
 
 /// The report names files that are not staged: it cannot be trusted as the result of this scan.

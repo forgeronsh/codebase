@@ -31,7 +31,7 @@ use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::Report;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::output::{self, Status};
-use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, Scan};
+use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, IGNORE_FILE, Scan};
 
 use crate::runner::{self, RunError};
 
@@ -170,6 +170,20 @@ fn toplevel(start: &Path) -> Result<PathBuf, SecretsError> {
     Ok(PathBuf::from(line))
 }
 
+/// The git directory of the repository, absolute: the folder the scanner is told to scan, since
+/// it reads a `.gitleaksignore` in the folder it scans and a repository's is in the work tree.
+fn git_directory(root: &Path) -> Result<PathBuf, SecretsError> {
+    let printed = git(root, &["rev-parse", "--absolute-git-dir"])?;
+    let text = String::from_utf8_lossy(&printed);
+    let line = text.trim_end_matches(['\n', '\r']);
+    if line.is_empty() {
+        return Err(SecretsError::Git(
+            "the git directory of this repository cannot be found".to_owned(),
+        ));
+    }
+    Ok(PathBuf::from(line))
+}
+
 /// The files staged for the next commit that still exist in the index, relative to the root with
 /// `/` between folders: what `git diff --cached` lists, without the files it deletes.
 fn staged_files(root: &Path) -> Result<Vec<String>, SecretsError> {
@@ -212,7 +226,8 @@ fn scan(
     limits: Limits,
 ) -> Result<Vec<codebase_core::diagnostics::Diagnostic>, SecretsError> {
     let folder = ConfigurationFolder::create()?;
-    let scan = Scan::new(&folder.file)?;
+    let source = git_directory(root)?;
+    let scan = Scan::new(&folder.file, &folder.ignore, &source)?;
     let command_name = format!("{} git --staged", scan.executable());
     let failure = |message: String| SecretsError::Scanner {
         provider: scan.provider().to_owned(),
@@ -261,6 +276,8 @@ fn scan(
 struct ConfigurationFolder {
     folder: PathBuf,
     file: PathBuf,
+    /// An empty ignore file: the scanner reads this one, not a repository's `.gitleaksignore`.
+    ignore: PathBuf,
 }
 
 impl ConfigurationFolder {
@@ -284,10 +301,12 @@ impl ConfigurationFolder {
         builder.create(&folder).map_err(fail)?;
         let this = Self {
             file: folder.join(CONFIGURATION_FILE),
+            ignore: folder.join(IGNORE_FILE),
             folder,
         };
         let written = std::fs::File::create_new(&this.file)
-            .and_then(|mut file| file.write_all(CONFIGURATION.as_bytes()));
+            .and_then(|mut file| file.write_all(CONFIGURATION.as_bytes()))
+            .and_then(|()| std::fs::File::create_new(&this.ignore).map(drop));
         // On an error `this` is dropped and the folder is removed.
         written.map_err(fail)?;
         Ok(this)

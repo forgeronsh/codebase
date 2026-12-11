@@ -20,9 +20,12 @@ The first scanner is [gitleaks](https://github.com/gitleaks/gitleaks), version 8
 What Codebase gives gitleaks, always:
 
 - **Its own configuration**, the default rules of gitleaks with no allowlist, written in a new folder of the system's temporary folder for the run and removed when it ends. The `.gitleaks.toml` of the scanned repository is never read: gitleaks loads it by itself when it is given no configuration, so a repository or a pull request could otherwise exclude itself. A `gitleaks:allow` comment in a file hides nothing either (`--ignore-gitleaks-allow`).
+- **An empty ignore file of its own**, written beside the configuration, and the git directory of the repository as the folder to scan, not the work tree. gitleaks reads a `.gitleaksignore` (a list of fingerprints that hides findings) in the folder it scans, whatever it is told, so the scan never runs in the work tree. A `.gitleaksignore` of the repository, staged, untracked or committed, hides nothing. Checked with gitleaks 8.30.1.
 - **Redaction** (`--redact=100`), and the report as JSON on stdout. No option that could reach the network is given.
 
-One exclusion is left, and it is gitleaks', not Codebase's: gitleaks reads a `.gitleaksignore` file of the repository, a list of fingerprints, whatever it is told. Baselines and waivers are not part of this command yet.
+No exclusion of the repository is left: baselines and waivers are not part of this command yet.
+
+A staged file's path is printed with the finding, so a path that itself carries a secret would show it. Do not put a secret in a file name.
 
 ## What is never printed
 
