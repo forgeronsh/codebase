@@ -1,0 +1,18 @@
+[package]
+name = "codebase-conventional"
+version = "0.0.0"
+description = "Conventional Commits through commitlint: the adapter and the mapping of its verdicts."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codebase-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

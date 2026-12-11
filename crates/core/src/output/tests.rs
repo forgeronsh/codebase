@@ -1336,3 +1336,396 @@ fn edits_that_do_not_overlap_stay_one_fix() {
     assert_eq!(fix.edits().len(), 3);
     assert_eq!(fix.safety(), Safety::Safe);
 }
+
+// The dialect `gitleaks-json`: gitleaks' JSON report, read without ever taking a secret's value.
+
+/// Captured with gitleaks 8.30.1 (`gitleaks git --staged --redact=100 --report-format=json
+/// --report-path=-`) on a repository with two staged files, each holding one synthetic secret.
+const GITLEAKS: &str = include_str!("../../tests/fixtures/gitleaks-json/gitleaks-8.30.1.json");
+
+/// What gitleaks 8.30.1 prints when nothing is found.
+const GITLEAKS_CLEAN: &str = include_str!("../../tests/fixtures/gitleaks-json/clean-8.30.1.json");
+
+fn leaks_ok(status: Status, stdout: &str) -> Findings {
+    ok(OutputFormat::GitleaksJson, status, stdout)
+}
+
+fn leaks_malformed(stdout: &str) -> String {
+    malformed(OutputFormat::GitleaksJson, stdout)
+}
+
+/// A synthetic value built at run time, so that no source file holds a string a secret scanner
+/// would take for one.
+fn planted() -> String {
+    ["synthetic", "value", "4f9c2a7e1b3d5086"].join("-")
+}
+
+/// A report of one leak whose value fields hold `value`, as an unredacted scanner prints it.
+fn unredacted_report(value: &str) -> String {
+    format!(
+        "[{{\"RuleID\": \"generic-test-rule\", \"Description\": \"found {value}\", \
+         \"StartLine\": 4, \"EndLine\": 4, \"StartColumn\": 9, \"EndColumn\": 60, \
+         \"Match\": \"token = {value}\", \"Secret\": \"{value}\", \"File\": \"src/app.txt\", \
+         \"Line\": \"token = {value}\", \"Fingerprint\": \"src/app.txt:generic-test-rule:4\"}}]"
+    )
+}
+
+#[test]
+fn a_gitleaks_report_gives_one_finding_per_leak_by_rule_file_and_line() {
+    let findings = leaks_ok(Status::Exited(1), GITLEAKS);
+    assert_eq!(findings.files_checked, 0);
+    let seen: Vec<(&str, &str, u32)> = findings
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let location = diagnostic.location.as_ref().unwrap();
+            (
+                diagnostic.rule.as_str(),
+                location.path.as_str(),
+                location.region.unwrap().start_line.get(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("aws-access-token", "config/aws.toml", 2),
+            ("github-pat", "src/main.rs", 2),
+        ]
+    );
+    for diagnostic in &findings.diagnostics {
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.provider, PROVIDER);
+        assert!(diagnostic.fix.is_none());
+    }
+}
+
+#[test]
+fn a_leak_is_placed_by_its_line_alone() {
+    // gitleaks' columns are bytes, shifted by one, and the width of the span is the length of
+    // the secret: neither is read.
+    let findings = leaks_ok(Status::Exited(1), GITLEAKS);
+    for diagnostic in &findings.diagnostics {
+        let region = diagnostic.location.as_ref().unwrap().region.unwrap();
+        assert_eq!(region.start_column, None);
+        assert_eq!(region.end_column, None);
+        assert_eq!(region.end_line, None);
+    }
+}
+
+#[test]
+fn a_clean_gitleaks_report_is_no_finding() {
+    let findings = leaks_ok(Status::Exited(0), GITLEAKS_CLEAN);
+    assert!(findings.diagnostics.is_empty());
+}
+
+#[test]
+fn a_gitleaks_exit_status_is_judged_as_for_every_dialect() {
+    let format = OutputFormat::GitleaksJson;
+    assert_eq!(
+        refused(format, Status::Exited(1), GITLEAKS_CLEAN.as_bytes()),
+        OutputError::FindingsMissing
+    );
+    assert_eq!(
+        refused(format, Status::Exited(2), GITLEAKS.as_bytes()),
+        OutputError::Failed(Status::Exited(2))
+    );
+    assert_eq!(
+        refused(format, Status::Killed, GITLEAKS.as_bytes()),
+        OutputError::Failed(Status::Killed)
+    );
+    assert!(
+        refused(format, Status::Exited(0), b"  \n")
+            .to_string()
+            .contains("printed nothing")
+    );
+    let reason = refused(format, Status::Exited(0), b"oops\n").to_string();
+    assert!(
+        reason.starts_with("printed gitleaks-json output that cannot be read:"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_report_that_is_cut_or_continued_is_refused_never_read_as_fewer_leaks() {
+    for cut in [
+        GITLEAKS.get(..GITLEAKS.len() / 2).unwrap(),
+        GITLEAKS.trim_end().strip_suffix(']').unwrap(),
+    ] {
+        leaks_malformed(cut);
+    }
+    leaks_malformed(&format!("{GITLEAKS}\n[]"));
+    leaks_malformed(&format!("{GITLEAKS} trailing"));
+    leaks_malformed("{\"RuleID\": \"x\"}");
+    leaks_malformed("null");
+}
+
+#[test]
+fn a_leak_without_its_rule_file_or_line_is_refused() {
+    for report in [
+        r#"[{"File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "r", "StartLine": 1}]"#,
+        r#"[{"RuleID": "r", "File": "a.txt"}]"#,
+        r#"[{"RuleID": "r", "File": "a.txt", "StartLine": 0}]"#,
+        r#"[{"RuleID": "r", "File": "a.txt", "StartLine": -1}]"#,
+        r#"[{"RuleID": "  ", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "Upper-Case", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "under_score", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "-leading", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "double--dash", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "has space", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "r", "File": "", "StartLine": 1}]"#,
+    ] {
+        leaks_malformed(report);
+    }
+}
+
+#[test]
+fn a_rule_id_longer_than_a_rule_name_is_refused_and_every_rule_of_the_capture_is_read() {
+    let long = "a".repeat(65);
+    leaks_malformed(&format!(
+        r#"[{{"RuleID": "{long}", "File": "a.txt", "StartLine": 1}}]"#
+    ));
+    let longest = "a".repeat(64);
+    let report = format!(r#"[{{"RuleID": "{longest}", "File": "a.txt", "StartLine": 1}}]"#);
+    assert_eq!(leaks_ok(Status::Exited(1), &report).diagnostics.len(), 1);
+    for id in [
+        "1password-service-account-token",
+        "aws-access-token",
+        "github-pat",
+    ] {
+        let report = format!(r#"[{{"RuleID": "{id}", "File": "a.txt", "StartLine": 1}}]"#);
+        assert_eq!(
+            leaks_ok(Status::Exited(1), &report).diagnostics.len(),
+            1,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_path_that_leaves_the_root_is_refused() {
+    for file in [
+        "/etc/passwd",
+        "../outside.txt",
+        "a/../../b",
+        "a\\\\b",
+        "C:/x",
+    ] {
+        let report = format!(r#"[{{"RuleID": "r", "File": "{file}", "StartLine": 1}}]"#);
+        leaks_malformed(&report);
+    }
+}
+
+#[test]
+fn the_value_fields_are_never_read() {
+    // `Secret` and `Match` are not read at all: whatever they hold, even what could not be a
+    // string, the report reads the same, so no code after the reader can hold their content.
+    let plain = leaks_ok(Status::Exited(1), &unredacted_report("v"));
+    for value in [
+        "1234",
+        "null",
+        "{\"nested\": [1, 2, {\"deeper\": true}]}",
+        "[\"a\", \"b\"]",
+        "\"a string that is not the value\"",
+    ] {
+        let report = format!(
+            "[{{\"RuleID\": \"generic-test-rule\", \"StartLine\": 4, \"File\": \"src/app.txt\", \
+             \"Match\": {value}, \"Secret\": {value}}}]"
+        );
+        assert_eq!(
+            leaks_ok(Status::Exited(1), &report).diagnostics.len(),
+            1,
+            "{value}"
+        );
+    }
+    assert_eq!(plain.diagnostics.len(), 1);
+}
+
+#[test]
+fn what_is_read_never_holds_the_value_whatever_the_scanner_prints() {
+    let value = planted();
+    let findings = leaks_ok(Status::Exited(1), &unredacted_report(&value));
+    let shown = format!("{findings:?}");
+    assert!(!shown.contains(&value), "{shown}");
+    let diagnostic = findings.diagnostics.first().unwrap();
+    for text in [&diagnostic.rule, &diagnostic.message, &diagnostic.provider] {
+        assert!(!text.contains(&value), "{text}");
+    }
+    // The message is Codebase's own sentence: it holds the rule and nothing the scanner wrote.
+    assert_eq!(
+        diagnostic.message,
+        "a secret was found by the rule `generic-test-rule`"
+    );
+}
+
+#[test]
+fn a_refusal_never_repeats_what_the_scanner_printed() {
+    // Each of these reports is refused, and its value sits in a field the reader does read, or
+    // in the syntax error itself: the reason names where, never what.
+    let value = planted();
+    let reports = [
+        format!("[{{\"RuleID\": \"r\", \"File\": \"a.txt\", \"StartLine\": \"{value}\"}}]"),
+        format!("[{{\"RuleID\": \"r\", \"File\": \"a.txt\", \"StartLine\": 1, \"x\": {value}}}]"),
+        format!("[{{\"RuleID\": \"{value} x\", \"File\": \"a.txt\", \"StartLine\": 1}}]"),
+        format!("[{{\"RuleID\": \"r\", \"File\": \"/{value}\", \"StartLine\": 1}}]"),
+        format!("[{{\"RuleID\": \"r\", \"File\": \"../{value}\", \"StartLine\": 1}}]"),
+        format!("[{{\"RuleID\": \"r\", \"File\": \"a.txt\", \"StartLine\": 1}}] {value}"),
+        format!("not json {value}"),
+        format!("[{{\"RuleID\": 5, \"File\": \"{value}\", \"StartLine\": 1}}]"),
+        format!("[{{\"RuleID\": \"r\", \"File\": 7, \"StartLine\": 1, \"Secret\": \"{value}\"}}]"),
+    ];
+    for report in &reports {
+        let reason = leaks_malformed(report);
+        assert!(!reason.contains(&value), "{reason}");
+        let shown = refused(
+            OutputFormat::GitleaksJson,
+            Status::Exited(1),
+            report.as_bytes(),
+        )
+        .to_string();
+        assert!(!shown.contains(&value), "{shown}");
+    }
+}
+
+#[test]
+fn the_same_leak_reported_twice_stays_two_findings() {
+    // The reader reads; it does not decide that a repeat is a repeat.
+    let report = r#"[{"RuleID": "r", "File": "a.txt", "StartLine": 3}, {"RuleID": "r", "File": "a.txt", "StartLine": 3}]"#;
+    assert_eq!(leaks_ok(Status::Exited(1), report).diagnostics.len(), 2);
+}
+
+// The same dialect, for the scopes that have commits: a leak of a range or of the history names
+// its commit, and nothing else of the commit (its author, its message, its date) is read.
+
+/// Captured with gitleaks 8.30.1 (`gitleaks git --redact=100 --report-format=json
+/// --report-path=- --log-opts=--all <git directory>`) on a repository of five commits, three of
+/// which add a synthetic secret; the author and the message are synthetic too.
+const GITLEAKS_HISTORY: &str =
+    include_str!("../../tests/fixtures/gitleaks-json/history-8.30.1.json");
+
+fn a_commit() -> String {
+    ["0123456789", "abcdef0123", "456789abcd", "ef01234567"].concat()
+}
+
+fn report_with_commit(commit: &str) -> String {
+    format!(
+        r#"[{{"RuleID": "github-pat", "File": "a.txt", "StartLine": 1, "Commit": "{commit}"}}]"#
+    )
+}
+
+#[test]
+fn a_leak_of_the_history_names_its_commit_in_codebase_s_own_sentence() {
+    let findings = leaks_ok(Status::Exited(1), GITLEAKS_HISTORY);
+    let seen: Vec<(&str, &str)> = findings
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.location.as_ref().unwrap().path.as_str(),
+                diagnostic.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "t.txt",
+                "a secret was found by the rule `github-pat` in the commit \
+                 `7a25887d71baf4b913855686b16cc1e48dc34006`"
+            ),
+            (
+                "s.txt",
+                "a secret was found by the rule `github-pat` in the commit \
+                 `dab2fce0e1079e97e7eef811bfa5e3f86dc16b0f`"
+            ),
+            (
+                "old.txt",
+                "a secret was found by the rule `github-pat` in the commit \
+                 `54c82ca7fcff5851e11f286d4386d65dc17f6b47`"
+            ),
+        ]
+    );
+    // The author, the e-mail and the message of the commit are in the capture and not read.
+    let shown = format!("{findings:?}");
+    for not_read in ["add-t", "a@b.c"] {
+        assert!(!shown.contains(not_read), "{shown}");
+    }
+}
+
+#[test]
+fn a_leak_with_no_commit_keeps_the_sentence_of_the_staged_scope() {
+    // An empty `Commit` is what gitleaks prints for the staged files.
+    let report = report_with_commit("");
+    let findings = leaks_ok(Status::Exited(1), &report);
+    assert_eq!(
+        findings.diagnostics.first().unwrap().message,
+        "a secret was found by the rule `github-pat`"
+    );
+    let findings = leaks_ok(Status::Exited(1), GITLEAKS);
+    assert!(
+        findings
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("commit"))
+    );
+}
+
+#[test]
+fn a_commit_is_an_object_id_in_lower_case_hex_of_40_or_64_digits_and_nothing_else() {
+    let sha1 = a_commit();
+    assert_eq!(sha1.len(), 40);
+    let sha256 = [sha1.as_str(), &sha1[..24]].concat();
+    assert_eq!(sha256.len(), 64);
+    for commit in [&sha1, &sha256] {
+        let findings = leaks_ok(Status::Exited(1), &report_with_commit(commit));
+        assert!(
+            findings
+                .diagnostics
+                .first()
+                .unwrap()
+                .message
+                .ends_with(&format!("in the commit `{commit}`"))
+        );
+    }
+    for commit in [
+        "abc1234",
+        &sha1[..39],
+        &format!("{sha1}0"),
+        &sha1.to_uppercase(),
+        &format!("{}g", &sha1[..39]),
+        &format!(" {}", &sha1[1..]),
+        "HEAD",
+        "main",
+        "--output=x",
+    ] {
+        leaks_malformed(&report_with_commit(commit));
+    }
+}
+
+#[test]
+fn a_commit_field_that_holds_the_value_is_refused_without_repeating_it() {
+    let value = planted();
+    for commit in [value.clone(), format!("{}{value}", a_commit())] {
+        let report = report_with_commit(&commit);
+        let reason = leaks_malformed(&report);
+        assert!(!reason.contains(&value), "{reason}");
+        let shown = refused(
+            OutputFormat::GitleaksJson,
+            Status::Exited(1),
+            report.as_bytes(),
+        )
+        .to_string();
+        assert!(!shown.contains(&value), "{shown}");
+    }
+    // A commit that is not a string is refused as well, and nothing is echoed.
+    leaks_malformed(r#"[{"RuleID": "r", "File": "a.txt", "StartLine": 1, "Commit": 5}]"#);
+    // The fields that copy the commit's text are still not read: whatever they hold.
+    let report = format!(
+        r#"[{{"RuleID": "r", "File": "a.txt", "StartLine": 1, "Commit": "{}", "Message": "{value}", "Author": "{value}", "Email": "{value}", "Fingerprint": "{value}"}}]"#,
+        a_commit()
+    );
+    let shown = format!("{:?}", leaks_ok(Status::Exited(1), &report));
+    assert!(!shown.contains(&value), "{shown}");
+}

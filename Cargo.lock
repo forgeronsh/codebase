@@ -86,12 +86,25 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "codebase-cli"
 version = "0.0.0"
 dependencies = [
+ "codebase-conventional",
  "codebase-core",
  "codebase-format",
+ "codebase-githooks",
  "codebase-lint",
  "codebase-runtime",
+ "codebase-secrets",
  "rustix",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "codebase-conventional"
+version = "0.0.0"
+dependencies = [
+ "codebase-core",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -117,6 +130,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "codebase-githooks"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "codebase-lint"
 version = "0.0.0"
 dependencies = [
@@ -130,6 +150,15 @@ dependencies = [
  "codebase-core",
  "rustix",
  "thiserror",
+]
+
+[[package]]
+name = "codebase-secrets"
+version = "0.0.0"
+dependencies = [
+ "codebase-core",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

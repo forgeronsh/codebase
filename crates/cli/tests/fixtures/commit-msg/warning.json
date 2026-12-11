@@ -1,0 +1,1 @@
+{"valid":true,"errorCount":0,"warningCount":1,"results":[{"valid":true,"errors":[],"warnings":[{"level":1,"valid":false,"name":"body-leading-blank","message":"body must have leading blank line"}],"input":"feat: x\nbody without a blank line"}]}

@@ -94,9 +94,12 @@ Without `-- -D warnings`, clippy's findings stay warnings: they are reported, an
 ## Documentation
 
 - [Exit codes and limits of a run](docs/exit-codes-and-limits.md): what `codebase lint` returns, and the timeout and output limits of a provider or a hook.
+- [commit-msg](docs/commit-msg.md): commitlint's verdict on a commit message, and its exit codes.
 - [Hooks](docs/hooks.md): the executables that run before and after `lint`.
+- [Git hooks](docs/githooks.md): `codebase githooks install` chains the hook already there instead of replacing it.
 - [Routing](docs/routing.md): a provider per file type.
 - [Projects and providers](docs/projects.md): project discovery, the selection, and several providers in one lint.
+- [Secrets](docs/secrets.md): `codebase secrets` scans the staged files, a range of commits or the whole history for secrets without ever printing one.
 
 ## Contributing
 

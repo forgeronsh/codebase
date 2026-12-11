@@ -3,7 +3,14 @@
 //! their facets;
 //! `codebase lint` runs the lint provider; `codebase format --check` runs the format provider
 //! and reports the files it would change, and `codebase format --fix` formats them and checks
-//! again; `codebase [name]` greets.
+//! again; `codebase secrets --staged` scans the staged files for secrets (`--range` a range of
+//! commits, `--history` all of them); `codebase commit-msg FILE` gives commitlint's verdict on a
+//! commit message (`--range` every commit of a range); `codebase githooks` installs and removes
+//! Codebase's git hooks; `codebase [name]` greets.
+
+mod commit_msg;
+mod githooks;
+mod secrets;
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
@@ -26,6 +33,9 @@ fn main() -> ExitCode {
     if name == "config" {
         return show_config();
     }
+    if name == "githooks" {
+        return githooks::run(args.get(1..).unwrap_or_default());
+    }
     if name == "lint" {
         let result = codebase_lint::run(args.get(1..).unwrap_or_default(), VERSION);
         return finish(codebase_lint::LINT.intention, result);
@@ -33,6 +43,12 @@ fn main() -> ExitCode {
     if name == "format" {
         let result = codebase_format::run(args.get(1..).unwrap_or_default(), VERSION);
         return finish(codebase_format::INTENTION, result);
+    }
+    if name == "commit-msg" {
+        return commit_msg::run(args.get(1..).unwrap_or_default());
+    }
+    if name == "secrets" {
+        return secrets::run(args.get(1..).unwrap_or_default());
     }
     println!("{}", codebase_core::greet(&name));
     ExitCode::SUCCESS

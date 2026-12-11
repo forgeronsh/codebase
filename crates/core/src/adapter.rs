@@ -217,6 +217,9 @@ pub enum OutputFormat {
     Sarif,
     /// Cargo's `--message-format=json`, as `cargo clippy` prints it: one JSON message per line.
     CargoJson,
+    /// The JSON report of gitleaks, a secret scanner: one array, a record per leak. Its reader
+    /// never takes a secret's value from it.
+    GitleaksJson,
     /// The text diff that `rustfmt --check -v` prints for the files it would change.
     RustfmtDiff,
 }
@@ -230,6 +233,7 @@ impl OutputFormat {
             Self::CodebaseLines => "codebase-lines",
             Self::Sarif => "sarif",
             Self::CargoJson => "cargo-json",
+            Self::GitleaksJson => "gitleaks-json",
             Self::RustfmtDiff => "rustfmt-diff",
         }
     }
@@ -237,11 +241,12 @@ impl OutputFormat {
 
 impl OutputFormat {
     /// Every dialect, in the order of the TOML vocabulary.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::CodebaseJson,
         Self::CodebaseLines,
         Self::Sarif,
         Self::CargoJson,
+        Self::GitleaksJson,
         Self::RustfmtDiff,
     ];
 

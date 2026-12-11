@@ -1,0 +1,1 @@
+{"valid":false,"errorCount":2,"warningCount":0,"results":[{"valid":false,"errors":[{"level":2,"valid":false,"name":"type-case","message":"type must be lower-case"},{"level":2,"valid":false,"name":"type-enum","message":"type must be one of [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]"}],"warnings":[],"input":"Feat: add parser"}]}

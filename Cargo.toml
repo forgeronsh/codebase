@@ -12,6 +12,9 @@ publish = false
 # Pinned exactly (`=1.2.3`); a crate takes one with `name.workspace = true`.
 [workspace.dependencies]
 codebase-core = { path = "crates/core" }
+codebase-conventional = { path = "crates/conventional" }
+codebase-githooks = { path = "crates/githooks" }
+codebase-secrets = { path = "crates/secrets" }
 codebase-format = { path = "crates/format" }
 codebase-lint = { path = "crates/lint" }
 codebase-runtime = { path = "crates/runtime" }
