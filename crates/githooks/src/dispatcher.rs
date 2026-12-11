@@ -10,29 +10,69 @@ pub fn dispatcher(hook: Hook) -> String {
     let name = hook.name();
     let chained = hook.chained_name();
     format!(
-        "#!/bin/sh\n\
-{MARKER}: {name}\n\
-# Written by `codebase githooks install`, removed by `codebase githooks uninstall`.\n\
-# A hook that was here before is kept beside this file as {chained}: it runs after\n\
-# Codebase's step, and the commit is refused when either of them fails.\n\
-hook={name}\n\
-status=0\n\
-if command -v codebase >/dev/null 2>&1; then\n\
-  codebase githooks run \"$hook\" \"$@\"\n\
-  status=$?\n\
-else\n\
-  echo \"codebase: not found on PATH, so the $hook hook cannot run (codebase githooks uninstall removes it)\" >&2\n\
-  status=127\n\
-fi\n\
-chained=\"$(dirname \"$0\")/{chained}\"\n\
-if [ -x \"$chained\" ]; then\n\
-  \"$chained\" \"$@\"\n\
-  chained_status=$?\n\
-  if [ \"$status\" -eq 0 ]; then\n\
-    status=$chained_status\n\
-  fi\n\
-fi\n\
-exit \"$status\"\n"
+        r#"#!/bin/sh
+{MARKER}: {name}
+# Written by `codebase githooks install`, removed by `codebase githooks uninstall`.
+# A hook that was here before is kept beside this file as {chained}: it runs after
+# Codebase's step, and the commit is refused when either of them fails.
+hook={name}
+status=0
+
+# Runs the hook that was here before. A hook may find its work from its own name and place
+# (husky does), so a shell script runs with $0 set to this file's path, which is the path git
+# gave the hook before the install; any other hook is run as it is.
+run_chained() {{
+  first=$(head -n 1 "$chained")
+  interp=
+  flag=
+  extra=
+  case "$first" in
+    '#!'*)
+      IFS=' 	' read -r interp w1 w2 w3 <<EOF
+${{first#??}}
+EOF
+      if [ "${{interp##*/}}" = env ]; then
+        interp=$w1
+        flag=$w2
+        extra=$w3
+      else
+        flag=$w1
+        extra="$w2$w3"
+      fi
+      ;;
+  esac
+  case "${{interp##*/}}" in
+    sh | dash | ash | bash | zsh | ksh | mksh)
+      case "$flag" in
+        '' | -*)
+          if [ -z "$extra" ] && command -v "$interp" >/dev/null 2>&1; then
+            "$interp" ${{flag:+"$flag"}} -c "$(cat "$chained")" "$0" "$@"
+            return $?
+          fi
+          ;;
+      esac
+      ;;
+  esac
+  "$chained" "$@"
+}}
+
+if command -v codebase >/dev/null 2>&1; then
+  codebase githooks run "$hook" "$@"
+  status=$?
+else
+  echo "codebase: not found on PATH, so the $hook hook cannot run (codebase githooks uninstall removes it)" >&2
+  status=127
+fi
+chained="$(dirname "$0")/{chained}"
+if [ -x "$chained" ]; then
+  run_chained "$@"
+  chained_status=$?
+  if [ "$status" -eq 0 ]; then
+    status=$chained_status
+  fi
+fi
+exit "$status"
+"#
     )
 }
 
