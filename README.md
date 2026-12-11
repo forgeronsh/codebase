@@ -78,7 +78,7 @@ A file can be staged and also have changes that are not. The run is then about w
 
 - a file the run left alone gets its working-tree copy back, byte for byte;
 - a file `--fix` changed is staged again with the fix, and the unstaged part is put back on top of it, merged with `git merge-file`;
-- when the fix touched lines that the unstaged part changed too, or the lines next to them, the two cannot be put together: that file is rolled back to your working-tree copy, nothing is staged for it, the run exits `2` and names it. The fix of the other files stands.
+- when the fix touched lines that the unstaged part changed too, or the lines next to them (a staged file that lacks its final newline, which the fix adds, and an unstaged line appended after it, is the usual case), the two cannot be put together: that file is rolled back to your working-tree copy, nothing is staged for it, the run exits `2` and names it. The fix of the other files stands.
 
 Nothing should write to the working tree during a `--staged` run: while a file is set aside, the working tree holds its staged content, and your editor saving it would be overwritten by the restore. Codebase notices it for a `--check` run (the file no longer holds the staged content): it does not put your unstaged part over the other writer's change, exits `2`, names the file and keeps your copy in the `codebase-staged` folder. For `--fix` it cannot tell a write of yours from the fix.
 
