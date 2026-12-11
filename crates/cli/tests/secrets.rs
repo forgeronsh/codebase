@@ -520,6 +520,76 @@ fn an_index_named_by_a_relative_path_is_the_one_scanned() {
     }
 }
 
+/// Once git knows the work tree (`GIT_WORK_TREE`, `git --work-tree`, or `core.worktree` in the
+/// configuration), the pathspec `.` that gitleaks gives its `git diff --staged` from inside the
+/// git directory, where it runs, no longer holds the staged files: the diff is empty and the scan
+/// ends with "no findings". The scanner is therefore given an environment of its own for where
+/// the repository is, whatever the caller's says (CB-90, round 2).
+#[test]
+fn a_known_work_tree_does_not_empty_what_the_scanner_sees() {
+    let repo = Repo::new("known-work-tree");
+    repo.stage_secret("src/app.txt");
+    let root = repo.root.to_str().unwrap().to_owned();
+    for env in [
+        vec![("GIT_WORK_TREE", root.as_str())],
+        vec![("GIT_WORK_TREE", ".")],
+        vec![("GIT_DIR", ".git"), ("GIT_WORK_TREE", ".")],
+        vec![("GIT_DIR", ".git"), ("GIT_WORK_TREE", root.as_str())],
+        vec![
+            ("GIT_DIR", ".git"),
+            ("GIT_WORK_TREE", "."),
+            ("GIT_INDEX_FILE", ".git/index"),
+        ],
+    ] {
+        let run = repo.run_with(&["--staged"], &env);
+        assert_eq!(run.code, Some(1), "{env:?}: {run:?}");
+        assert!(
+            run.stdout.contains("src/app.txt:3"),
+            "{env:?}: {}",
+            run.stdout
+        );
+        assert_clean("stdout", &run.stdout, &repo.value);
+        assert_clean("stderr", &run.stderr, &repo.value);
+    }
+}
+
+#[test]
+fn core_worktree_in_the_configuration_does_not_empty_what_the_scanner_sees() {
+    let repo = Repo::new("core-worktree");
+    repo.stage_secret("src/app.txt");
+    git(
+        &repo.root,
+        &["config", "core.worktree", repo.root.to_str().unwrap()],
+    );
+    let run = repo.run(&["--staged"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains("src/app.txt:3"), "{}", run.stdout);
+    assert_clean("stdout", &run.stdout, &repo.value);
+    assert_clean("stderr", &run.stderr, &repo.value);
+}
+
+#[test]
+fn with_a_known_work_tree_the_repository_still_hides_nothing_from_the_scanner() {
+    let repo = Repo::new("known-work-tree-hides");
+    repo.stage_secret("src/app.txt");
+    repo.write(".gitleaksignore", &format!("{FINGERPRINT}\n"));
+    repo.stage(".gitleaksignore");
+    repo.write(
+        ".gitleaks.toml",
+        "[allowlist]\npaths = ['''src/app.txt''']\n",
+    );
+    repo.stage(".gitleaks.toml");
+    let run = repo.run_with(
+        &["--staged", "--json"],
+        &[("GIT_DIR", ".git"), ("GIT_WORK_TREE", ".")],
+    );
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert_eq!(json(&run)["diagnostics"][0]["location"]["line"], 3);
+    let (args, _config, ignore) = repo.recorded_all();
+    assert!(args.iter().any(|arg| arg == "--redact=100"), "{args:?}");
+    assert!(!ignore.contains(FINGERPRINT), "{ignore}");
+}
+
 #[test]
 fn a_report_that_names_a_file_that_is_not_staged_is_refused_whole() {
     // A scanner that reads the working tree, as a faulty one might: its report cannot be taken

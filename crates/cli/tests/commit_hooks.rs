@@ -555,6 +555,76 @@ fn a_planted_value_staged_beside_a_commit_by_path_is_not_taken_for_the_commit() 
     assert_eq!(run.code, 0, "{}", run.all());
 }
 
+/// Once git knows the work tree, the scanner, which runs in the git directory, must still see the
+/// staged files (CB-90, round 2).
+#[test]
+fn a_planted_value_is_refused_when_git_knows_the_work_tree() {
+    let root_text = |world: &World| world.root.to_str().unwrap().to_owned();
+    for (name, env) in [
+        ("tree-absolute", vec![("GIT_WORK_TREE", "<root>")]),
+        ("tree-relative", vec![("GIT_WORK_TREE", ".")]),
+        (
+            "dir-and-tree",
+            vec![("GIT_DIR", ".git"), ("GIT_WORK_TREE", ".")],
+        ),
+        (
+            "dir-and-absolute-tree",
+            vec![("GIT_DIR", ".git"), ("GIT_WORK_TREE", "<root>")],
+        ),
+    ] {
+        let world = World::new(&format!("work-tree-{name}"));
+        let before = world.head();
+        world.stage_leak("src/config.txt");
+        let root = root_text(&world);
+        let env: Vec<(&str, &str)> = env
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    key,
+                    if value == "<root>" {
+                        root.as_str()
+                    } else {
+                        value
+                    },
+                )
+            })
+            .collect();
+        let run = world.git_with(
+            &world.root,
+            &["commit", "-q", "-m", "feat: add config"],
+            &env,
+        );
+        world.assert_refused(&run, &before);
+        world.assert_no_value(&run);
+        assert!(
+            run.all().contains("src/config.txt"),
+            "{name}: {}",
+            run.all()
+        );
+    }
+}
+
+#[test]
+fn a_planted_value_is_refused_with_work_tree_given_to_git_as_an_option_or_in_its_configuration() {
+    let world = World::new("work-tree-option");
+    let before = world.head();
+    world.stage_leak("src/config.txt");
+    let tree = format!("--work-tree={}", world.root.display());
+    let run = world.git(&[&tree, "commit", "-q", "-m", "feat: add config"]);
+    world.assert_refused(&run, &before);
+    world.assert_no_value(&run);
+
+    let configured = World::new("work-tree-config");
+    let before = configured.head();
+    configured.stage_leak("src/config.txt");
+    let set = configured.git(&["config", "core.worktree", configured.root.to_str().unwrap()]);
+    assert_eq!(set.code, 0, "{}", set.stderr);
+    let run = configured.commit("feat: add config");
+    configured.assert_refused(&run, &before);
+    configured.assert_no_value(&run);
+    assert!(run.all().contains("src/config.txt"), "{}", run.all());
+}
+
 #[test]
 fn the_first_commit_of_a_repository_is_checked_too() {
     let world = World::new("first-commit");

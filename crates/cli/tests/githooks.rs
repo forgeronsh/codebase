@@ -235,16 +235,32 @@ fn a_commit_runs_codebases_step_then_the_existing_hook() {
 #[test]
 fn a_commit_runs_the_real_binary_and_is_refused_when_commitlint_cannot_be_found() {
     // The commit-msg step checks the message with commitlint, which this repository and the
-    // `PATH` of the test do not have: no verdict, so no commit (CB-90). The commits that go
-    // through with the stand-ins are in `commit_hooks.rs`.
+    // `PATH` below do not have, whatever the machine has: no verdict, so no commit (CB-90).
+    // The commits that go through with the stand-ins are in `commit_hooks.rs`.
     let root = TempDir::new();
     let work = repo(&root);
     let installed = codebase(&work, &["githooks", "install"]);
     assert!(installed.status.success(), "{}", stderr(&installed));
-    let output = git_output(
-        &work,
-        &["commit", "-q", "--allow-empty", "-m", "chore: second"],
-    );
+    // A `PATH` of wrappers: `codebase`, and the few system tools the dispatcher uses.
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(env!("CARGO_BIN_EXE_codebase"), bin.join("codebase")).unwrap();
+    for name in ["git", "head", "dirname", "cat"] {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|folder| folder.join(name))
+            .find(|candidate| candidate.is_file())
+            .unwrap();
+        write_file(
+            &bin.join(name),
+            format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()).as_bytes(),
+            0o755,
+        );
+    }
+    let output = clean(Command::new("git"), &work)
+        .env("PATH", &bin)
+        .args(["commit", "-q", "--allow-empty", "-m", "chore: second"])
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     assert!(
         stderr(&output).contains("no verdict on the commit message"),

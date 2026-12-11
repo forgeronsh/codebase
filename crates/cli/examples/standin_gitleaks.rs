@@ -184,13 +184,24 @@ fn leak(path: &str, line_number: usize, line: &str, value: &str, redacted: bool)
 }
 
 /// The files of the index and their content, as `git show :path` gives it. As gitleaks does, it
-/// runs git in the source of the scan with the environment it was given: a `GIT_INDEX_FILE` that
+/// runs git in the source of the scan, with the pathspec `.` and the environment it was given: a `GIT_INDEX_FILE` that
 /// a git hook gives as a path relative to the work tree is then looked for from the source,
 /// where there is no such file, and the index is read as empty.
 fn staged(source: &str) -> Vec<(String, String)> {
     let listing = git(
         source,
-        &["diff", "--cached", "--name-only", "-z", "--diff-filter=d"],
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--diff-filter=d",
+            // The pathspec gitleaks gives its own `git diff --staged`: from the git directory,
+            // with a work tree known to git, it is the git directory's place in that work tree
+            // and holds no staged file.
+            "--",
+            ".",
+        ],
     );
     listing
         .split('\0')
