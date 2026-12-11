@@ -1207,3 +1207,227 @@ fn a_range_does_not_read_the_staged_files_nor_the_history_the_unreachable_index(
         assert_eq!(run.code, Some(0), "{args:?}: {run:?}");
     }
 }
+
+// ---- round 2 of the review: merge commits, and a range at the edge of a shallow clone
+
+/// Whether git, run in `root` away from any repository the test runs in, succeeds. A merge that
+/// conflicts does not.
+fn git_succeeds(root: &Path, args: &[&str]) -> bool {
+    let mut git = Command::new("git");
+    git.args(args).current_dir(root);
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        git.env_remove(name);
+    }
+    git.output().unwrap().status.success()
+}
+
+/// A repository where `main` and `side` change the same line, and the merge that resolves the
+/// conflict writes the planted value there. Returns the base commit and the merge commit.
+fn conflict_resolved_with_the_value(repo: &Repo) -> (String, String) {
+    repo.write("f.txt", "one\nline=base\nthree\n");
+    let base = repo.commit("base");
+    git(&repo.root, &["checkout", "-q", "-b", "side"]);
+    repo.write("f.txt", "one\nline=side\nthree\n");
+    repo.commit("side edit");
+    git(&repo.root, &["checkout", "-q", "-"]);
+    repo.write("f.txt", "one\nline=main\nthree\n");
+    repo.commit("main edit");
+    assert!(
+        !git_succeeds(&repo.root, &["merge", "-q", "--no-edit", "side"]),
+        "the merge was to conflict"
+    );
+    repo.write("f.txt", &format!("one\nline={}\nthree\n", repo.value));
+    let merge = repo.commit("resolves the conflict");
+    (base, merge)
+}
+
+#[test]
+fn a_secret_only_a_merge_introduces_is_reported_with_the_merge_commit() {
+    let repo = Repo::new("merge-resolution");
+    let (base, merge) = conflict_resolved_with_the_value(&repo);
+    let range = format!("{base}..HEAD");
+    for args in [&["--history"][..], &["--range", &range][..]] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(1), "{args:?}: {run:?}");
+        assert!(run.stdout.contains(&merge), "{args:?}: {}", run.stdout);
+        // The file is the file, not what gitleaks makes of a conflict's header.
+        assert!(run.stdout.contains("f.txt:2"), "{args:?}: {}", run.stdout);
+        assert!(!run.stdout.contains("b/f.txt"), "{args:?}: {}", run.stdout);
+        assert_clean("stdout", &run.stdout, &repo.value);
+    }
+}
+
+#[test]
+fn a_secret_added_by_a_merge_without_a_conflict_is_reported_too() {
+    let repo = Repo::new("merge-evil");
+    repo.commit_clean("a.txt", "base");
+    git(&repo.root, &["checkout", "-q", "-b", "side"]);
+    repo.commit_clean("side.txt", "side");
+    git(&repo.root, &["checkout", "-q", "-"]);
+    let before = repo.commit_clean("main.txt", "main");
+    assert!(git_succeeds(
+        &repo.root,
+        &["merge", "-q", "--no-commit", "--no-ff", "side"]
+    ));
+    let merge = repo.commit_adding("dir/evil.txt", "a merge that adds a file");
+    let range = format!("{before}..HEAD");
+    for args in [&["--history"][..], &["--range", &range][..]] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(1), "{args:?}: {run:?}");
+        assert!(run.stdout.contains(&merge), "{args:?}: {}", run.stdout);
+        assert!(run.stdout.contains("dir/evil.txt:3"), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn a_merge_that_only_combines_its_parents_adds_no_finding_and_a_side_secret_is_one() {
+    let repo = Repo::new("merge-combines");
+    let base = repo.commit_clean("a.txt", "base");
+    let on_main = repo.commit_adding("on-main.txt", "a secret on main");
+    git(&repo.root, &["checkout", "-q", "-b", "side", &base]);
+    let on_side = repo.commit_adding("on-side.txt", "a secret on side");
+    git(&repo.root, &["checkout", "-q", "-"]);
+    repo.commit_clean("main.txt", "main goes on");
+    assert!(git_succeeds(
+        &repo.root,
+        &["merge", "-q", "--no-edit", "--no-ff", "side"]
+    ));
+    let merge = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let range = format!("{base}..HEAD");
+    for args in [
+        &["--history", "--json"][..],
+        &["--range", &range, "--json"][..],
+    ] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(1), "{args:?}: {run:?}");
+        let document = json(&run);
+        let mut seen: Vec<(String, String)> = document["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| {
+                (
+                    finding["location"]["path"].as_str().unwrap().to_owned(),
+                    finding["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        seen.sort();
+        // Once per commit that holds a secret, the two commits and not the merge.
+        assert_eq!(seen.len(), 2, "{args:?}: {document}");
+        assert_eq!(seen[0].0, "on-main.txt");
+        assert!(seen[0].1.contains(&on_main), "{seen:?}");
+        assert_eq!(seen[1].0, "on-side.txt");
+        assert!(seen[1].1.contains(&on_side), "{seen:?}");
+        assert!(!run.stdout.contains(&merge), "{args:?}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn merges_are_read_as_what_they_changed_only_when_the_scope_holds_one() {
+    let repo = Repo::new("merge-arguments");
+    let base = repo.commit_clean("a.txt", "base");
+    git(&repo.root, &["checkout", "-q", "-b", "side"]);
+    let side = repo.commit_clean("side.txt", "side");
+    git(&repo.root, &["checkout", "-q", "-"]);
+    repo.commit_clean("main.txt", "main");
+    // A scope with no merge in it is given no option that an older git could refuse.
+    let run = repo.run(&["--range", &format!("{base}..{side}")]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let (args, ..) = repo.recorded_all();
+    assert!(!args.iter().any(|arg| arg.contains("remerge")), "{args:?}");
+    assert!(git_succeeds(
+        &repo.root,
+        &["merge", "-q", "--no-edit", "--no-ff", "side"]
+    ));
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let run = repo.run(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let (args, ..) = repo.recorded_all();
+    let wanted = format!("--log-opts=--remerge-diff {base}..{head}");
+    assert_eq!(
+        args.iter().filter(|arg| **arg == wanted).count(),
+        1,
+        "{args:?}"
+    );
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let (args, ..) = repo.recorded_all();
+    assert_eq!(
+        args.iter()
+            .filter(|arg| *arg == "--log-opts=--remerge-diff --all")
+            .count(),
+        1,
+        "{args:?}"
+    );
+}
+
+/// A clone of `repo` that holds `depth` commits, and the folder it is in.
+fn shallow_clone(repo: &Repo, name: &str, depth: &str) -> PathBuf {
+    let clone = repo.root.parent().unwrap().join(name);
+    git(
+        &repo.root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            depth,
+            "--no-local",
+            repo.root.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        git_out(&clone, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    clone
+}
+
+fn run_in(repo: &Repo, folder: &Path, args: &[&str]) -> Run {
+    let mut command = repo.command(args);
+    command.current_dir(folder);
+    Run::from(command.output().unwrap())
+}
+
+#[test]
+fn a_range_that_reaches_the_edge_of_a_shallow_clone_is_refused_not_read_as_shorter() {
+    let repo = Repo::new("shallow-edge");
+    let [_, _, base, _, head] = history_of_five(&repo);
+    let clone = shallow_clone(&repo, "shallow-edge-clone", "1");
+    // The base is fetched, and not what is between it and the head: the range lists the head
+    // only, and the commit with the secret is not there.
+    assert!(git_succeeds(
+        &clone,
+        &["fetch", "-q", "--depth", "1", "origin", &base]
+    ));
+    let range = format!("{base}..{head}");
+    assert_eq!(
+        git_out(&clone, &["rev-list", &range]).lines().count(),
+        1,
+        "the repro: the range lists the head alone"
+    );
+    for args in [
+        vec!["--range", range.as_str()],
+        vec!["--range", range.as_str(), "--json"],
+    ] {
+        let run = run_in(&repo, &clone, &args);
+        assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{}", run.stdout);
+        assert!(run.stderr.contains("shallow"), "{}", run.stderr);
+        assert!(!repo.record.exists(), "the scanner ran");
+    }
+}
+
+#[test]
+fn a_range_of_a_shallow_clone_that_is_complete_is_scanned() {
+    let repo = Repo::new("shallow-complete");
+    let [_, _, base, added, head] = history_of_five(&repo);
+    // Three commits: the head, the one that adds the secret, and the base, which is the edge and
+    // not in the range.
+    let clone = shallow_clone(&repo, "shallow-complete-clone", "3");
+    let run = run_in(&repo, &clone, &["--range", &format!("{base}..{head}")]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains("new.txt:3"), "{}", run.stdout);
+    assert!(run.stdout.contains(&added), "{}", run.stdout);
+}

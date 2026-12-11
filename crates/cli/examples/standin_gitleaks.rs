@@ -10,7 +10,9 @@
 //!   that reads the working tree anyway, to see what Codebase does with a report that names a
 //!   file that is not staged. With `--log-opts=<revisions>` it reads the lines each commit of
 //!   `git rev-list <revisions>` adds (`git show -U0`), and a leak names its commit, as gitleaks'
-//!   does; `STANDIN_MODE=all-commits` makes it a scanner that reads every commit anyway, to see
+//!   does. As `git log -p` does, it shows a merge commit no diff, unless `--remerge-diff` is among
+//!   the revisions: then it shows what the merge changed against git's own automatic merge, and,
+//!   as gitleaks does with it, it names a file that holds a conflict `b/<path>`; `STANDIN_MODE=all-commits` makes it a scanner that reads every commit anyway, to see
 //!   what Codebase does with a report that names a commit outside the scope;
 //! - the configuration: `--config` first, else the `.gitleaks.toml` of the folder it runs in,
 //!   whose `paths = ["..."]` allowlist excludes files, as gitleaks' does;
@@ -196,16 +198,23 @@ fn whole(files: Vec<(String, String)>) -> Vec<Source> {
 }
 
 /// The lines added by the commits of `git rev-list <revisions>` (every commit with
-/// `everything`), merges left out, as `git log -p -U0` shows them to gitleaks.
+/// `everything`), as `git log -p -U0 <revisions>` shows them to gitleaks: a merge shows nothing,
+/// or with `--remerge-diff` what it changed against git's automatic merge.
 fn commits(revisions: &str, everything: bool) -> Vec<Source> {
+    let remerge = revisions.split(' ').any(|word| word == "--remerge-diff");
+    let spec: Vec<&str> = revisions
+        .split(' ')
+        .filter(|word| *word != "--remerge-diff")
+        .collect();
     let list = if everything {
         git(&["rev-list", "--all"])
     } else {
-        git(&["rev-list", revisions])
+        git(&[&["rev-list"], spec.as_slice()].concat())
     };
     let mut sources = Vec::new();
     for commit in list.lines() {
-        if !git(&["rev-list", "--no-walk", "--min-parents=2", commit]).is_empty() {
+        let merge = !git(&["rev-list", "--no-walk", "--min-parents=2", commit]).is_empty();
+        if merge && !remerge {
             continue;
         }
         let diff = git(&[
@@ -216,17 +225,32 @@ fn commits(revisions: &str, everything: bool) -> Vec<Source> {
             "--format=",
             "--no-color",
             "--no-ext-diff",
+            if merge {
+                "--remerge-diff"
+            } else {
+                "--no-merges"
+            },
             commit,
         ]);
         let mut path: Option<String> = None;
+        let mut conflict = false;
         let mut next = 0;
         let mut in_hunk = false;
         let mut found: Vec<Source> = Vec::new();
         for line in diff.lines() {
             if line.starts_with("diff --git") {
                 in_hunk = false;
+                conflict = false;
+            } else if !in_hunk && line.starts_with("remerge CONFLICT") {
+                conflict = true;
             } else if !in_hunk && line.starts_with("+++ ") {
-                path = line.strip_prefix("+++ b/").map(str::to_owned);
+                path = line.strip_prefix("+++ b/").map(|name| {
+                    if conflict {
+                        format!("b/{name}")
+                    } else {
+                        name.to_owned()
+                    }
+                });
             } else if line.starts_with("@@") {
                 in_hunk = true;
                 next = line
