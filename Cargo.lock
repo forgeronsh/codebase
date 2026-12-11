@@ -90,6 +90,7 @@ dependencies = [
  "codebase-format",
  "codebase-lint",
  "codebase-runtime",
+ "jsonschema",
  "rustix",
  "serde_json",
 ]
