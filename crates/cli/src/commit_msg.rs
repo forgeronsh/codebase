@@ -43,7 +43,7 @@ use codebase_core::config::{CONFIG_FILE as CODEBASE_CONFIG, Config, FOLDER, Limi
 use codebase_core::output::Status;
 
 use crate::lint::stderr_excerpt;
-use crate::repository::{self, LoadError};
+use crate::repository::{self, GIT_LOCATION, GIT_NO_PROGRAM, LoadError};
 use crate::runner::{self, RunError};
 
 /// The exit code when commitlint refuses the message.
@@ -183,9 +183,13 @@ fn check_range(range: &str) -> Result<Option<Vec<Checked>>, String> {
 fn list_commits(cwd: &Path, range: &str, limits: Limits) -> Result<Vec<String>, String> {
     let mut command = Command::new("git");
     command
+        .args(GIT_NO_PROGRAM)
         .args(["rev-list", "--no-merges", "--reverse", "--end-of-options"])
         .arg(range)
         .current_dir(cwd);
+    for name in GIT_LOCATION {
+        command.env_remove(name);
+    }
     let finished = git(command, limits, "git rev-list")?;
     if finished.code != Some(0) {
         return Err(format!(
@@ -214,6 +218,7 @@ fn commit_message(tool: &Tool, commit: &str, file: &Path) -> Result<String, (Str
     let fail = |reason: String| (commit.to_owned(), reason);
     let mut command = Command::new("git");
     command
+        .args(GIT_NO_PROGRAM)
         .args([
             "log",
             "-1",
@@ -224,6 +229,9 @@ fn commit_message(tool: &Tool, commit: &str, file: &Path) -> Result<String, (Str
         ])
         .arg(commit)
         .current_dir(&tool.cwd);
+    for name in GIT_LOCATION {
+        command.env_remove(name);
+    }
     let finished = git(command, tool.limits, "git log").map_err(&fail)?;
     if finished.code != Some(0) {
         return Err(fail(format!(
