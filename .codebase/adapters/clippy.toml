@@ -1,0 +1,14 @@
+# clippy through cargo, on the whole workspace and every target, in cargo's JSON, with the same
+# flags `scripts/lint` had before it went through Codebase. Warnings alone do not fail a lint
+# (CB-35), so the strictness is here: `-D warnings` makes every finding an error, and cargo's
+# exit 101 is read by the cargo-json dialect when every error is a lint finding (CB-203).
+# `--locked` keeps the lockfile as committed.
+name = "clippy"
+provider = "clippy"
+executable = "cargo"
+
+[intentions.lint]
+output = "cargo-json"
+capabilities = ["check", "position", "rule"]
+check = ["clippy", "--workspace", "--all-targets", "--locked", "--message-format=json", "--", "-D", "warnings"]
+languages = ["rust"]
