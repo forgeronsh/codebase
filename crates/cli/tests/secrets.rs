@@ -693,8 +693,9 @@ impl Repo {
         git_out(&self.root, &["rev-parse", "HEAD"])
     }
 
-    /// A commit that adds `path` with the planted value on its third line.
-    fn commit_secret(&self, path: &str, message: &str) -> String {
+    /// A commit that adds `path`, a file the scanner will report on its third line; returns the
+    /// commit's id, which is not the planted value.
+    fn commit_adding(&self, path: &str, message: &str) -> String {
         self.write(path, &format!("one\ntwo\ntoken = {}\nfour\n", self.value));
         self.commit(message)
     }
@@ -709,11 +710,11 @@ impl Repo {
 /// A history of five commits: a secret added then removed, then a clean one, a secret added
 /// that stays, and a clean one. Returns the ids, oldest first.
 fn history_of_five(repo: &Repo) -> [String; 5] {
-    let first = repo.commit_secret("old.txt", "adds a secret");
+    let first = repo.commit_adding("old.txt", "adds a secret");
     fs::remove_file(repo.root.join("old.txt")).unwrap();
     let second = repo.commit("removes it");
     let third = repo.commit_clean("base.txt", "a base");
-    let fourth = repo.commit_secret("new.txt", "adds another");
+    let fourth = repo.commit_adding("new.txt", "adds another");
     let fifth = repo.commit_clean("last.txt", "something after");
     [first, second, third, fourth, fifth]
 }
@@ -721,7 +722,7 @@ fn history_of_five(repo: &Repo) -> [String; 5] {
 #[test]
 fn the_history_reports_a_secret_added_then_removed_with_its_commit_and_the_staged_scope_does_not() {
     let repo = Repo::new("history-added-removed");
-    let first = repo.commit_secret("src/app.txt", "adds a secret");
+    let first = repo.commit_adding("src/app.txt", "adds a secret");
     fs::remove_file(repo.root.join("src/app.txt")).unwrap();
     let second = repo.commit("removes it");
     // Something staged, so that the staged scan has a file to look at.
@@ -857,7 +858,7 @@ fn nothing_in_scope_runs_no_scanner() {
     assert_eq!(run.code, Some(0), "{run:?}");
     assert!(!repo.record.exists(), "the scanner ran with no commit");
     // And a range with no commit in it.
-    let head = repo.commit_secret("a.txt", "one");
+    let head = repo.commit_adding("a.txt", "one");
     let empty = repo.run(&["--range", &format!("{head}..{head}")]);
     assert_eq!(empty.code, Some(0), "{empty:?}");
     assert!(!repo.record.exists(), "the scanner ran with no commit");
@@ -997,10 +998,10 @@ fn a_gitleaksignore_of_the_repository_hides_nothing_from_a_range_or_the_history(
     for how in ["staged", "untracked", "committed"] {
         let repo = Repo::new(&format!("commits-ignore-{how}"));
         let before = repo.commit_clean("a.txt", "a base");
-        let secret = repo.commit_secret("src/app.txt", "adds a secret");
+        let added = repo.commit_adding("src/app.txt", "adds a secret");
         repo.write(
             ".gitleaksignore",
-            &format!("{secret}:src/app.txt:standin-secret:3\n"),
+            &format!("{added}:src/app.txt:standin-secret:3\n"),
         );
         match how {
             "staged" => repo.stage(".gitleaksignore"),
@@ -1018,7 +1019,7 @@ fn a_gitleaksignore_of_the_repository_hides_nothing_from_a_range_or_the_history(
                 "{how}: {}",
                 run.stdout
             );
-            assert!(run.stdout.contains(&secret), "{how}: {}", run.stdout);
+            assert!(run.stdout.contains(&added), "{how}: {}", run.stdout);
         }
     }
 }
@@ -1026,10 +1027,10 @@ fn a_gitleaksignore_of_the_repository_hides_nothing_from_a_range_or_the_history(
 #[test]
 fn the_control_a_scanner_left_to_the_repository_obeys_its_gitleaksignore_in_a_history() {
     let repo = Repo::new("commits-ignore-control");
-    let secret = repo.commit_secret("src/app.txt", "adds a secret");
+    let added = repo.commit_adding("src/app.txt", "adds a secret");
     repo.write(
         ".gitleaksignore",
-        &format!("{secret}:src/app.txt:standin-secret:3\n"),
+        &format!("{added}:src/app.txt:standin-secret:3\n"),
     );
     let control = Command::new(standin())
         .args(["git", "--log-opts=--all"])
@@ -1044,7 +1045,7 @@ fn the_control_a_scanner_left_to_the_repository_obeys_its_gitleaksignore_in_a_hi
 fn a_gitleaks_toml_and_an_allow_comment_hide_nothing_from_the_history() {
     let repo = Repo::new("commits-toml");
     repo.write(".gitleaks.toml", "[allowlist]\npaths = [\"src/app.txt\"]\n");
-    repo.commit_secret("src/app.txt", "adds a secret");
+    repo.commit_adding("src/app.txt", "adds a secret");
     let run = repo.run(&["--history"]);
     assert_eq!(run.code, Some(1), "{run:?}");
     repo.write(
@@ -1062,7 +1063,7 @@ fn a_report_that_names_a_commit_outside_the_scope_is_refused_whole() {
     // A scanner that reads every commit, as a faulty one might: its report cannot be taken for
     // the result of the range.
     let repo = Repo::new("commits-misreporting");
-    let first = repo.commit_secret("elsewhere-name.txt", "adds a secret");
+    let first = repo.commit_adding("elsewhere-name.txt", "adds a secret");
     let base = repo.commit_clean("a.txt", "one");
     repo.commit_clean("b.txt", "two");
     for args in [
@@ -1089,7 +1090,7 @@ fn a_report_that_names_a_commit_outside_the_scope_is_refused_whole() {
 #[test]
 fn a_scope_is_required_once_and_a_range_has_two_commits() {
     let repo = Repo::new("commits-usage");
-    let head = repo.commit_secret("a.txt", "one");
+    let head = repo.commit_adding("a.txt", "one");
     let own = format!("{head}..{head}");
     let cases: Vec<Vec<&str>> = vec![
         vec!["--staged", "--history"],
@@ -1122,7 +1123,7 @@ fn a_scope_is_required_once_and_a_range_has_two_commits() {
 #[test]
 fn a_revision_that_is_not_a_commit_is_named_and_gives_no_result() {
     let repo = Repo::new("commits-unknown");
-    repo.commit_secret("a.txt", "one");
+    repo.commit_adding("a.txt", "one");
     for range in ["nosuch..HEAD", "HEAD..nosuch", "HEAD~9..HEAD"] {
         for args in [&["--range", range][..], &["--range", range, "--json"][..]] {
             let run = repo.run(args);
@@ -1137,7 +1138,7 @@ fn a_revision_that_is_not_a_commit_is_named_and_gives_no_result() {
 #[test]
 fn a_revision_that_looks_like_an_option_is_a_revision_and_nothing_more() {
     let repo = Repo::new("commits-option");
-    repo.commit_secret("a.txt", "one");
+    repo.commit_adding("a.txt", "one");
     let target = repo.root.parent().unwrap().join("written-by-a-revision");
     let option = format!("--output={}", target.display());
     for range in [format!("{option}..HEAD"), format!("HEAD..{option}")] {
