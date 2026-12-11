@@ -30,7 +30,7 @@ const GIT_LOCATION: [&str; 5] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 
-/// What `git ls-files` is run with so that it starts no program the repository chose, as the
+/// What every git command of this module is run with so that it starts no program the repository chose, as the
 /// documentation of git 2.43 lists them: the fsmonitor hook, the one program a listing starts
 /// from the repository's config, and the pager, which a listing to a pipe never starts but
 /// `--no-pager` rules out whatever the stream. A `-c` on the command line wins over every
@@ -225,19 +225,14 @@ pub fn list(root: &Path) -> Result<Listing, LoadError> {
         root: root.to_owned(),
         message,
     };
-    let mut git = Command::new("git");
-    git.args(GIT_NO_PROGRAM)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .current_dir(root);
-    for name in GIT_LOCATION {
-        git.env_remove(name);
-    }
+    let mut git = git(root);
+    git.args([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ]);
     let output = git
         .output()
         .map_err(|error| git_error(format!("git cannot be run: {error}")))?;
@@ -275,6 +270,105 @@ pub fn list(root: &Path) -> Result<Listing, LoadError> {
     }
     skipped.sort();
     Ok(Listing { files, skipped })
+}
+
+/// A git command that runs in `root`, finds that repository whatever the caller's environment
+/// says, and starts no program the repository chose (pitfall P3): every git call of the runtime
+/// is made from this one, the ones that write the index and the working tree included.
+pub(crate) fn git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.args(GIT_NO_PROGRAM).current_dir(root);
+    for name in GIT_LOCATION {
+        git.env_remove(name);
+    }
+    git
+}
+
+/// The files git has in its index that differ from the last commit (added, copied, modified,
+/// type changed), relative to `root` with `/` between folders; the files of the index that the
+/// commit already has, and the files it would delete, are not in it. A path that is not UTF-8
+/// has each invalid byte replaced, as [`list`] reports it.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn staged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
+    let mut git = git(root);
+    git.args([
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--relative",
+        "--no-renames",
+        "--no-ext-diff",
+        "--diff-filter=ACMRT",
+    ]);
+    paths(root, git)
+}
+
+/// The files whose working-tree copy differs from what git has in its index, relative to `root`
+/// with `/` between folders. A file that is staged and in this list has changes that are not
+/// staged.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn unstaged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
+    let mut git = git(root);
+    git.args([
+        "diff",
+        "--name-only",
+        "-z",
+        "--relative",
+        "--no-renames",
+        "--no-ext-diff",
+    ]);
+    paths(root, git)
+}
+
+/// The paths a git command printed with `-z`.
+fn paths(root: &Path, mut git: Command) -> Result<BTreeSet<String>, LoadError> {
+    let git_error = |message: String| LoadError::Git {
+        root: root.to_owned(),
+        message,
+    };
+    let output = git
+        .output()
+        .map_err(|error| git_error(format!("git cannot be run: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(git_error(
+            stderr.lines().next().unwrap_or("git failed").to_owned(),
+        ));
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(lossy)
+        .collect())
+}
+
+/// What [`list`] gives, narrowed to the files that are staged: the staged scope of a run. The
+/// files left out are those of the staged files only.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn list_staged(root: &Path) -> Result<Listing, LoadError> {
+    let staged = staged(root)?;
+    let Listing { files, skipped } = list(root)?;
+    Ok(Listing {
+        files: files
+            .into_iter()
+            .filter(|path| staged.contains(path))
+            .collect(),
+        skipped: skipped
+            .into_iter()
+            .filter(|skipped| staged.contains(&skipped.path))
+            .collect(),
+    })
 }
 
 /// `bytes` as text, each invalid byte replaced by U+FFFD (`String::from_utf8_lossy` replaces a

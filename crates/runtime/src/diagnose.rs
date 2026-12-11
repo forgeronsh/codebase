@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use codebase_core::adapter::{Adapter, Capability, RequestError, Scope};
+use codebase_core::adapter::{Adapter, Capability, RequestError, Scope as Tool};
 use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, Codebase, FOLDER, Limits,
 };
@@ -64,8 +64,10 @@ use codebase_core::routing::{RouteError, route};
 
 use crate::batches;
 use crate::hooks::{HookError, Hooks};
+use crate::interrupt;
 use crate::repository::{self, LoadError};
 use crate::runner::{self, RunError};
+use crate::staged::{Aside, StagedError};
 use crate::stderr::stderr_excerpt;
 
 /// A command that returns diagnostics: the intention whose adapters it runs, and how it is typed.
@@ -130,6 +132,15 @@ pub enum DiagnoseError {
          format that file on its own, or put it in the selection"
     )]
     FixOutside { adapter: String, file: String },
+    #[error(
+        "adapter `{adapter}` cannot be limited to the staged files: its scope for `{intention}`          is `workspace`, so it would check what is not staged too; give it `scope = \"files\"`          in {}, or run the command without `--staged`",
+        adapter_file(adapter).display()
+    )]
+    StagedNotLimited { adapter: String, intention: String },
+    #[error(transparent)]
+    Staged(#[from] StagedError),
+    #[error("Codebase was interrupted: the run was stopped, and what it set aside was put back")]
+    Interrupted,
     #[error(transparent)]
     Hook(#[from] HookError),
     #[error("the result cannot be written as JSON: {0}")]
@@ -143,6 +154,16 @@ pub struct Diagnosed {
     pub json: bool,
 }
 
+/// The files a run is about, before the `before` hook narrows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The files git lists and does not ignore: the selection of every run.
+    Repository,
+    /// Only those among them that are staged in git's index, and run on the staged content: the
+    /// unstaged part of a staged file is set aside meanwhile (see [`crate::staged`]).
+    Staged,
+}
+
 /// What a run does before it reads the providers' findings.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -152,13 +173,18 @@ enum Mode {
     Fix,
 }
 
-/// Runs the command `kind` with its arguments (`--json` only: a command takes its own options
-/// out first). `version` is the version of codebase that the result names.
+/// Runs the command `kind` on the files of `scope` with its arguments (`--json` only: a command
+/// takes its own options out first). `version` is the version of codebase that the result names.
 ///
 /// # Errors
 /// Why there is no result to give.
-pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
-    run_mode(kind, args, version, Mode::Check)
+pub fn run(
+    kind: Kind,
+    scope: Scope,
+    args: &[String],
+    version: &str,
+) -> Result<Diagnosed, DiagnoseError> {
+    run_mode(kind, scope, args, version, Mode::Check)
 }
 
 /// Like [`run`], but the providers first fix the files routed to them, and the result is the
@@ -168,12 +194,18 @@ pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, Diag
 /// # Errors
 /// Why there is no result to give, which includes an adapter that cannot fix only the selected
 /// files; in that case nothing was written.
-pub fn fix(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
-    run_mode(kind, args, version, Mode::Fix)
+pub fn fix(
+    kind: Kind,
+    scope: Scope,
+    args: &[String],
+    version: &str,
+) -> Result<Diagnosed, DiagnoseError> {
+    run_mode(kind, scope, args, version, Mode::Fix)
 }
 
 fn run_mode(
     kind: Kind,
+    scope: Scope,
     args: &[String],
     version: &str,
     mode: Mode,
@@ -201,10 +233,25 @@ fn run_mode(
     // of one unrouted adapter and no hook has no use for it outside a repository: there is no
     // selection, and nothing is filtered.
     let needs_selection = hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix;
-    let (mut selection, skipped) = match repository::list(&loaded.root) {
+    let listed = match scope {
+        Scope::Repository => repository::list(&loaded.root),
+        Scope::Staged => repository::list_staged(&loaded.root),
+    };
+    let (mut selection, skipped) = match listed {
         Ok(listing) => (Some(listing.files), listing.skipped),
-        Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
+        Err(LoadError::Git { .. }) if !needs_selection && scope == Scope::Repository => {
+            (None, Vec::new())
+        }
         Err(error) => return Err(error.into()),
+    };
+    if scope == Scope::Staged {
+        limited_to_selection(&loaded.codebase, intention, &plan, selection.as_deref())?;
+    }
+    // From here on the run sees the staged content only. Whatever ends the run before the end of
+    // this function drops `aside`, which puts the unstaged part back and stages nothing.
+    let aside = match scope {
+        Scope::Repository => None,
+        Scope::Staged => Aside::begin(&loaded.root, selection.as_deref().unwrap_or_default())?,
     };
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
@@ -248,6 +295,7 @@ fn run_mode(
             batches::budget(),
         )?,
     };
+    let fix_ended_normally = fix_failed.is_empty();
     provided.failed.splice(0..0, fix_failed);
     let selected: Option<BTreeSet<String>> = selection.map(|files| files.into_iter().collect());
     if let Some(selected) = &selected {
@@ -265,7 +313,44 @@ fn run_mode(
         report.diagnostics = hook::within(changed, selected);
     }
     let report = with_sources(report, &loaded.root);
+    if let Some(aside) = aside {
+        // An interrupt that arrived between two provider runs is a failure of the run too.
+        if interrupt::requested() {
+            return Err(DiagnoseError::Interrupted);
+        }
+        // A fix that did not end normally is not staged: what it wrote may be half of its work.
+        aside.finish(mode == Mode::Fix && fix_ended_normally)?;
+    }
     Ok(Diagnosed { report, json })
+}
+
+/// Refuses a staged run whose providers cannot be limited to the files it is about: a
+/// workspace-scoped provider reads and checks everything, the unstaged and the untracked too.
+fn limited_to_selection(
+    codebase: &Codebase,
+    intention: &str,
+    plan: &Plan<'_>,
+    selection: Option<&[String]>,
+) -> Result<(), DiagnoseError> {
+    let refused = |adapter: &Adapter| DiagnoseError::StagedNotLimited {
+        adapter: adapter.name().to_owned(),
+        intention: intention.to_owned(),
+    };
+    match plan {
+        Plan::Single(adapter) => Err(refused(adapter)),
+        Plan::Routed => {
+            let routing = route(codebase, intention, selection.unwrap_or_default())?;
+            for routed in routing.routes() {
+                let adapter = codebase
+                    .adapter(routed.adapter())
+                    .ok_or_else(|| DiagnoseError::NotLoaded(routed.adapter().to_owned()))?;
+                if scope_of(adapter, intention) != Some(Tool::Files) {
+                    return Err(refused(adapter));
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 mod fixes;
@@ -285,7 +370,7 @@ fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, Diagnos
     let routes = config.defaults(intention).next().is_some()
         || config.exceptions(intention).next().is_some();
     match codebase.adapter_for(intention) {
-        Some(adapter) if !routes && scope_of(adapter, intention) == Some(Scope::Workspace) => {
+        Some(adapter) if !routes && scope_of(adapter, intention) == Some(Tool::Workspace) => {
             Ok(Plan::Single(adapter))
         }
         // Named alone, it covers only the languages it declares: with none, nothing would run
@@ -309,7 +394,7 @@ fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, Diagnos
     }
 }
 
-fn scope_of(adapter: &Adapter, intention: &str) -> Option<Scope> {
+fn scope_of(adapter: &Adapter, intention: &str) -> Option<Tool> {
     adapter.intention(intention).map(|served| served.scope())
 }
 
@@ -420,7 +505,7 @@ fn check(
     limits: Limits,
     budget: usize,
 ) -> Result<Provided, DiagnoseError> {
-    if scope_of(adapter, intention) != Some(Scope::Files) {
+    if scope_of(adapter, intention) != Some(Tool::Files) {
         return check_once(root, adapter, intention, files, limits);
     }
     let granted = adapter.require(intention, &[Capability::Check])?;
@@ -564,6 +649,7 @@ fn start(
         RunError::Io(source) => {
             failure(reason::UNREADABLE, format!("cannot be followed: {source}"))
         }
+        RunError::Interrupted => DiagnoseError::Interrupted,
     })
 }
 

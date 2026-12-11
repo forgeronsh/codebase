@@ -2,7 +2,7 @@
 //! and gives what they found, in one result. The run is the runtime's
 //! ([`codebase_runtime::diagnose`]); what is the intention's own is its name.
 
-use codebase_runtime::diagnose::{self, DiagnoseError, Diagnosed, Kind};
+use codebase_runtime::diagnose::{self, DiagnoseError, Diagnosed, Kind, Scope};
 
 /// `codebase lint`.
 pub const LINT: Kind = Kind {
@@ -15,5 +15,5 @@ pub const LINT: Kind = Kind {
 /// # Errors
 /// Why there is no result to give.
 pub fn run(args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
-    diagnose::run(LINT, args, version)
+    diagnose::run(LINT, Scope::Repository, args, version)
 }

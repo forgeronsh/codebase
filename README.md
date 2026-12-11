@@ -68,6 +68,18 @@ The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the t
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
+### Only the staged files
+
+`codebase format --staged --check` and `codebase format --staged --fix` run on the files staged in git's index, among those git does not ignore, and on nothing else: a hook that formats what is about to be committed does not touch the rest of the repository. With nothing staged the run exits `0` and starts no provider. Like `--fix`, it refuses with exit code `2`, before anything is set aside, an adapter whose scope is `workspace`: it would read what is not staged too.
+
+A file can be staged and also have changes that are not. The run is then about what the commit will hold, as with pre-commit and lint-staged: Codebase sets the unstaged part aside (it copies the working-tree file into `codebase-staged/worktree/` in git's directory and has git write the staged content over it), runs on the staged content, and puts the unstaged part back:
+
+- a file the run left alone gets its working-tree copy back, byte for byte;
+- a file `--fix` changed is staged again with the fix, and the unstaged part is put back on top of it, merged with `git merge-file`;
+- when the fix touched lines that the unstaged part changed too, or the lines next to them, the two cannot be put together: that file is rolled back to your working-tree copy, nothing is staged for it, the run exits `2` and names it. The fix of the other files stands.
+
+A run never stages a change you did not stage: it stages only the fix of a file that was staged, and stages nothing when a fix does not end normally. A failure, a refusal, or an interrupt (Ctrl-C, or the system asking Codebase to end) after the set-aside puts the unstaged part back and stages nothing. If something cannot be put back, or the process is killed without being able to, the folder `codebase-staged` stays, holding your copies at the paths they have in the repository (`cp -R worktree/. .` from the root puts them back), and the next `--staged` run refuses, naming it, until you remove it. The same folder keeps two runs from being at the staged files together. git writes and stages the files, so the repository's `.gitattributes` conversions apply. As for `--fix` alone, a staged file that declares a module the selection leaves out (an unstaged `mod`) makes rustfmt reach that module: if it would change, the fix refuses and names it.
+
 ## Documentation
 
 - [Exit codes and limits of a run](docs/exit-codes-and-limits.md): what `codebase lint` returns, and the timeout and output limits of a provider or a hook.

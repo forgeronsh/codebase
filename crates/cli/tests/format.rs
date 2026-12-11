@@ -493,7 +493,7 @@ impl Repo {
 
     /// What the index holds for `file`.
     fn staged(&self, file: &str) -> String {
-        self.git_output(&["cat-file", "-p", &format!(":{file}")])
+        self.git_output(&["cat-file", "-p", &format!(":./{file}")])
     }
 
     /// The whole index: mode, blob and path of every entry.
@@ -845,7 +845,7 @@ fn an_interrupted_run_restores_the_unstaged_part() {
             "name = \"rustfmt\"\nprovider = \"rustfmt\"\nexecutable = \"sh\"\n\n\
              [intentions.format]\noutput = \"rustfmt-diff\"\n\
              capabilities = [\"check\", \"files\", \"position\"]\nscope = \"files\"\n\
-             check = [\"-c\", \": > started; exec sleep 60\", \"sh\", \"{files}\"]\n\
+             check = [\"-c\", \": > started; exec sleep 60\", \"sh\", \"--\", \"{files}\"]\n\
              languages = [\"rust\"]\n",
         );
         let index = repo.index();
@@ -892,5 +892,80 @@ fn an_interrupted_run_restores_the_unstaged_part() {
         );
         assert_eq!(repo.index(), index, "{signal}");
         assert!(!repo.left_over(), "{signal}");
+    }
+}
+
+#[test]
+fn a_fix_that_does_not_end_normally_stages_nothing_and_restores_the_unstaged_part() {
+    let repo = Repo::new("partly-fix-fails");
+    // `rustfmt --check` as the fix ends with code 1 and writes nothing.
+    adapter_with(&repo, |text| {
+        text.replace("fix = [\"--\"]", "fix = [\"--check\", \"--\"]")
+    });
+    repo.stage(&["src/unformatted.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    let index = repo.index();
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert_eq!(
+        repo.read("src/unformatted.rs").as_bytes(),
+        edited.as_bytes()
+    );
+    assert_eq!(repo.index(), index);
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_conflict_in_one_file_leaves_the_fix_of_another_staged_and_merged() {
+    let repo = Repo::new("partly-conflict-and-clean");
+    let reference = Repo::new("partly-conflict-and-clean-reference");
+    // Lines apart from the one rustfmt rewrites: a change on the next line would conflict too.
+    let other = format!("{OTHER}\npub fn tidy() {{}}\n");
+    reference.write("src/other.rs", &other);
+    reference.format_with_rustfmt(&["src/other.rs"]);
+    let other_formatted = reference.read("src/other.rs");
+    repo.write("src/other.rs", &other);
+    repo.stage(&["src/other.rs", "src/unformatted.rs"]);
+    repo.write("src/other.rs", &format!("{other}{UNSTAGED_TAIL}"));
+    let conflicting = UNFORMATTED.replacen(
+        "pub fn add(a:i32,b:i32)->i32{",
+        "pub fn add(a:i32,b:i32,c:i32)->i32{",
+        1,
+    );
+    repo.write("src/unformatted.rs", &conflicting);
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("src/unformatted.rs"), "{run:?}");
+    assert!(!run.stderr.contains("src/other.rs"), "{run:?}");
+    // The file that did not conflict: fixed and staged, with the unstaged lines on top.
+    assert_eq!(repo.staged("src/other.rs"), other_formatted);
+    assert_eq!(
+        repo.read("src/other.rs"),
+        format!("{other_formatted}{UNSTAGED_TAIL}")
+    );
+    // The one that did: as the person left it, and still staged as it was.
+    assert_eq!(repo.read("src/unformatted.rs"), conflicting);
+    assert_eq!(repo.staged("src/unformatted.rs"), UNFORMATTED);
+    assert!(!repo.left_over());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_put_back_keeps_the_permissions_it_had() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new("partly-permissions");
+    repo.stage(&["src/unformatted.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    let path = repo.root.join("src/unformatted.rs");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--staged", mode]);
+        assert_ne!(run.code, Some(2), "{mode}: {run:?}");
+        let permissions = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(permissions, 0o755, "{mode}");
+        assert!(repo.read("src/unformatted.rs").contains("// not staged"));
     }
 }
