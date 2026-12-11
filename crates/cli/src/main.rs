@@ -4,16 +4,20 @@
 //! `codebase lint` runs the lint provider; `codebase format --check` runs the format provider
 //! and reports the files it would change; `codebase [name]` greets.
 
-mod batches;
-mod format;
-mod hooks;
-mod lint;
-mod repository;
-mod runner;
-
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
+use codebase_core::diagnostics::json::to_json;
+use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::project::Project;
+use codebase_runtime::diagnose::{DiagnoseError, Diagnosed};
+use codebase_runtime::repository;
+
+/// The exit code when Codebase could not give a result.
+const NO_RESULT: u8 = 2;
+
+/// The version of codebase that a result names.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,13 +26,65 @@ fn main() -> ExitCode {
         return show_config();
     }
     if name == "lint" {
-        return lint::run(args.get(1..).unwrap_or_default());
+        let result = codebase_lint::run(args.get(1..).unwrap_or_default(), VERSION);
+        return finish(codebase_lint::LINT.intention, result);
     }
     if name == "format" {
-        return format::run(args.get(1..).unwrap_or_default());
+        let result = codebase_format::run(args.get(1..).unwrap_or_default(), VERSION);
+        return finish(codebase_format::INTENTION, result);
     }
     println!("{}", codebase_core::greet(&name));
     ExitCode::SUCCESS
+}
+
+/// Prints the result of an intention and gives its exit code, or says why there is none.
+fn finish<E: ToString>(intention: &str, result: Result<Diagnosed, E>) -> ExitCode {
+    match result.map_err(|error| error.to_string()).and_then(print) {
+        Ok(code) => ExitCode::from(code),
+        Err(message) => {
+            eprintln!("codebase: {intention}: {message}");
+            ExitCode::from(NO_RESULT)
+        }
+    }
+}
+
+/// Prints the result as JSON or for a person, and returns its exit code.
+fn print(diagnosed: Diagnosed) -> Result<u8, String> {
+    let Diagnosed { report, json } = diagnosed;
+    let code = report.exit_code();
+    if json {
+        let document =
+            to_json(&report).map_err(|error| DiagnoseError::Json(error.to_string()).to_string())?;
+        println!("{document}");
+    } else {
+        let rendered = terminal::render(&report, Mode::Normal, style());
+        let mut stdout = std::io::stdout().lock();
+        // A closed stdout leaves the exit code as the result.
+        if stdout.write_all(rendered.stdout.as_bytes()).is_err() {
+            return Ok(code);
+        }
+        eprint!("{}", rendered.stderr);
+    }
+    Ok(code)
+}
+
+fn style() -> Style {
+    let no_color = std::env::var("NO_COLOR").ok();
+    let clicolor_force = std::env::var("CLICOLOR_FORCE").ok();
+    let force_color = std::env::var("FORCE_COLOR").ok();
+    let term = std::env::var("TERM").ok();
+    let color = terminal::color_enabled(&ColorEnv {
+        choice: ColorChoice::Auto,
+        no_color: no_color.as_deref(),
+        clicolor_force: clicolor_force.as_deref(),
+        force_color: force_color.as_deref(),
+        term: term.as_deref(),
+        is_terminal: std::io::stdout().is_terminal(),
+    });
+    Style {
+        color,
+        ascii: false,
+    }
 }
 
 fn show_config() -> ExitCode {

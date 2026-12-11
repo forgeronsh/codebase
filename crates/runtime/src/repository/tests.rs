@@ -235,7 +235,7 @@ fn copy_tree(from: &Path, to: &Path) {
 /// A git repository holding a copy of the polyglot fixture, its files not yet added.
 fn polyglot() -> TempDir {
     let dir = TempDir::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/polyglot");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/polyglot");
     copy_tree(&fixture, dir.path());
     git(dir.path(), &["init", "-q"]);
     dir

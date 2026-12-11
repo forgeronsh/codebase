@@ -1,5 +1,6 @@
-//! `codebase lint`: runs the providers of the repository's lint adapters and shows what they
-//! found, in one result.
+//! The run of an intention that returns diagnostics (`codebase lint`, `codebase format --check`):
+//! runs the providers of the repository's adapters for it and gives what they found, in one
+//! result. The command line prints the result and picks the exit code.
 //!
 //! An intention that names one adapter alone (`adapter = "name"`) with no default or folder
 //! exception, and whose adapter is workspace-scoped, runs that adapter once, as it always did.
@@ -20,9 +21,10 @@
 //! report (decision CB-64). A run whose only adapter is not routed has no other provider to
 //! report: its failure gives no result, as an error.
 //!
-//! `codebase format --check` is this run on the `format` intention ([`crate::format`]).
+//! `codebase format --check` is this run on the `format` intention, as `codebase lint` is on `lint`:
+//! the intention crates give the [`Kind`] and what is their own.
 //!
-//! Exit codes, whatever the provider: 0 when the result passes (no finding, or warnings only,
+//! Exit codes of the command, whatever the provider: 0 when the result passes (no finding, or warnings only,
 //! decision CB-35), 1 when it holds an error, 2 when Codebase could not give the full result: a
 //! provider failed (stdout then holds the others' result, with the failure listed), or there is
 //! no result to give (a usage or configuration error, an adapter that does not declare `check`,
@@ -40,10 +42,9 @@
 //! there fails, because git cannot list the files.
 
 use std::collections::{BTreeSet, HashSet};
-use std::io::{IsTerminal, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::Command;
 use std::time::Instant;
 
 use codebase_core::adapter::{Adapter, Capability, RequestError, Scope};
@@ -53,7 +54,6 @@ use codebase_core::config::{
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
-use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, Asked, OutputError, Status};
@@ -63,6 +63,7 @@ use crate::batches;
 use crate::hooks::{HookError, Hooks};
 use crate::repository::{self, LoadError};
 use crate::runner::{self, RunError};
+use crate::stderr::stderr_excerpt;
 
 /// A command that returns diagnostics: the intention whose adapters it runs, and how it is typed.
 #[derive(Debug, Clone, Copy)]
@@ -73,24 +74,12 @@ pub struct Kind {
     pub command: &'static str,
 }
 
-/// `codebase lint`.
-pub const LINT: Kind = Kind {
-    intention: "lint",
-    command: "codebase lint",
-};
-
 /// The type given to an uncovered file whose name has no known type.
 const UNKNOWN_TYPE: &str = "unknown";
 
-/// The exit code when Codebase could not give a result.
-const NO_RESULT: u8 = 2;
-
-/// The most lines of a failed provider's stderr repeated in the error.
-const STDERR_LINES: usize = 10;
-
-/// Why `codebase lint` gives no result.
+/// Why a run gives no result.
 #[derive(Debug, thiserror::Error)]
-enum LintError {
+pub enum DiagnoseError {
     #[error("unknown option `{option}`: run `{command}`, or `{command} --json` for an agent")]
     Usage { option: String, command: String },
     #[error("the current folder cannot be read: {0}")]
@@ -125,38 +114,33 @@ enum LintError {
     Json(String),
 }
 
-/// Runs `codebase lint` with the arguments after `lint`.
-pub fn run(args: &[String]) -> ExitCode {
-    run_kind(LINT, args)
+/// What a run gives: the result, and whether the command was asked for JSON.
+#[derive(Debug)]
+pub struct Diagnosed {
+    pub report: Report,
+    pub json: bool,
 }
 
 /// Runs the command `kind` with its arguments (`--json` only: a command takes its own options
-/// out first).
-pub fn run_kind(kind: Kind, args: &[String]) -> ExitCode {
-    match diagnose(kind, args) {
-        Ok(code) => ExitCode::from(code),
-        Err(error) => {
-            eprintln!("codebase: {}: {error}", kind.intention);
-            ExitCode::from(NO_RESULT)
-        }
-    }
-}
-
-fn diagnose(kind: Kind, args: &[String]) -> Result<u8, LintError> {
+/// out first). `version` is the version of codebase that the result names.
+///
+/// # Errors
+/// Why there is no result to give.
+pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
             other => {
-                return Err(LintError::Usage {
+                return Err(DiagnoseError::Usage {
                     option: other.to_owned(),
                     command: kind.command.to_owned(),
                 });
             }
         }
     }
-    let start = std::env::current_dir().map_err(LintError::CurrentDir)?;
+    let start = std::env::current_dir().map_err(DiagnoseError::CurrentDir)?;
     let loaded = repository::load(&start)?;
     let plan = plan(&loaded.codebase, intention)?;
     let limits = loaded.codebase.config().limits();
@@ -173,7 +157,7 @@ fn diagnose(kind: Kind, args: &[String]) -> Result<u8, LintError> {
     };
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
-            .map_err(|error| LintError::Json(error.to_string()))?;
+            .map_err(|error| DiagnoseError::Json(error.to_string()))?;
         let answer = before.run(&loaded.root, request, limits)?;
         *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
     }
@@ -200,29 +184,18 @@ fn diagnose(kind: Kind, args: &[String]) -> Result<u8, LintError> {
         provided.diagnostics = hook::within(provided.diagnostics, selected);
     }
     let mut report = provided.into_report();
+    // The hook receives this document, so the version is set before it.
+    report.tool_version = version.to_owned();
     // What discovery left out is the result's to say, whatever a hook does to the findings.
     report.skipped = skipped;
     if let (Some(after), Some(selected)) = (&hooks.after, &selected) {
-        let document = to_json(&report).map_err(|error| LintError::Json(error.to_string()))?;
+        let document = to_json(&report).map_err(|error| DiagnoseError::Json(error.to_string()))?;
         let answer = after.run(&loaded.root, document, limits)?;
         let changed = hook::read_after(&answer).map_err(|error| after.refused(error))?;
         report.diagnostics = hook::within(changed, selected);
     }
     let report = with_sources(report, &loaded.root);
-    let code = report.exit_code();
-    if json {
-        let document = to_json(&report).map_err(|error| LintError::Json(error.to_string()))?;
-        println!("{document}");
-    } else {
-        let rendered = terminal::render(&report, Mode::Normal, style());
-        let mut stdout = std::io::stdout().lock();
-        // A closed stdout leaves the exit code as the result.
-        if stdout.write_all(rendered.stdout.as_bytes()).is_err() {
-            return Ok(code);
-        }
-        eprint!("{}", rendered.stderr);
-    }
-    Ok(code)
+    Ok(Diagnosed { report, json })
 }
 
 /// How the intention runs.
@@ -235,7 +208,7 @@ enum Plan<'a> {
 
 /// Whether the intention is routed: it has a default or an exception, or the adapter it names
 /// alone needs a file list, which only the selection can give.
-fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, LintError> {
+fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, DiagnoseError> {
     let config = codebase.config();
     let routes = config.defaults(intention).next().is_some()
         || config.exceptions(intention).next().is_some();
@@ -251,14 +224,14 @@ fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, LintErr
                     .intention(intention)
                     .is_some_and(|served| served.languages().next().is_none()) =>
         {
-            Err(LintError::NoLanguages {
+            Err(DiagnoseError::NoLanguages {
                 adapter: adapter.name().to_owned(),
                 intention: intention.to_owned(),
             })
         }
         Some(_) => Ok(Plan::Routed),
         None if routes => Ok(Plan::Routed),
-        None => Err(LintError::NoAdapter {
+        None => Err(DiagnoseError::NoAdapter {
             intention: intention.to_owned(),
         }),
     }
@@ -315,7 +288,7 @@ fn run_routed(
     files: &[String],
     limits: Limits,
     budget: usize,
-) -> Result<Provided, LintError> {
+) -> Result<Provided, DiagnoseError> {
     let routing = route(codebase, intention, files)?;
     let started = Instant::now();
     let mut merged = Provided {
@@ -336,14 +309,14 @@ fn run_routed(
     for routed in routing.routes() {
         let adapter = codebase
             .adapter(routed.adapter())
-            .ok_or_else(|| LintError::NotLoaded(routed.adapter().to_owned()))?;
+            .ok_or_else(|| DiagnoseError::NotLoaded(routed.adapter().to_owned()))?;
         let provided = match check(root, adapter, intention, routed.files(), limits, budget) {
             Ok(provided) => provided,
-            Err(LintError::Provider(failed)) => {
+            Err(DiagnoseError::Provider(failed)) => {
                 // The next providers run: their findings do not depend on this one.
                 eprintln!(
                     "codebase: {intention}: {}",
-                    LintError::Provider(failed.clone())
+                    DiagnoseError::Provider(failed.clone())
                 );
                 merged.failed.push(failed);
                 continue;
@@ -374,7 +347,7 @@ fn check(
     files: &[String],
     limits: Limits,
     budget: usize,
-) -> Result<Provided, LintError> {
+) -> Result<Provided, DiagnoseError> {
     if scope_of(adapter, intention) != Some(Scope::Files) {
         return check_once(root, adapter, intention, files, limits);
     }
@@ -384,7 +357,7 @@ fn check(
     let fixed_args = granted.check_args_for(&[]).unwrap_or_default();
     let fixed = batches::fixed_cost(adapter.executable(), &fixed_args);
     let batches = batches::split(fixed, files, budget).map_err(|too_long| {
-        LintError::Provider(FailedProvider {
+        DiagnoseError::Provider(FailedProvider {
             adapter: adapter.name().to_owned(),
             command: command_line(adapter.executable(), &fixed_args),
             reason: reason::START,
@@ -454,7 +427,7 @@ fn check_once(
     intention: &str,
     files: &[String],
     limits: Limits,
-) -> Result<Provided, LintError> {
+) -> Result<Provided, DiagnoseError> {
     let granted = adapter.require(intention, &[Capability::Check])?;
     // `require` granted `check`, so its arguments are there; an empty list would be refused
     // by the adapter's parser.
@@ -468,7 +441,7 @@ fn check_once(
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
     };
     let failure = |reason: &'static str, message: String| {
-        LintError::Provider(FailedProvider {
+        DiagnoseError::Provider(FailedProvider {
             adapter: adapter.name().to_owned(),
             command: command.clone(),
             reason,
@@ -636,55 +609,15 @@ fn adapter_file(name: &str) -> PathBuf {
         .join(format!("{name}.{ADAPTER_EXTENSION}"))
 }
 
-/// The first lines of what the provider said on stderr, its control characters replaced so
-/// that it cannot drive the terminal.
-pub(crate) fn stderr_excerpt(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let lines: Vec<String> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .take(STDERR_LINES)
-        .map(|line| {
-            line.chars()
-                .map(|character| {
-                    if character.is_control() {
-                        '\u{fffd}'
-                    } else {
-                        character
-                    }
-                })
-                .collect()
-        })
-        .collect();
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!("\nit printed on stderr:\n  {}", lines.join("\n  "))
-    }
-}
-
-fn style() -> Style {
-    let no_color = std::env::var("NO_COLOR").ok();
-    let clicolor_force = std::env::var("CLICOLOR_FORCE").ok();
-    let force_color = std::env::var("FORCE_COLOR").ok();
-    let term = std::env::var("TERM").ok();
-    let color = terminal::color_enabled(&ColorEnv {
-        choice: ColorChoice::Auto,
-        no_color: no_color.as_deref(),
-        clicolor_force: clicolor_force.as_deref(),
-        force_color: force_color.as_deref(),
-        term: term.as_deref(),
-        is_terminal: std::io::stdout().is_terminal(),
-    });
-    Style {
-        color,
-        ascii: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `codebase lint`, as the lint crate gives it: the runtime knows no intention.
+    const LINT: Kind = Kind {
+        intention: "lint",
+        command: "codebase lint",
+    };
 
     /// The runner stops and reaps every child of the process that its run did not start (it is a
     /// subreaper), so unit tests that start providers must not overlap: one would reap the
@@ -794,7 +727,7 @@ mod tests {
         let _serial = serial();
         let adapter = files_adapter();
         let files = names(3);
-        let Err(LintError::Provider(failed)) = check(
+        let Err(DiagnoseError::Provider(failed)) = check(
             Path::new("."),
             &adapter,
             LINT.intention,
