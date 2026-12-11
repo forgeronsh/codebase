@@ -117,7 +117,7 @@ A project is a folder with a recognised manifest, and each manifest gives it a f
 - `Cargo.toml` with a `[package]`: `rust`. A `Cargo.toml` with only `[workspace]` gives none.
 - `package.json`: `typescript` when a `tsconfig.json` is beside it, `javascript` otherwise.
 
-Discovery reads only the files git lists and does not ignore (`git ls-files --cached --others --exclude-standard`), so git must be installed; a path that goes through a link is left out, so that nothing is read outside the repository. A malformed manifest is an error that names it.
+Discovery reads only the files git lists and does not ignore (`git ls-files --cached --others --exclude-standard`), so git must be installed; a path that goes through a link is left out, so that nothing is read outside the repository. So is a path with a part that is not a plain name (empty, `.`, `..`, or holding `\`, `:` or NUL), on every system; only a Unix file system can hold such a name, so the test of it runs there. A malformed manifest is an error that names it.
 
 Listing files runs no program the repository chose. Checked against the documentation and the behaviour of git 2.43.0, a listing reads two settings that can start one, and discovery neutralises both on the command line, where they win over every config file:
 
