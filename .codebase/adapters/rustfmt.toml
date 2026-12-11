@@ -1,15 +1,16 @@
-# rustfmt through cargo, on the whole workspace, with the flags `scripts/lint` had before it went
-# through Codebase. `cargo fmt` reads the edition from each crate's Cargo.toml and walks the
-# workspace's members only, so the deliberately unformatted files of the test fixtures, which are
-# projects of their own, are not seen. `--check` prints a text diff and exits 1 when a file
-# would change.
+# rustfmt on the files Codebase gives it: `--check` prints a text diff, and `-v` makes it name
+# every file it formatted, so that a file it skipped is told from a clean one. The edition and
+# the style come from the `rustfmt.toml` at the root. The deliberately unformatted files of the
+# test fixtures are left out in `.codebase/ignore.toml`. `fix` is rustfmt without `--check`,
+# which rewrites the files in place; Codebase puts the files after the `--`.
 name = "rustfmt"
 provider = "rustfmt"
-executable = "cargo"
+executable = "rustfmt"
 
 [intentions.format]
 output = "rustfmt-diff"
-capabilities = ["check", "position"]
-scope = "workspace"
-check = ["fmt", "--all", "--check", "--", "-v", "--color", "never"]
+capabilities = ["check", "fix", "files", "position"]
+scope = "files"
+check = ["--check", "-v", "--color", "never", "--", "{files}"]
+fix = ["--"]
 languages = ["rust"]

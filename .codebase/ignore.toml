@@ -1,0 +1,4 @@
+# The test fixtures are projects of their own, some deliberately unformatted or faulty: no
+# intention checks them here (CB-94).
+[all]
+paths = ["crates/cli/tests/fixtures/"]
