@@ -27,6 +27,9 @@ pub struct Observed {
     pub slot: Slot,
     /// Whether anything is at the path an existing hook is moved to.
     pub chained_present: bool,
+    /// Whether what is there is neither a file nor a link (a folder, a device): the dispatcher
+    /// would test it executable and run it, and git would refuse every commit.
+    pub chained_other: bool,
 }
 
 /// One change to the hooks folder. A step never deletes anything but a dispatcher that Codebase
@@ -92,6 +95,8 @@ pub struct HookPlan {
     pub outcome: Outcome,
     /// The steps, in order.
     pub steps: Vec<Step>,
+    /// A limit of how the hook that is chained runs, when there is one to say.
+    pub warning: Option<Warning>,
 }
 
 /// The plan for every hook: all of it is applied, or none.
@@ -120,6 +125,43 @@ pub enum PlanError {
     /// be chained.
     #[error("{0} is not a file: it is not touched")]
     NotAFile(PathBuf),
+}
+
+/// A limit of how a chained hook runs, said by the install when it applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warning {
+    /// The hook is not a shell script (Python, Node, no shebang): it runs as the file it is,
+    /// under its new name `<hook>.codebase-chained`.
+    NewName,
+    /// The hook is a bash script: it runs through `sh -c`, so `BASH_SOURCE` is unset and `$0`
+    /// is the dispatcher's path, not the hook's own file.
+    Bash,
+}
+
+/// How the chained hook runs, from the text of a hook that is a small UTF-8 file: `None` for a
+/// script that runs as it did before (a shell other than bash), and for what the text cannot
+/// tell (a link, a binary, a file too large to be read).
+fn warning_of(slot: &Slot) -> Option<Warning> {
+    let Slot::File { text: Some(text) } = slot else {
+        return None;
+    };
+    let first = text.lines().next().unwrap_or_default();
+    let Some(shebang) = first.strip_prefix("#!") else {
+        return Some(Warning::NewName);
+    };
+    let mut words = shebang.split_whitespace();
+    let program = words.next().unwrap_or_default();
+    let program = program.rsplit('/').next().unwrap_or_default();
+    let interpreter = if program == "env" {
+        words.next().unwrap_or_default()
+    } else {
+        program
+    };
+    match interpreter {
+        "bash" => Some(Warning::Bash),
+        "sh" | "dash" | "ash" | "zsh" | "ksh" | "mksh" => None,
+        _ => Some(Warning::NewName),
+    }
 }
 
 /// The plan of an install into `dir`, from what is there.
@@ -158,6 +200,9 @@ fn install_hook(dir: &Path, seen: &Observed) -> Result<HookPlan, PlanError> {
     let hook = seen.hook;
     let path = dir.join(hook.name());
     let chained = dir.join(hook.chained_name());
+    if seen.chained_other {
+        return Err(PlanError::NotAFile(chained));
+    }
     let text = dispatcher(hook);
     let write = Step::Write {
         path: path.clone(),
@@ -191,10 +236,14 @@ fn install_hook(dir: &Path, seen: &Observed) -> Result<HookPlan, PlanError> {
             ),
         }
     };
+    let warning = (outcome == Outcome::Chained)
+        .then(|| warning_of(&seen.slot))
+        .flatten();
     Ok(HookPlan {
         hook,
         outcome,
         steps,
+        warning,
     })
 }
 
@@ -232,6 +281,7 @@ fn uninstall_hook(dir: &Path, seen: &Observed) -> HookPlan {
         hook,
         outcome,
         steps,
+        warning: None,
     }
 }
 
@@ -256,6 +306,7 @@ mod tests {
             hook,
             slot,
             chained_present,
+            chained_other: false,
         }
     }
 
