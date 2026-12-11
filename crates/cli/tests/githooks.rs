@@ -645,3 +645,102 @@ fn a_missing_or_unknown_subcommand_is_a_usage_error() {
     }
     assert!(names(&work.join(".git")).iter().all(|name| name != "hooks"));
 }
+
+/// A repository in a folder whose name holds a space.
+fn repo_with_space(root: &TempDir) -> PathBuf {
+    let template = root.path().join("template");
+    fs::create_dir(&template).unwrap();
+    let work = root.path().join("my work");
+    fs::create_dir(&work).unwrap();
+    git(
+        &work,
+        &["init", "-q", &format!("--template={}", template.display())],
+    );
+    git(
+        &work,
+        &["commit", "-q", "--allow-empty", "-m", "chore: first"],
+    );
+    work
+}
+
+/// The layout of husky 9: `core.hooksPath` is `.husky/_`, whose `pre-commit` hands over to `h`,
+/// which finds the real hook, `.husky/pre-commit`, from the name it was started under and from
+/// the folder above its own. Such a hook must run as it did before the install.
+fn husky_layout(work: &Path, marker: &Path) {
+    git(work, &["config", "core.hooksPath", ".husky/_"]);
+    write_file(
+        &work.join(".husky/_/pre-commit"),
+        b"#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n",
+        0o755,
+    );
+    write_file(
+        &work.join(".husky/_/h"),
+        b"#!/usr/bin/env sh\nn=$(basename \"$0\")\ns=$(dirname \"$(dirname \"$0\")\")/$n\n\
+[ ! -f \"$s\" ] && exit 0\nsh -e \"$s\" \"$@\"\nc=$?\nexit $c\n",
+        0o755,
+    );
+    write_file(
+        &work.join(".husky/pre-commit"),
+        format!("echo HUSKY-RAN >> '{}'\nexit 1\n", marker.display()).as_bytes(),
+        0o755,
+    );
+}
+
+#[test]
+fn a_hook_that_finds_its_work_from_its_own_name_and_place_still_runs_and_still_refuses() {
+    let root = TempDir::new();
+    let work = repo_with_space(&root);
+    let marker = root.path().join("marker");
+    husky_layout(&work, &marker);
+    let before = git_output(&work, &["commit", "-q", "--allow-empty", "-m", "chore: x"]);
+    assert!(
+        !before.status.success(),
+        "the husky hook refuses before the install"
+    );
+    assert_eq!(lines(&marker), ["HUSKY-RAN"]);
+
+    let installed = codebase(&work, &["githooks", "install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let after = git_output(&work, &["commit", "-q", "--allow-empty", "-m", "chore: x"]);
+    assert!(!after.status.success(), "{}", stderr(&after));
+    assert_eq!(
+        lines(&marker),
+        ["HUSKY-RAN", "HUSKY-RAN"],
+        "the hook ran again"
+    );
+
+    // And uninstalling gives the stub back as it was.
+    assert!(codebase(&work, &["githooks", "uninstall"]).status.success());
+    assert_eq!(
+        fs::read(work.join(".husky/_/pre-commit")).unwrap(),
+        b"#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n"
+    );
+    assert_eq!(names(&work.join(".husky/_")), ["h", "pre-commit"]);
+}
+
+#[test]
+fn a_chained_hook_sees_the_path_git_gave_it_not_the_chained_name() {
+    let root = TempDir::new();
+    let work = repo(&root);
+    let marker = root.path().join("marker");
+    let hooks = work.join(".git/hooks");
+    write_file(
+        &hooks.join("pre-commit"),
+        format!("#!/bin/sh -e\necho \"$0\" >> '{}'\n", marker.display()).as_bytes(),
+        0o755,
+    );
+    assert!(codebase(&work, &["githooks", "install"]).status.success());
+    let fake = fake_codebase(&root);
+    let log = root.path().join("log");
+    assert!(
+        commit_with_fake(&work, &fake, &log, "0", "chore: second")
+            .status
+            .success()
+    );
+    let seen = lines(&marker);
+    assert!(
+        seen.first()
+            .is_some_and(|line| line.ends_with("hooks/pre-commit")),
+        "{seen:?}"
+    );
+}
