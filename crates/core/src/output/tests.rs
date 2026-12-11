@@ -1274,3 +1274,65 @@ fn a_cargo_path_with_the_separator_of_windows_is_read_only_on_windows() {
         cargo_malformed(&cargo_output(&[record.to_string()]));
     }
 }
+
+/// A message whose one child holds the suggestions `parts`, each `(line, start, end, text)`, all
+/// `MachineApplicable`.
+fn with_suggestions(parts: &[(u32, u32, u32, &str)]) -> String {
+    let mut record: serde_json::Value = serde_json::from_str(&cargo_message(
+        "warning",
+        Some("clippy::some_lint"),
+        &[cargo_span("src/lib.rs", (1, 1), (1, 2))],
+    ))
+    .unwrap();
+    let spans: Vec<serde_json::Value> = parts
+        .iter()
+        .map(|(line, start, end, text)| {
+            serde_json::json!({
+                "file_name": "src/lib.rs",
+                "is_primary": true,
+                "line_start": line,
+                "column_start": start,
+                "line_end": line,
+                "column_end": end,
+                "suggested_replacement": text,
+                "suggestion_applicability": "MachineApplicable",
+            })
+        })
+        .collect();
+    record["message"]["children"] = serde_json::json!([{"level": "help", "message": "pick one", "spans": spans, "children": []}]);
+    record.to_string()
+}
+
+#[test]
+fn alternative_suggestions_at_one_place_are_no_fix() {
+    // rustc 1.93 prints "consider importing one of these" as one child whose spans are the
+    // alternatives, all inserted at the same point (seen on 2026-12-11).
+    for parts in [
+        [
+            (1, 1, 1, "use std::cmp::Ordering;\n"),
+            (1, 1, 1, "use std::sync::atomic::Ordering;\n"),
+        ],
+        [(3, 5, 9, "flag"), (3, 5, 9, "!flag")],
+        [(3, 5, 9, "a"), (3, 8, 12, "b")],
+    ] {
+        let findings = cargo_ok(
+            Status::Exited(0),
+            &cargo_output(&[with_suggestions(&parts)]),
+        );
+        assert_eq!(findings.diagnostics.len(), 1);
+        assert_eq!(findings.diagnostics[0].fix, None, "{parts:?}");
+    }
+}
+
+#[test]
+fn edits_that_do_not_overlap_stay_one_fix() {
+    // A replacement and the removal right after it, as clippy's needless_return gives them.
+    let parts = [(2, 5, 17, "x * 2"), (2, 17, 18, ""), (4, 1, 1, "inserted")];
+    let findings = cargo_ok(
+        Status::Exited(0),
+        &cargo_output(&[with_suggestions(&parts)]),
+    );
+    let fix = findings.diagnostics[0].fix.as_ref().unwrap();
+    assert_eq!(fix.edits().len(), 3);
+    assert_eq!(fix.safety(), Safety::Safe);
+}
