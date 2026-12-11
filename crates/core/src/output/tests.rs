@@ -898,7 +898,6 @@ fn impossible_cargo_positions_and_paths_are_refused() {
         cargo_span("a.rs", (4, 9), (4, 2)),
         cargo_span("/etc/passwd", (1, 1), (1, 2)),
         cargo_span("../outside.rs", (1, 1), (1, 2)),
-        cargo_span("a\\b.rs", (1, 1), (1, 2)),
         cargo_span("", (1, 1), (1, 2)),
     ] {
         let output = cargo_output(&[cargo_message(
@@ -1246,4 +1245,26 @@ fn only_cargo_json_reads_exit_101() {
         ),
         OutputError::Failed(Status::Exited(2))
     );
+}
+
+#[test]
+fn a_cargo_path_with_the_separator_of_windows_is_read_only_on_windows() {
+    let output = cargo_output(&[suggested(Some("MachineApplicable"), "src\\lib.rs")]);
+    let mut record: serde_json::Value =
+        serde_json::from_str(output.lines().next().unwrap()).unwrap();
+    record["message"]["spans"][0]["file_name"] = serde_json::json!("src\\lib.rs");
+    let output = cargo_output(&[record.to_string()]);
+    if cfg!(windows) {
+        let findings = cargo_ok(Status::Exited(0), &output);
+        let finding = &findings.diagnostics[0];
+        assert_eq!(finding.location.as_ref().unwrap().path, "src/lib.rs");
+        assert_eq!(finding.fix.as_ref().unwrap().edits()[0].path, "src/lib.rs");
+    } else {
+        cargo_malformed(&output);
+    }
+    // Wherever it runs, a path that leaves the root is refused, whatever its separator.
+    for outside in ["..\\outside.rs", "C:\\Windows\\x.rs", "\\\\?\\C:\\x.rs"] {
+        record["message"]["spans"][0]["file_name"] = serde_json::json!(outside);
+        cargo_malformed(&cargo_output(&[record.to_string()]));
+    }
 }

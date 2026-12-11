@@ -28,6 +28,8 @@
 //!   located by the first primary span (a finding with a rule and no span has no location) and
 //!   named by the code the message carries, as it is printed: `clippy::needless_return` for
 //!   clippy, `unused_variables` for a rustc lint, which comes without the `clippy::` prefix.
+//!   cargo writes a path with the separator of the system: on Windows, `src\lib.rs` is read as
+//!   `src/lib.rs`, as rustfmt's paths are; elsewhere a `\` is refused.
 //!   An error with a compiler error code (`E` followed by digits, such as `E0308`) or with no
 //!   code is a build that failed, never a finding: the output is refused, whatever the exit code.
 //!   The one codeless error read as no finding is rustc's summary `aborting due to ...`, which
@@ -582,7 +584,8 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
         .iter()
         .find(|span| span.is_primary)
         .ok_or("the message has spans but none is primary, so it has no place")?;
-    check_path(&span.file_name)?;
+    let path = portable(&span.file_name);
+    check_path(&path)?;
     let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
     let column =
         NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
@@ -600,9 +603,7 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
         region.to(end_line, end_column)
     };
     check_region(region, false)?;
-    Ok(Some(
-        diagnostic.at(Location::file(&span.file_name).region(region)),
-    ))
+    Ok(Some(diagnostic.at(Location::file(path).region(region))))
 }
 
 /// Whether a code is one of rustc's error codes, `E` followed by digits, and not a lint's name.
@@ -647,7 +648,8 @@ fn cargo_fix(children: &[CargoChild]) -> Result<Option<Fix>, String> {
 }
 
 fn cargo_edit(span: &CargoSuggestion) -> Result<Edit, String> {
-    check_path(&span.file_name)?;
+    let path = portable(&span.file_name);
+    check_path(&path)?;
     let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
     let column =
         NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
@@ -662,7 +664,7 @@ fn cargo_edit(span: &CargoSuggestion) -> Result<Edit, String> {
     };
     check_region(region, true)?;
     Ok(Edit::new(
-        &span.file_name,
+        path,
         region,
         span.suggested_replacement.as_deref().unwrap_or_default(),
     ))
