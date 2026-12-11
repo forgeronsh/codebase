@@ -564,6 +564,33 @@ fn a_provider_that_leaves_its_process_group_is_stopped_all_the_same() {
     }
 }
 
+/// Decision CB-68: on Linux a run stops what it started even when it left the process group,
+/// here by a session of its own. The group stop cannot reach it; only what became the child of
+/// Codebase when the provider ended can.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_that_left_the_group_with_setsid_is_stopped_with_the_run() {
+    for provider in PROVIDERS {
+        let repo = Repo::new("setsid", "clean", provider);
+        repo.misbehave("setsid");
+        repo.set_limits("timeout_seconds = 1");
+        let command = format!("`standin_{provider} --check --misbehave=setsid`");
+        let (run, took) = timed_lint(&repo, &["--json"]);
+        assert_refused(&repo, &run, &command, "timeout of 1 s");
+        assert!(
+            took < Duration::from_secs(1) + MARGIN,
+            "took {took:?}: {run:?}"
+        );
+        let pid = fs::read_to_string(repo.root.join(".linger.pid")).unwrap();
+        let pid = pid.trim();
+        if !ends_soon(pid) {
+            // Not left behind for the machine: the test has found what it looks for.
+            Command::new("kill").args(["-9", pid]).status().unwrap();
+            panic!("the child {pid} still runs after lint returned");
+        }
+    }
+}
+
 #[test]
 fn a_provider_that_prints_much_on_stderr_is_read_to_the_end() {
     // Past what a run keeps of stderr, the rest must still be read: a pipe closed under the

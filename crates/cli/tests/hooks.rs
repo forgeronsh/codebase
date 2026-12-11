@@ -441,6 +441,27 @@ fn a_hook_whose_child_holds_its_output_open_is_stopped_with_its_child() {
     }
 }
 
+/// Decision CB-68: the same holds for a hook, whose child moved to a session of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hook_child_that_left_the_group_with_setsid_is_stopped_with_the_run() {
+    let mut repo = Repo::new("setsid-before", "findings");
+    repo.hook("before", "setsid");
+    repo.set_limits("timeout_seconds = 1");
+    let run = repo.lint();
+    run.assert_no_result(&hook_file("before"));
+    let pid = fs::read_to_string(repo.record.join("linger.pid")).unwrap();
+    let pid = pid.trim();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while is_running(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if is_running(pid) {
+        Command::new("kill").args(["-9", pid]).status().unwrap();
+        panic!("the child {pid} still runs after lint returned");
+    }
+}
+
 #[test]
 fn a_hook_path_that_is_not_a_file_gives_no_result_instead_of_no_hook() {
     let mut repo = Repo::new("hook-folder", "findings");

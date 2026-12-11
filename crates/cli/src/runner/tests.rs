@@ -111,3 +111,60 @@ mod input {
         );
     }
 }
+
+/// Decision CB-68: on Linux a run stops what it started even when it left the process group.
+#[cfg(target_os = "linux")]
+mod orphans {
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::super::{Limits, run};
+
+    const LIMITS: Limits = Limits {
+        timeout: Duration::from_secs(10),
+        output_bytes: 1024 * 1024,
+    };
+
+    /// A shell with job control puts its background job in a process group of its own, as a hook
+    /// script that starts background work may. The shell prints the job's process id and ends,
+    /// so the job is left without a parent; it holds none of the pipes.
+    fn leaving_a_job() -> Command {
+        let mut command = Command::new("bash");
+        command.args(["-c", "set -m; sleep 60 >/dev/null 2>&1 & echo $!"]);
+        command
+    }
+
+    /// Whether Linux still knows the process: a zombie is known too, until it is reaped.
+    fn exists(pid: &str) -> bool {
+        Path::new("/proc").join(pid).exists()
+    }
+
+    #[test]
+    fn a_job_that_left_the_group_is_stopped_and_reaped_before_the_run_returns() {
+        let finished = run(leaving_a_job(), LIMITS).unwrap();
+        let pid = String::from_utf8(finished.stdout).unwrap();
+        let pid = pid.trim();
+        assert!(!pid.is_empty(), "the shell printed no process id");
+        // Not "soon": the run itself waits for it, so a test that polls would hide a late stop.
+        assert!(!exists(pid), "the job {pid} is still there after the run");
+    }
+
+    #[test]
+    fn the_stop_does_not_reach_the_child_of_another_run() {
+        // Another run's direct child is a child of this process too, and is no orphan.
+        let slow = std::thread::spawn(|| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 2; echo done"]);
+            run(command, LIMITS)
+        });
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            let finished = run(leaving_a_job(), LIMITS).unwrap();
+            assert!(!finished.stdout.is_empty());
+        }
+        let finished = slow.join().unwrap().unwrap();
+        assert_eq!(finished.code, Some(0));
+        assert_eq!(finished.stdout, b"done\n");
+    }
+}

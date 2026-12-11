@@ -14,7 +14,8 @@
 //! - `path:<path>` (`after`): gives the first finding that path.
 //! - `add:<path>` (`after`): adds a copy of the first finding on that path.
 //! - `array` and `array-of-files` (answer an array, not an object), `garbage`, `fail` (exits 3 after a line on stderr), `hang`, `flood` (prints without end), `linger` (answers, exits, and
-//!   leaves a child holding stdout open, its process id in `linger.pid`), `chatter`, `empty`.
+//!   leaves a child holding stdout open, its process id in `linger.pid`), `setsid` (leaves a child that moved to a session of its own, holding stdout open, its process id in
+//!   `linger.pid`, then never ends; Unix only), `chatter`, `empty`.
 //!
 //! `STANDIN_HOOK_DIR` is a folder outside the repository where it writes what it received
 //! (`before.json`, `after.json`) and the process id of its lingering child.
@@ -31,8 +32,10 @@ const LINGER_PID: &str = "linger.pid";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--linger") {
-        return linger();
+    match args.first().map(String::as_str) {
+        Some("--linger") => return linger(),
+        Some("--linger-setsid") => return linger_in_own_session(),
+        _ => {}
     }
     match hook() {
         Ok(code) => code,
@@ -81,8 +84,15 @@ fn hook() -> io::Result<ExitCode> {
             std::thread::sleep(Duration::from_secs(3600));
         },
         "linger" => {
-            leave_child()?;
+            leave_child("--linger")?;
             if before { json!({}) } else { received }
+        }
+        // The child leaves the hook's session, then the hook never ends: the timeout stops it.
+        "setsid" => {
+            leave_child("--linger-setsid")?;
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
         }
         "chatter" => {
             let mut stderr = io::stderr().lock();
@@ -174,11 +184,11 @@ fn diagnostics(document: &mut Value) -> Vec<&mut Value> {
         .collect()
 }
 
-/// Starts this program again as `--linger`, holding the same stdout, and waits until it wrote
-/// its process id.
-fn leave_child() -> io::Result<()> {
+/// Starts this program again as `flag` (`--linger` or `--linger-setsid`), holding the same
+/// stdout, and waits until it wrote its process id.
+fn leave_child(flag: &str) -> io::Result<()> {
     Command::new(std::env::current_exe()?)
-        .arg("--linger")
+        .arg(flag)
         .stdin(Stdio::null())
         .spawn()?;
     let pid = lingering_pid();
@@ -196,6 +206,22 @@ fn lingering_pid() -> PathBuf {
     std::env::var_os("STANDIN_HOOK_DIR")
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
         .join(LINGER_PID)
+}
+
+/// The lingering child that first leaves the session, and so the process group, of the hook.
+#[cfg(unix)]
+fn linger_in_own_session() -> ExitCode {
+    if let Err(error) = rustix::process::setsid() {
+        eprintln!("cannot leave the session: {error}");
+        return ExitCode::from(2);
+    }
+    linger()
+}
+
+#[cfg(not(unix))]
+fn linger_in_own_session() -> ExitCode {
+    eprintln!("sessions are Unix only");
+    ExitCode::from(2)
 }
 
 fn linger() -> ExitCode {
