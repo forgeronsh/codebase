@@ -12,6 +12,7 @@ publish = false
 # Pinned exactly (`=1.2.3`); a crate takes one with `name.workspace = true`.
 [workspace.dependencies]
 codebase-core = { path = "crates/core" }
+codebase-githooks = { path = "crates/githooks" }
 # Never serde 1.0.229: it is yanked, and `cargo deny check advisories` refuses a yanked crate.
 serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
