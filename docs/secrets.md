@@ -11,7 +11,7 @@ codebase secrets --staged --json  # for an agent: codebase.diagnostics/v1
 
 ## What is scanned
 
-The content of the index, as `git diff --cached` lists it, and never the working tree: a secret that is in a file but not staged is not reported, and a secret that is staged is reported even if the working tree no longer holds it. A file the commit deletes is not scanned. With nothing staged, the scanner is not run and the result passes. Inside a git hook, the index is the one git gives the hook, which is the one the commit will take.
+The content of the index, as `git diff --cached` lists it, and never the working tree: a secret that is in a file but not staged is not reported, and a secret that is staged is reported even if the working tree no longer holds it. A file the commit deletes is not scanned. With nothing staged, the scanner is not run and the result passes. Inside a git hook, the index is the one git gives the hook, which is the one the commit will take; git names it with a path relative to the work tree at a plain commit, and Codebase makes it absolute before it runs git or the scanner, so that the scanner, which runs in the git directory, reads that index and not an empty one. See [Git hooks](githooks.md#what-each-hook-runs).
 
 ## The scanner
 

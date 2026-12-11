@@ -11,7 +11,23 @@ codebase githooks uninstall   # removes them, and gives back the hooks that were
 
 Run them anywhere in a working tree. The dispatchers are written where git reads hooks: the folder `core.hooksPath` names (a relative path starts at the top of the working tree), otherwise the `hooks` folder of the repository's common git folder, which every linked worktree of the repository shares. The command prints that folder, then one line per hook. Both commands return `0` when they did what was asked, `2` when they could not (not in a working tree, an unknown option, a conflict described below). A conflict is found before anything is written, for both hooks; a file that cannot be written, found in the middle of the install, stops it there, and the hook it was working on is put back as it was.
 
-A dispatcher is a short shell script that runs `codebase githooks run <hook>`, then the hook that was there before, if any. The commit is refused when either fails, and the existing hook runs even when Codebase's step failed. `codebase` must be on the `PATH` of git; without it the dispatcher says so and refuses the commit, and `codebase githooks uninstall` removes it. For now `codebase githooks run` checks nothing: what the hooks run comes with a later version.
+A dispatcher is a short shell script that runs `codebase githooks run <hook>`, then the hook that was there before, if any. The commit is refused when either fails, and the existing hook runs even when Codebase's step failed. `codebase` must be on the `PATH` of git; without it the dispatcher says so and refuses the commit, and `codebase githooks uninstall` removes it.
+
+## What each hook runs
+
+| Hook | Runs | Refuses the commit when |
+| --- | --- | --- |
+| `pre-commit` | [`codebase secrets --staged`](secrets.md) | a secret is staged (exit `1`), or the scan has no result (exit `2`) |
+| `commit-msg` | [`codebase commit-msg FILE`](commit-msg.md), with the message file git gives | commitlint refuses the message (exit `1`), or there is no verdict (exit `2`) |
+
+The output is the one of those commands, and a refused commit ends with `codebase: <hook> hook: the commit is refused`. Neither shows a secret's value or a hash of it.
+
+**A hook that cannot run its check refuses the commit; it never lets it through in silence.** Codebase missing from the `PATH` of git, gitleaks or commitlint missing, a scanner or commitlint that crashes, does not end within the [timeout](exit-codes-and-limits.md#limits-of-a-run) or prints what cannot be read, an unreadable message file: each ends the hook with a code other than `0`, and git then makes no commit. `git commit --no-verify` skips the hooks, as it does for any git hook; the CI is where that is caught.
+
+- The index scanned at `pre-commit` is the one the commit will take: with `git commit -a` or `git commit -- path`, the index git made for that commit, not the one in `.git/index`.
+- With nothing staged (an empty commit), there is nothing to scan: the scanner is not run and its absence refuses nothing. The message is checked all the same, so commitlint must be found.
+- Both checks need their tool where git runs the hook: `gitleaks` on the `PATH`, and commitlint in `node_modules/.bin` of the repository (or on the `PATH`). A graphical git client may give the hook a shorter `PATH` than your shell does.
+- Each hook starts `codebase`, and `commit-msg` starts commitlint (Node) once per commit: measured on a Linux machine with gitleaks 8.30.1 and commitlint 21.3.0, an empty commit takes about 230 ms with the hooks instead of 4 ms without, and a commit of one file about 590 ms, of which gitleaks is about 360 ms. Codebase itself adds about 12 ms.
 
 ## An existing hook is kept
 
