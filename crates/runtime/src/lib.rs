@@ -13,3 +13,6 @@ pub mod repository;
 pub mod runner;
 pub mod staged;
 pub mod stderr;
+
+#[cfg(test)]
+mod testing;

@@ -965,15 +965,7 @@ mod tests {
         max_passes: MAX_FIX_PASSES,
     };
 
-    /// The runner stops and reaps every child of the process that its run did not start (it is a
-    /// subreaper), so unit tests that start providers must not overlap: one would reap the
-    /// provider of another ("No child processes"). Each takes this lock first.
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        SPAWNING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
+    use crate::testing::serial;
 
     /// The file-scoped stand-in provider, an example that `cargo test` builds.
     fn standin() -> PathBuf {
