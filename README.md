@@ -110,8 +110,8 @@ paths = []
 - The sections are `all`, `format` and `lint`. Another section, another field, or `paths` that is not a list of strings is refused, with the line, so that a typo does not leave files in. The file is optional: without it, nothing changes.
 - `paths` are patterns as in a `.gitignore` at the root of the repository: a folder ends with `/`, `!` brings a path back, a later pattern wins. As in git, a path cannot come back when a folder that holds it is left out. An empty line, or a line that starts with `#`, is not a pattern. The repository's own `.gitignore` is not read here: git ignores those files already.
 - An intention leaves out the patterns of `[all]` and of its own section. What `[format]` leaves out, `lint` still checks, and the reverse.
-- A file left out is not an error and not silent: it is listed in `skipped` with the reason `ignored` (`skipped, ignored: 2 files` in the terminal), and `files_checked` does not count it.
-- A tool that runs on the whole workspace with no file list still runs on all of it; the findings it gives in a file left out are dropped from the result.
+- A file left out is not an error and not silent: it is listed in `skipped` with the reason `ignored` (`skipped, ignored: 2 files` in the terminal), and, when the files are routed to tools, `files_checked` does not count it.
+- A tool that runs on the whole workspace with no file list still runs on all of it; the findings it gives in a file left out are dropped from the result, and `files_checked` is what the tool reports.
 
 ## Documentation
 
