@@ -41,7 +41,8 @@ impl Hooks {
     ///
     /// # Errors
     ///
-    /// A [`HookError`] naming the hook's file when it cannot be looked at, or is no file.
+    /// A [`HookError`] naming the hook's file when it cannot be looked at, is no file, or
+    /// resolves outside `root`.
     pub fn find(root: &Path, intention: &str) -> Result<Self, HookError> {
         let hook = |extension: &str| {
             let name = format!("{intention}.{extension}{}", std::env::consts::EXE_SUFFIX);
@@ -53,7 +54,23 @@ impl Hooks {
                 why: why.to_owned(),
             };
             match std::fs::metadata(&path) {
-                Ok(meta) if meta.is_file() => Ok(Some(Hook { path, shown })),
+                Ok(meta) if meta.is_file() => {
+                    // One rule for every path Codebase reads or runs: it resolves under the
+                    // root (decision CB-67). A link that stays under it is followed.
+                    let inside = std::fs::canonicalize(&path)
+                        .and_then(|resolved| {
+                            std::fs::canonicalize(root).map(|root| resolved.starts_with(root))
+                        })
+                        .map_err(|source| HookError::Follow {
+                            file: shown.clone(),
+                            source,
+                        })?;
+                    if inside {
+                        Ok(Some(Hook { path, shown }))
+                    } else {
+                        Err(HookError::LeavesRoot { file: shown })
+                    }
+                }
                 Ok(_) => Err(refused("it is a folder or another kind of file")),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     match std::fs::symlink_metadata(&path) {
@@ -117,6 +134,11 @@ pub enum HookError {
     OutputLimit { file: String, mib: u64 },
     #[error("hook `{file}` is not a file: {why}; remove it, or make it the hook's executable")]
     NotAFile { file: String, why: String },
+    #[error(
+        "hook `{file}` is a link that leaves the root; a hook must resolve under the repository root: \
+         move the file into the repository"
+    )]
+    LeavesRoot { file: String },
     #[error("hook `{file}` cannot be followed: {source}")]
     Follow {
         file: String,
