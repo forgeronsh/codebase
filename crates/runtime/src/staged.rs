@@ -294,7 +294,7 @@ impl Aside {
             what: what.clone(),
             message,
         };
-        let mut child = repository::git(&self.root)
+        let mut child = repository::git_index(&self.root)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

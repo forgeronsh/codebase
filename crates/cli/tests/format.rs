@@ -1395,13 +1395,18 @@ fn git_commit_with_a_path_formats_that_path_only() {
     repo.stage(&["src/other.rs"]);
     let output = commit(&repo, &["--", "src/unformatted.rs"]);
     assert!(output.status.success(), "{output:?}");
+    assert!(committed(&repo, "src/unformatted.rs").contains("pub fn add(a: i32, b: i32) -> i32 {"));
+    // The file that was staged and not part of this commit is still staged, as it was. (For the
+    // committed path, git itself puts the content it staged before the hook back in the real
+    // index; the commit and the working tree hold the fix.)
     assert!(
-        committed(&repo, "src/unformatted.rs").contains("pub fn add(a: i32, b: i32) -> i32 {")
+        repo.git_output(&["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|name| name == "src/other.rs")
     );
-    // The file that was staged and not part of this commit is still staged, as it was.
-    assert_eq!(
-        repo.git_output(&["diff", "--cached", "--name-only"]).trim(),
-        "src/other.rs"
+    assert!(
+        repo.read("src/unformatted.rs")
+            .contains("pub fn add(a: i32, b: i32) -> i32 {")
     );
     assert_eq!(repo.staged("src/other.rs"), OTHER);
     assert!(!repo.left_over());
