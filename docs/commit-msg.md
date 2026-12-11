@@ -13,11 +13,11 @@ the message:
 
 ## What you install
 
-Codebase installs neither Node nor commitlint. The repository does, in its `package.json` (this one pins `@commitlint/cli` and `@commitlint/config-conventional` at exact versions, 21.3.0, the version the command is tested against). The command runs `node_modules/.bin/commitlint`, looked for from the current folder up, or else `commitlint` on the `PATH`. Run it from the repository, as a git hook does: commitlint reads the message through git.
+Codebase installs neither Node nor commitlint. The repository does, in its `package.json` (this one pins `@commitlint/cli` and `@commitlint/config-conventional` at exact versions, 21.3.0, the version the command is tested against). The command runs `node_modules/.bin/commitlint`, looked for from the current folder up to the top level of the repository (the folder that holds `.git`), never above it, or else `commitlint` on the `PATH`. Run it from the repository, as a git hook does: commitlint reads the message through git.
 
 ## Which rules
 
-Always [config-conventional](https://github.com/conventional-changelog/commitlint/tree/master/%40commitlint/config-conventional), as it is. Codebase writes that configuration, and a formatter that prints commitlint's report as JSON, to a private folder of the temporary files for the run, and names the configuration with `--config`. commitlint then loads that file alone: a commitlint configuration of the repository (`commitlint.config.js`, `.commitlintrc`, a `commitlint` key in `package.json`) changes no verdict. As commitlint does by default, a message that starts with `Merge`, `fixup!`, `squash!` or `Revert "` is accepted. Types and scopes are not configurable.
+Always [config-conventional](https://github.com/conventional-changelog/commitlint/tree/master/%40commitlint/config-conventional), as it is. Codebase writes that configuration, and a formatter that prints commitlint's report as JSON, to a private folder of the temporary files for the run, and names the configuration with `--config`. commitlint then loads that file alone: a commitlint configuration of the repository (`commitlint.config.js`, `.commitlintrc`, a `commitlint` key in `package.json`) changes no verdict. As commitlint does by default, a message that starts with `Merge`, `fixup!`, `squash!` or `Revert "` is accepted. A message that holds only a comment line is accepted too: commitlint drops the lines git drops, finds nothing left and has no complaint, and git commits such a message given with `-m`. Types and scopes are not configurable.
 
 ## Exit codes
 

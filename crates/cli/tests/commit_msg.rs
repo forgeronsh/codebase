@@ -342,7 +342,7 @@ fn commitlint_not_found_is_no_result_and_never_an_acceptance() {
 }
 
 #[test]
-fn a_commitlint_installed_above_the_repository_is_not_the_repositorys() {
+fn a_commitlint_installed_above_the_repository_is_not_the_repository_own() {
     // A checkout that holds this repository, and ran `npm ci`: its commitlint is not found.
     let repo = Repo::new("above");
     repo.replays("valid");

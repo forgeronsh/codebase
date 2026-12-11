@@ -189,11 +189,20 @@ const FILE_NAMES: [&str; 2] = ["commitlint.cmd", "commitlint.exe"];
 const FILE_NAMES: [&str; 1] = [EXECUTABLE];
 
 /// The commitlint of the repository, from `node_modules/.bin` of the current folder or the
-/// nearest folder above it that has one, as npm finds it; else the first on the `PATH`; else the
-/// bare name, which the run then reports as not found.
+/// nearest folder above it that has one, up to the top level of the repository (the folder that
+/// holds `.git`) and no further; else the first on the `PATH`; else the bare name, which the run
+/// then reports as not found. One installed above the repository, in a checkout that holds it or
+/// in a parent folder, is not the repository's own: it would be a tool, and a version, that the
+/// repository never chose.
 fn find_commitlint(cwd: &Path) -> PathBuf {
+    let mut inside = true;
     let local = cwd
         .ancestors()
+        .take_while(move |folder| {
+            let within = inside;
+            inside = !folder.join(".git").exists();
+            within
+        })
         .map(|folder| folder.join("node_modules").join(".bin"));
     let on_path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
