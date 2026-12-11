@@ -164,6 +164,8 @@ paths = []
 
 Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.
 
+`./scripts/lint` checks this repository with Codebase itself: `.codebase/` routes `format` to rustfmt on the files Codebase gives it and `lint` to clippy on the whole workspace with `-D warnings`, so a warning still fails and every target is still linted. `.codebase/ignore.toml` leaves the test fixtures out, since some are deliberately unformatted or faulty. In CI the findings are printed by Codebase rather than as GitHub annotations.
+
 ## Security
 
 Found a vulnerability? Do not open a public issue: report it privately as the [security policy](SECURITY.md) explains.
