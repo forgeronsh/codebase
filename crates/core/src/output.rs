@@ -27,8 +27,10 @@
 //!   located by the first primary span (a finding with a rule and no span has no location) and
 //!   named by the code the message carries, as it is printed: `clippy::needless_return` for
 //!   clippy, `unused_variables` for a rustc lint, which comes without the `clippy::` prefix.
-//!   Cargo checks a crate once per target and replays its messages each time, so a finding
-//!   printed again in the same place with the same rule, severity and message is one finding.
+//!   Cargo checks a crate once per target and replays its messages each time, so a message
+//!   printed again identically is one finding; two messages that differ anywhere (two expansions
+//!   of one macro differ in their call site) are two findings, even when they reduce to the
+//!   same diagnostic. Only the first primary span places a finding: the others are not read.
 //!   A message with no rule and no span (a count of warnings) is not a finding; one with a span
 //!   and no rule is refused, and so is a level other than `warning`, `error`, `note`, `help` and
 //!   `failure-note`. Other `reason`s are no finding. It gives no number of files checked.
@@ -375,7 +377,7 @@ fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
         return Err("the output does not end with a new line, so it may be cut short".to_owned());
     };
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut finished = false;
     for (index, line) in body.split('\n').enumerate() {
         let number = index + 1;
@@ -397,10 +399,14 @@ fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
                 let message = record
                     .message
                     .ok_or_else(|| at("a `compiler-message` record has no `message`".to_owned()))?;
+                // A replay prints the same message again, byte for byte; two findings that
+                // reduce to the same diagnostic (a macro invoked twice) differ in the rest of
+                // the message, such as the call site, and stay two.
+                let replay_key = message.to_string();
                 let message: CargoMessage = serde_json::from_value(message)
                     .map_err(|error| at(format!("the `message` cannot be read: {error}")))?;
                 if let Some(diagnostic) = cargo_finding(provider, message).map_err(at)?
-                    && seen.insert(diagnostic.clone())
+                    && seen.insert(replay_key)
                 {
                     diagnostics.push(diagnostic);
                 }

@@ -148,8 +148,8 @@ Discovery clears the variables that point git at a repository (`GIT_DIR`, `GIT_W
 
 An adapter's `output` names the dialect of what its provider prints: the exact shape, not only its syntax, because two tools' JSON have nothing in common but the punctuation. Each dialect has exactly one reader in the core, and the same rule for every one: the whole output is read, or lint ends with exit code `2`, never with fewer findings. The names are:
 
-- `sarif`: a SARIF 2.1.0 log, for a provider that prints one natively (oxlint with `--format=sarif`, checked with oxlint 1.97.0 on 2026-12-11).
-- `cargo-json`: cargo's `--message-format=json`, as `cargo clippy` prints it. Cargo checks a crate once per target and replays its messages, so a finding printed again in the same place is one finding, and a rustc lint comes with its own name (`unused_variables`) beside clippy's (`clippy::needless_return`).
+- `sarif`: a SARIF 2.1.0 log, for a provider that prints one natively (oxlint prints one with `--format=sarif`, seen with oxlint 1.97.0 on 2026-12-11; no oxlint output is captured in the tests yet).
+- `cargo-json`: cargo's `--message-format=json`, as `cargo clippy` prints it. Cargo checks a crate once per target and replays its messages, so a message printed again identically is one finding (two expansions of one macro are two), and a rustc lint comes with its own name (`unused_variables`) beside clippy's (`clippy::needless_return`).
 - `codebase-json` and `codebase-lines`: Codebase's own shapes, which the stand-in providers of the tests print.
 
 A bare `json` or `lines` is refused, with the list of dialects. A dialect is added with the first adapter that needs it, with a test on an output captured from the real provider.
