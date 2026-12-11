@@ -56,7 +56,7 @@ use codebase_core::config::{
 };
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
-use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
+use codebase_core::diagnostics::report::{FailedProvider, Report, Skipped, reason, skip};
 use codebase_core::diagnostics::rule_map::RuleMap;
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
@@ -242,6 +242,18 @@ fn run_mode(
         Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    // What `.codebase/ignore.toml` leaves out of this intention is not selected, and is said.
+    if let Some(files) = &mut selection {
+        let ignored = repository::left_out(&loaded.root, intention, files)?;
+        if !ignored.is_empty() {
+            files.retain(|file| !ignored.contains(file));
+            skipped.extend(ignored.into_iter().map(|path| Skipped {
+                path,
+                reason: skip::IGNORED,
+            }));
+            skipped.sort();
+        }
+    }
     // `--changed` keeps the files changed since the base, among those the selection holds: a
     // file git ignores, or one the change deleted, is not in it, and no provider gets it.
     if changed {
