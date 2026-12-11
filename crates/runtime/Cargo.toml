@@ -1,0 +1,18 @@
+[package]
+name = "codebase-runtime"
+version = "0.0.0"
+description = "The I/O every intention of codebase shares."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codebase-core.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[lints]
+workspace = true

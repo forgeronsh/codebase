@@ -23,7 +23,8 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 
 - A Cargo workspace: one crate per folder of `crates/`, the toolchain pinned in `rust-toolchain.toml` (rustup reads it), dependencies pinned exactly (`=1.2.3`) in `[workspace.dependencies]`.
 - No `unsafe`, `unwrap`, `expect`, `panic` or indexing in library code: the workspace lints say so (tests are allowed them in `clippy.toml`). `#[expect(lint, reason = "...")]`, never `#[allow]`.
-- `crates/core` holds the domain and does no I/O; `crates/cli` is the binary. One crate depends on another through `[workspace.dependencies]` (`path`).
+- Four layers, dependencies going one way: `crates/core` (the domain, no I/O, depends on no other crate of the workspace), then `crates/runtime` (the I/O every intention shares: runner, repository, batches, hooks), then one crate per intention (`crates/lint`, `crates/format`, and each intention when it is first built), then `crates/cli` (the binary: arguments, dispatch, printing and exit codes, no intention logic).
+- An intention never depends on another intention: what two share moves down to `crates/runtime`, or to `crates/core` when it does no I/O. One crate depends on another through `[workspace.dependencies]` (`path`).
 - Libraries use thiserror, binaries anyhow.
 - `cargo fmt` what you touched; `scripts/lint` runs `cargo fmt --check` and `cargo clippy -- -D warnings`, and `cargo deny check` (advisories, licences, sources) when cargo-deny is installed.
 

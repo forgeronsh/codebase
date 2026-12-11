@@ -87,9 +87,11 @@ name = "codebase-cli"
 version = "0.0.0"
 dependencies = [
  "codebase-core",
+ "codebase-format",
+ "codebase-lint",
+ "codebase-runtime",
  "rustix",
  "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -104,6 +106,30 @@ dependencies = [
  "thiserror",
  "toml",
  "unicode-width",
+]
+
+[[package]]
+name = "codebase-format"
+version = "0.0.0"
+dependencies = [
+ "codebase-runtime",
+ "thiserror",
+]
+
+[[package]]
+name = "codebase-lint"
+version = "0.0.0"
+dependencies = [
+ "codebase-runtime",
+]
+
+[[package]]
+name = "codebase-runtime"
+version = "0.0.0"
+dependencies = [
+ "codebase-core",
+ "rustix",
+ "thiserror",
 ]
 
 [[package]]

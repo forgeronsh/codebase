@@ -12,6 +12,9 @@ publish = false
 # Pinned exactly (`=1.2.3`); a crate takes one with `name.workspace = true`.
 [workspace.dependencies]
 codebase-core = { path = "crates/core" }
+codebase-format = { path = "crates/format" }
+codebase-lint = { path = "crates/lint" }
+codebase-runtime = { path = "crates/runtime" }
 # Never serde 1.0.229: it is yanked, and `cargo deny check advisories` refuses a yanked crate.
 serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
@@ -23,7 +26,7 @@ toml = { version = "=1.2.3", default-features = false, features = ["parse", "ser
 # Cell widths of source text (CJK two cells, combining marks none), so that carets land under
 # the cause in an excerpt.
 unicode-width = { version = "=0.2.3", default-features = false }
-# Unix only, for the runner of the CLI: stops a provider's whole process group at its timeout
+# Unix only, for the runner of the runtime: stops a provider's whole process group at its timeout
 # (`kill(-pgid)`) and sees that the provider exited without reaping it (`waitid` with `WNOWAIT`),
 # so that the group cannot be reused before it is stopped. Without it, both need `unsafe`.
 rustix = { version = "=1.1.6", default-features = false, features = ["process", "std"] }
