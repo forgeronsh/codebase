@@ -276,7 +276,10 @@ fn apply(entry: &HookPlan) -> Result<(), Error> {
                 moved.push((from, to, true));
                 continue;
             }
-            _ => apply_step(step),
+            Step::Move { .. }
+            | Step::Write { .. }
+            | Step::Restore { .. }
+            | Step::RemoveDispatcher { .. } => apply_step(step),
         };
         if let Err(error) = result {
             for (from, to, linked) in moved.into_iter().rev() {
