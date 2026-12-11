@@ -2,9 +2,11 @@
 //! defaults per language and the exceptions per folder, and the projects of the repository with
 //! their facets;
 //! `codebase lint` runs the lint provider; `codebase secrets --staged` scans the staged files for
-//! secrets; `codebase [name]` greets.
+//! secrets; `codebase githooks` installs and removes Codebase's git hooks; `codebase [name]`
+//! greets.
 
 mod batches;
+mod githooks;
 mod hooks;
 mod lint;
 mod repository;
@@ -20,6 +22,9 @@ fn main() -> ExitCode {
     let name = args.first().cloned().unwrap_or_default();
     if name == "config" {
         return show_config();
+    }
+    if name == "githooks" {
+        return githooks::run(args.get(1..).unwrap_or_default());
     }
     if name == "lint" {
         return lint::run(args.get(1..).unwrap_or_default());

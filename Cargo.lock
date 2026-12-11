@@ -87,6 +87,7 @@ name = "codebase-cli"
 version = "0.0.0"
 dependencies = [
  "codebase-core",
+ "codebase-githooks",
  "codebase-secrets",
  "rustix",
  "serde_json",
@@ -112,6 +113,13 @@ dependencies = [
  "thiserror",
  "toml",
  "unicode-width",
+]
+
+[[package]]
+name = "codebase-githooks"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]
