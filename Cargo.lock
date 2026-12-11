@@ -88,7 +88,10 @@ version = "0.0.0"
 dependencies = [
  "codebase-conventional",
  "codebase-core",
+ "codebase-format",
  "codebase-githooks",
+ "codebase-lint",
+ "codebase-runtime",
  "codebase-secrets",
  "rustix",
  "serde_json",
@@ -119,9 +122,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "codebase-format"
+version = "0.0.0"
+dependencies = [
+ "codebase-runtime",
+ "thiserror",
+]
+
+[[package]]
 name = "codebase-githooks"
 version = "0.0.0"
 dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "codebase-lint"
+version = "0.0.0"
+dependencies = [
+ "codebase-runtime",
+]
+
+[[package]]
+name = "codebase-runtime"
+version = "0.0.0"
+dependencies = [
+ "codebase-core",
+ "rustix",
  "thiserror",
 ]
 

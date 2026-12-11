@@ -220,6 +220,8 @@ pub enum OutputFormat {
     /// The JSON report of gitleaks, a secret scanner: one array, a record per leak. Its reader
     /// never takes a secret's value from it.
     GitleaksJson,
+    /// The text diff that `rustfmt --check -v` prints for the files it would change.
+    RustfmtDiff,
 }
 
 impl OutputFormat {
@@ -232,18 +234,20 @@ impl OutputFormat {
             Self::Sarif => "sarif",
             Self::CargoJson => "cargo-json",
             Self::GitleaksJson => "gitleaks-json",
+            Self::RustfmtDiff => "rustfmt-diff",
         }
     }
 }
 
 impl OutputFormat {
     /// Every dialect, in the order of the TOML vocabulary.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::CodebaseJson,
         Self::CodebaseLines,
         Self::Sarif,
         Self::CargoJson,
         Self::GitleaksJson,
+        Self::RustfmtDiff,
     ];
 
     fn from_name(name: &str) -> Option<Self> {

@@ -41,11 +41,11 @@ use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::Report;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
-use codebase_core::output::{self, Status};
+use codebase_core::output::{self, Asked, Status};
 use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, CommitId, IGNORE_FILE, Scan, Scope};
 
-use crate::repository::GIT_LOCATION;
-use crate::runner::{self, RunError};
+use codebase_runtime::repository::GIT_LOCATION;
+use codebase_runtime::runner::{self, RunError};
 
 /// The exit code when Codebase could not give a result.
 const NO_RESULT: u8 = 2;
@@ -926,8 +926,14 @@ fn run_scanner(
     let status = output.code.map_or(Status::Killed, Status::Exited);
     // A refusal of the report says where and what kind, never a byte of what was read (the
     // core's reader sees to it), and the scanner's stderr is not added.
-    let findings = output::read(scan.output(), scan.provider(), status, &output.stdout)
-        .map_err(|error| failure(error.to_string()))?;
+    let findings = output::read(
+        scan.output(),
+        scan.provider(),
+        status,
+        &output.stdout,
+        &Asked::default(),
+    )
+    .map_err(|error| failure(error.to_string()))?;
     // The scanner is run to print errors only (`--log-level=error`), and it prints an error of
     // the git it runs (an object a partial clone cannot fetch, a repository git refuses) and then
     // ends as if the commits it could not read held nothing: so anything on stderr is a scan

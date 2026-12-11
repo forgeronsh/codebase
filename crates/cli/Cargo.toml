@@ -14,7 +14,10 @@ path = "src/main.rs"
 [dependencies]
 codebase-conventional.workspace = true
 codebase-core.workspace = true
+codebase-format.workspace = true
 codebase-githooks.workspace = true
+codebase-lint.workspace = true
+codebase-runtime.workspace = true
 codebase-secrets.workspace = true
 thiserror.workspace = true
 
@@ -23,6 +26,10 @@ rustix.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+# The stand-in providers of the examples start their own process group.
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

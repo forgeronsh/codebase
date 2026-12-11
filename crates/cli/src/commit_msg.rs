@@ -42,9 +42,9 @@ use codebase_conventional::{
 use codebase_core::config::{CONFIG_FILE as CODEBASE_CONFIG, Config, FOLDER, Limits};
 use codebase_core::output::Status;
 
-use crate::lint::stderr_excerpt;
-use crate::repository::{self, GIT_LOCATION, GIT_NO_PROGRAM, LoadError};
-use crate::runner::{self, RunError};
+use codebase_runtime::repository::{self, GIT_LOCATION, GIT_NO_PROGRAM, LoadError};
+use codebase_runtime::runner::{self, RunError};
+use codebase_runtime::stderr::stderr_excerpt;
 
 /// The exit code when commitlint refuses the message.
 const REFUSED: u8 = 1;

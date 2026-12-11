@@ -13,8 +13,8 @@ use std::process::Command;
 use codebase_core::config::{CONFIG_FILE, FOLDER, Limits};
 use codebase_core::hook::{AFTER_EXTENSION, AnswerError, BEFORE_EXTENSION, FOLDER as HOOKS};
 
-use crate::lint::stderr_excerpt;
 use crate::runner::{self, RunError};
+use crate::stderr::stderr_excerpt;
 
 /// One hook file of an intention.
 #[derive(Debug, Clone)]

@@ -130,6 +130,7 @@ fn every_dialect_is_accepted_by_its_name() {
         ("sarif", OutputFormat::Sarif),
         ("cargo-json", OutputFormat::CargoJson),
         ("gitleaks-json", OutputFormat::GitleaksJson),
+        ("rustfmt-diff", OutputFormat::RustfmtDiff),
     ] {
         let source = OXLINT.replace(
             "output = \"codebase-json\"",
@@ -143,7 +144,7 @@ fn every_dialect_is_accepted_by_its_name() {
         );
         assert_eq!(format.as_str(), name);
     }
-    assert_eq!(OutputFormat::ALL.len(), 5);
+    assert_eq!(OutputFormat::ALL.len(), 6);
 }
 
 #[test]

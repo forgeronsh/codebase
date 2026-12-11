@@ -319,6 +319,7 @@ fn history_findings() -> Vec<Diagnostic> {
         PROVIDER,
         Status::Exited(1),
         text.as_bytes(),
+        &output::Asked::default(),
     )
     .unwrap()
     .diagnostics

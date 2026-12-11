@@ -1,0 +1,15 @@
+[package]
+name = "codebase-format"
+version = "0.0.0"
+description = "The format intention of codebase."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codebase-runtime.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

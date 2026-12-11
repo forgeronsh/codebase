@@ -2,7 +2,7 @@
 //! git hooks, keeping a hook that is already there and chaining it (decision CB-178), and
 //! removes them. What is planned is `codebase-githooks`'s; this module reads git's
 //! configuration and the hooks folder, and applies the plan to the files. It is not
-//! [`hooks`](crate::hooks), the hooks of an intention.
+//! [`hooks`](codebase_runtime::hooks), the hooks of an intention.
 //!
 //! `codebase githooks run <hook>` is what a dispatcher calls: the step of the hook (CB-90). At
 //! `pre-commit` it is `codebase secrets --staged`, at `commit-msg` it is `codebase commit-msg
@@ -23,8 +23,8 @@ use codebase_githooks::{
     plan_uninstall,
 };
 
-use crate::runner::{self, Limits};
 use crate::{commit_msg, secrets};
+use codebase_runtime::runner::{self, Limits};
 
 const USAGE: &str = "usage: codebase githooks install | uninstall | run <pre-commit|commit-msg>";
 

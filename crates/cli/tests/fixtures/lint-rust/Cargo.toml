@@ -1,0 +1,9 @@
+# Its own workspace: the fixture is copied under the clone's target folder to be linted, and
+# without this table cargo would look for a workspace root above the copy and refuse it.
+[workspace]
+
+[package]
+name = "lint-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
