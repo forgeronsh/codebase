@@ -769,3 +769,143 @@ fn a_chained_hook_sees_the_path_git_gave_it_not_the_chained_name() {
         "{seen:?}"
     );
 }
+
+/// Installs over a `pre-commit` made of `text`, then returns what the install printed.
+fn install_over(text: &str) -> (TempDir, PathBuf, String) {
+    let root = TempDir::new();
+    let work = repo(&root);
+    write_file(&work.join(".git/hooks/pre-commit"), text.as_bytes(), 0o755);
+    let installed = codebase(&work, &["githooks", "install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let said = stdout(&installed);
+    (root, work, said)
+}
+
+#[test]
+fn a_shell_hook_larger_than_128_kib_still_runs_and_its_status_is_kept() {
+    // The script is one argument of `sh -c`: past 128 KiB the system refuses to start it. The
+    // dispatcher runs a large hook as the file it is.
+    let root = TempDir::new();
+    let work = repo(&root);
+    let marker = root.path().join("marker");
+    let mut text = hook_text(&marker, "large", 3);
+    text.push_str(&format!("# {}\n", "x".repeat(180 * 1024)));
+    write_file(&work.join(".git/hooks/pre-commit"), text.as_bytes(), 0o755);
+    assert!(codebase(&work, &["githooks", "install"]).status.success());
+    let fake = fake_codebase(&root);
+    let log = root.path().join("log");
+    let committed = commit_with_fake(&work, &fake, &log, "0", "chore: second");
+    assert_eq!(lines(&marker), ["large "], "{}", stderr(&committed));
+    assert!(
+        !committed.status.success(),
+        "the status 3 of the hook is lost"
+    );
+}
+
+#[test]
+fn the_install_says_when_the_hook_it_chains_is_not_a_shell_script() {
+    for text in [
+        "#!/usr/bin/env python3\nprint('x')\n",
+        "#!/usr/bin/env node\n",
+        "echo no shebang\n",
+    ] {
+        let (_root, _work, said) = install_over(text);
+        assert!(
+            said.contains("pre-commit.codebase-chained is not a shell script"),
+            "{said}"
+        );
+    }
+    for text in ["#!/bin/sh\ntrue\n", "#!/usr/bin/env zsh\ntrue\n"] {
+        let (_root, _work, said) = install_over(text);
+        assert!(!said.contains("is not a shell script"), "{said}");
+        assert!(!said.contains("bash script"), "{said}");
+    }
+}
+
+#[test]
+fn the_install_says_what_a_chained_bash_hook_loses() {
+    let (_root, _work, said) = install_over("#!/usr/bin/env bash\ntrue\n");
+    assert!(said.contains("is a bash script"), "{said}");
+    assert!(said.contains("BASH_SOURCE"), "{said}");
+}
+
+#[test]
+fn a_folder_in_the_place_of_the_chained_hook_refuses_the_install_and_names_it() {
+    let root = TempDir::new();
+    let work = repo(&root);
+    fs::create_dir_all(work.join(".git/hooks/pre-commit.codebase-chained")).unwrap();
+    let installed = codebase(&work, &["githooks", "install"]);
+    assert_eq!(installed.status.code(), Some(2));
+    assert!(
+        stderr(&installed).contains("pre-commit.codebase-chained is not a file"),
+        "{}",
+        stderr(&installed)
+    );
+    assert!(!work.join(".git/hooks/pre-commit").exists());
+}
+
+#[test]
+fn a_hooks_path_from_the_global_configuration_is_said_to_be_shared() {
+    let root = TempDir::new();
+    let work = repo(&root);
+    let shared = root.path().join("shared-hooks");
+    let global = root.path().join("gitconfig");
+    fs::write(
+        &global,
+        format!("[core]\n\thooksPath = {}\n", shared.display()),
+    )
+    .unwrap();
+    let installed = clean(Command::new(env!("CARGO_BIN_EXE_codebase")), &work)
+        .args(["githooks", "install"])
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    assert!(shared.join("pre-commit").is_file());
+    assert!(
+        stdout(&installed).contains("comes from the global git configuration"),
+        "{}",
+        stdout(&installed)
+    );
+    // A value set in the repository is its own: nothing is said.
+    let local_root = TempDir::new();
+    let local = repo(&local_root);
+    git(&local, &["config", "core.hooksPath", "tools/hooks"]);
+    let installed = codebase(&local, &["githooks", "install"]);
+    assert!(
+        !stdout(&installed).contains("git configuration"),
+        "{}",
+        stdout(&installed)
+    );
+}
+
+#[test]
+fn the_hook_is_never_missing_from_the_folder_while_the_install_chains_it() {
+    // The old hook keeps its path until the dispatcher replaces it in one rename: after the
+    // install both names hold what they should, and nothing else is left in the folder.
+    let root = TempDir::new();
+    let work = repo(&root);
+    let hooks = work.join(".git/hooks");
+    let marker = root.path().join("marker");
+    let text = hook_text(&marker, "existing", 0);
+    write_file(&hooks.join("pre-commit"), text.as_bytes(), 0o751);
+    assert!(codebase(&work, &["githooks", "install"]).status.success());
+    assert_eq!(
+        fs::read_to_string(hooks.join("pre-commit.codebase-chained")).unwrap(),
+        text
+    );
+    assert_eq!(mode(&hooks.join("pre-commit.codebase-chained")), 0o751);
+    assert!(
+        fs::read_to_string(hooks.join("pre-commit"))
+            .unwrap()
+            .contains("codebase githooks dispatcher")
+    );
+    assert_eq!(
+        names(&hooks),
+        ["commit-msg", "pre-commit", "pre-commit.codebase-chained"]
+    );
+    // Uninstalling gives the hook back, byte for byte.
+    assert!(codebase(&work, &["githooks", "uninstall"]).status.success());
+    assert_eq!(fs::read_to_string(hooks.join("pre-commit")).unwrap(), text);
+    assert_eq!(mode(&hooks.join("pre-commit")), 0o751);
+}

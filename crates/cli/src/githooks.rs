@@ -19,8 +19,8 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use codebase_githooks::{
-    Hook, HookPlan, Observed, Outcome, Plan, PlanError, Slot, Step, hooks_dir, plan_install,
-    plan_uninstall,
+    Hook, HookPlan, Observed, Outcome, Plan, PlanError, Slot, Step, Warning, hooks_dir,
+    plan_install, plan_uninstall,
 };
 
 use crate::{commit_msg, secrets};
@@ -113,7 +113,7 @@ fn step(name: &str, args: &[&str]) -> ExitCode {
 /// An install or an uninstall: read where git looks for hooks and what is there, plan, apply,
 /// and say what was done for each hook.
 fn change(plan: impl FnOnce(&Path, &[Observed]) -> Result<Plan, PlanError>) -> Result<(), Error> {
-    let dir = locate()?;
+    let (dir, shared_by) = locate()?;
     let observed = Hook::ALL
         .into_iter()
         .map(|hook| observe(&dir, hook))
@@ -123,6 +123,13 @@ fn change(plan: impl FnOnce(&Path, &[Observed]) -> Result<Plan, PlanError>) -> R
         apply(entry)?;
     }
     report(&dir, &plan);
+    if let Some(scope) = shared_by {
+        println!(
+            "core.hooksPath comes from the {scope} git configuration: that hooks folder is shared \
+             by every repository that uses it, and a repository where `codebase` is not on the \
+             PATH has every commit refused"
+        );
+    }
     Ok(())
 }
 
@@ -144,7 +151,7 @@ fn text(command: &'static str, bytes: &[u8]) -> Result<String, Error> {
 }
 
 /// The folder git reads hooks from, for the repository of the current folder.
-fn locate() -> Result<PathBuf, Error> {
+fn locate() -> Result<(PathBuf, Option<String>), Error> {
     let top = git(
         "rev-parse",
         &[
@@ -171,7 +178,13 @@ fn locate() -> Result<PathBuf, Error> {
     // `--type=path` expands a leading `~`; the exit code 1 is an unset key.
     let configured = git(
         "config",
-        &["config", "--get", "--type=path", "core.hooksPath"],
+        &[
+            "config",
+            "--show-scope",
+            "--get",
+            "--type=path",
+            "core.hooksPath",
+        ],
     )?;
     let configured = match configured.code {
         Some(0) => Some(text("config", &configured.stdout)?),
@@ -185,13 +198,23 @@ fn locate() -> Result<PathBuf, Error> {
             });
         }
     };
+    // `--show-scope` prints the scope, a tab, then the value.
     let configured = configured
         .as_deref()
-        .map(|value| value.strip_suffix('\n').unwrap_or(value));
-    Ok(hooks_dir(
-        Path::new(work_tree),
-        Path::new(common_dir),
-        configured.map(Path::new),
+        .map(|value| value.strip_suffix('\n').unwrap_or(value))
+        .map(|line| line.split_once('\t').unwrap_or(("", line)));
+    // A value from the global or system configuration is every repository's.
+    let shared_by = configured
+        .map(|(scope, _)| scope)
+        .filter(|scope| matches!(*scope, "global" | "system"))
+        .map(str::to_owned);
+    Ok((
+        hooks_dir(
+            Path::new(work_tree),
+            Path::new(common_dir),
+            configured.map(|(_, value)| Path::new(value)),
+        ),
+        shared_by,
     ))
 }
 
@@ -224,21 +247,43 @@ fn slot(path: &Path) -> Result<Slot, Error> {
 }
 
 fn observe(dir: &Path, hook: Hook) -> Result<Observed, Error> {
+    let chained = slot(&dir.join(hook.chained_name()))?;
     Ok(Observed {
         hook,
         slot: slot(&dir.join(hook.name()))?,
-        chained_present: slot(&dir.join(hook.chained_name()))? != Slot::Missing,
+        chained_present: chained != Slot::Missing,
+        chained_other: chained == Slot::Other,
     })
 }
 
 /// Applies the steps of one hook. A move that was made is undone when a later step fails, so
 /// that a hook is never left moved aside with nothing running it.
 fn apply(entry: &HookPlan) -> Result<(), Error> {
-    let mut moved: Vec<(&Path, &Path)> = Vec::new();
-    for step in &entry.steps {
-        if let Err(error) = apply_step(step) {
-            for (from, to) in moved.into_iter().rev() {
-                if fs::symlink_metadata(from).is_err() {
+    // (from, to, linked): a move made by linking leaves `from` in place, and is undone by
+    // removing `to`.
+    let mut moved: Vec<(&Path, &Path, bool)> = Vec::new();
+    for (index, step) in entry.steps.iter().enumerate() {
+        // A hook that a dispatcher replaces at once is linked to its new name, not renamed: the
+        // dispatcher is then written over the hook's path by a rename, so that the hook is never
+        // missing from the folder, whatever stops the install in between. Where the file system
+        // cannot link, the hook is renamed as before.
+        let replaced_next = matches!(
+            (step, entry.steps.get(index + 1)),
+            (Step::Move { from, .. }, Some(Step::Write { path, .. })) if from == path
+        );
+        let result = match step {
+            Step::Move { from, to } if replaced_next && link(from, to).is_ok() => {
+                moved.push((from, to, true));
+                continue;
+            }
+            _ => apply_step(step),
+        };
+        if let Err(error) = result {
+            for (from, to, linked) in moved.into_iter().rev() {
+                if linked {
+                    // The hook is still in place: only the extra name goes.
+                    drop(fs::remove_file(to));
+                } else if fs::symlink_metadata(from).is_err() {
                     // Best effort: the error that matters is the one of the step.
                     drop(fs::rename(to, from));
                 }
@@ -246,10 +291,19 @@ fn apply(entry: &HookPlan) -> Result<(), Error> {
             return Err(error);
         }
         if let Step::Move { from, to } = step {
-            moved.push((from, to));
+            moved.push((from, to, false));
         }
     }
     Ok(())
+}
+
+/// A second name for the file at `from`, at a path where nothing is. A link is a link of its
+/// own, never of what it points to.
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::hard_link(from, to)
 }
 
 fn apply_step(step: &Step) -> Result<(), Error> {
@@ -324,5 +378,15 @@ fn report(dir: &Path, plan: &Plan) {
             ),
         };
         println!("{name}: {said}");
+        match entry.warning {
+            Some(Warning::NewName) => println!(
+                "  {chained} is not a shell script: it runs as the file it is, under its new name"
+            ),
+            Some(Warning::Bash) => println!(
+                "  {chained} is a bash script: it runs through `sh -c`, so BASH_SOURCE is unset \
+                 and $0 is the dispatcher's path"
+            ),
+            None => {}
+        }
     }
 }
