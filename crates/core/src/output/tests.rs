@@ -889,6 +889,40 @@ fn spans_give_the_region_of_a_finding() {
     )]));
 }
 
+/// A binary that loads `#[path = "../shared.rs"] mod shared;`: clippy 0.1.93 prints the path
+/// of the module as `src/bin/../shared.rs`.
+const PARENT_PATH: &str =
+    include_str!("../../tests/fixtures/cargo-json/clippy-0.1.93-parent-path.jsonl");
+
+#[test]
+fn a_path_with_a_parent_folder_that_stays_in_the_root_is_read_without_it() {
+    let findings = cargo_ok(Status::Exited(0), PARENT_PATH);
+    assert!(!findings.diagnostics.is_empty());
+    for diagnostic in &findings.diagnostics {
+        let path = &diagnostic.location.as_ref().unwrap().path;
+        assert_eq!(path, "src/shared.rs", "{diagnostic:?}");
+    }
+}
+
+#[test]
+fn a_parent_folder_that_leaves_the_root_after_normalising_is_still_refused() {
+    for file in [
+        "src/../../outside.rs",
+        "../outside.rs",
+        "src/bin/../../../x.rs",
+        "/etc/passwd",
+        "src/..",
+        "src/./a.rs",
+    ] {
+        let output = cargo_output(&[cargo_message(
+            "warning",
+            Some("r"),
+            &[cargo_span(file, (1, 1), (1, 2))],
+        )]);
+        assert!(!cargo_malformed(&output).is_empty(), "{file}");
+    }
+}
+
 #[test]
 fn impossible_cargo_positions_and_paths_are_refused() {
     for span in [
