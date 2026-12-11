@@ -60,6 +60,8 @@ fn walk(folder: &Path, found: &mut Vec<String>) -> io::Result<()> {
         if path.is_dir() {
             walk(&path, found)?;
         } else if let Some(text) = path.to_str() {
+            // Paths use `/`, as Codebase reads them, on every system.
+            let text = text.replace('\\', "/");
             found.push(text.trim_start_matches("./").to_owned());
         }
     }
