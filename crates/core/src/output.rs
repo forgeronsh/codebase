@@ -47,7 +47,10 @@
 //!   these, the output must end with a closing line, and every file that was asked for must have
 //!   been named by a `Formatting` line: rustfmt prints a syntax error on stderr and exits 1
 //!   with the diffs of the other files on stdout, so a file it skipped is told from a formatted
-//!   one only by that line. A file with at least one diff is one finding, whatever the number of
+//!   one only by that line. It prints one closed group per file it is given, so a run with fewer
+//!   closed groups than files asked for is refused: a cut at the end of a group is whole in its
+//!   own lines, and the file whose group is missing may have been named already, with no diff,
+//!   in the group of a module's parent. A file with at least one diff is one finding, whatever the number of
 //!   its hunks and however often it is printed (a module is printed with its parent and again
 //!   as a file of its own), on the first changed line of its first hunk, with the rule
 //!   [`FORMAT_RULE`] and severity error (CB-35: only an error fails a result, and a file that is
@@ -569,6 +572,7 @@ fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Finding
     let mut unformatted: Vec<Unformatted> = Vec::new();
     let mut hunk: Option<Hunk> = None;
     let mut closed = false;
+    let mut groups = 0_usize;
     for (index, line) in body.split('\n').enumerate() {
         let number = index + 1;
         let at = |reason: String| format!("line {number}: {reason}");
@@ -635,6 +639,7 @@ fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Finding
             closed = false;
         } else if line.starts_with(RUSTFMT_SPENT) && line.ends_with(RUSTFMT_SPENT_END) {
             closed = true;
+            groups = groups.saturating_add(1);
         } else {
             return Err(at(format!(
                 "`{}` is not a line of `rustfmt --check -v`",
@@ -658,6 +663,18 @@ fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Finding
         return Err(format!(
             "rustfmt printed no `Formatting` line for `{missing}`: it skipped the file (a syntax \
              error, for one), so the file is not known to be formatted"
+        ));
+    }
+    // rustfmt prints one group per file it is given, a module included in the group of its parent
+    // and again in a group of its own when it is given too, and possibly under another
+    // configuration (the one of its folder). A group that never came would leave its file read
+    // from the parent's group, which may show no diff: so a run with fewer closed groups than
+    // files asked for is cut short, wherever the cut falls.
+    if !asked.files.is_empty() && groups != asked.files.len() {
+        return Err(format!(
+            "rustfmt closed {groups} groups for the {} files it was given, so the output may be \
+             cut short or a file skipped",
+            asked.files.len()
         ));
     }
     let diagnostics = unformatted

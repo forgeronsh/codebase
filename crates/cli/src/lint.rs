@@ -39,8 +39,9 @@
 //! unrouted adapter with no hook has no selection and nothing is filtered; routing or a hook
 //! there fails, because git cannot list the files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{IsTerminal, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
@@ -403,10 +404,17 @@ fn check(
         failed: Vec::new(),
         batched: Vec::new(),
     };
+    // A provider that follows what a file declares (rustfmt prints a module with its parent)
+    // can report one file in several batches: it is one finding, as the id of a finding says.
+    let mut seen: HashSet<String> = HashSet::new();
     for batch in batches {
         let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
         let next = check_once(root, adapter, intention, &batch, limits)?;
-        provided.diagnostics.extend(next.diagnostics);
+        provided.diagnostics.extend(
+            next.diagnostics
+                .into_iter()
+                .filter(|diagnostic| seen.insert(identity(diagnostic))),
+        );
         provided.files_checked = provided.files_checked.saturating_add(next.files_checked);
         provided.duration_ms = provided.duration_ms.saturating_add(next.duration_ms);
     }
@@ -417,6 +425,21 @@ fn check(
         ));
     }
     Ok(provided)
+}
+
+/// What the id of a finding in the JSON document is made of: the provider, the rule and the
+/// place. Two findings with the same identity are one.
+fn identity(diagnostic: &Diagnostic) -> String {
+    let mut key = format!("{}\0{}", diagnostic.provider, diagnostic.rule);
+    if let Some(location) = &diagnostic.location {
+        key.push('\0');
+        key.push_str(&location.path);
+        if let Some(region) = location.region {
+            let column = region.start_column.map_or(0, NonZeroU32::get);
+            key.push_str(&format!("\0{}:{column}", region.start_line));
+        }
+    }
+    key
 }
 
 /// Runs the provider once with the `check` arguments for `files` within the limits and reads
