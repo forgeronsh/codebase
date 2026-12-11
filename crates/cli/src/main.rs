@@ -2,10 +2,11 @@
 //! defaults per language and the exceptions per folder, and the projects of the repository with
 //! their facets;
 //! `codebase lint` runs the lint provider; `codebase secrets --staged` scans the staged files for
-//! secrets; `codebase githooks` installs and removes Codebase's git hooks; `codebase [name]`
-//! greets.
+//! secrets; `codebase commit-msg FILE` gives commitlint's verdict on a commit message;
+//! `codebase githooks` installs and removes Codebase's git hooks; `codebase [name]` greets.
 
 mod batches;
+mod commit_msg;
 mod githooks;
 mod hooks;
 mod lint;
@@ -28,6 +29,9 @@ fn main() -> ExitCode {
     }
     if name == "lint" {
         return lint::run(args.get(1..).unwrap_or_default());
+    }
+    if name == "commit-msg" {
+        return commit_msg::run(args.get(1..).unwrap_or_default());
     }
     if name == "secrets" {
         return secrets::run(args.get(1..).unwrap_or_default());
