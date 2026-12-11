@@ -219,6 +219,7 @@ impl Config {
         let document: Document = toml::from_str(source).map_err(|error| ConfigError {
             line: error.span().map(|span| line_of(source, &span)),
             message: shape_error(source, "`adapter`")
+                .or_else(|| nested_folder_error(source))
                 .unwrap_or_else(|| error.message().trim_end().to_owned()),
         })?;
         let mut intentions = BTreeMap::new();
@@ -440,10 +441,12 @@ pub enum AssembleError {
         /// The name the adapter declares.
         found: String,
     },
-    /// The adapter named for an intention does not serve it.
+    /// The adapter named for an intention does not serve it: it declares no such intention, or
+    /// it does not declare the language the configuration gives it.
     #[error("line {line}: {source}")]
     NotServed {
-        /// The line of the configuration that names the adapter.
+        /// The line of the adapter's name in the configuration, which is the value of a
+        /// language, not the language's own key.
         line: usize,
         /// The adapter's refusal.
         source: RequestError,
@@ -535,6 +538,46 @@ fn named(source: &str, path: &str, adapter: Spanned<String>) -> Result<Named, Co
              read from {FOLDER}/{ADAPTERS_FOLDER}/<adapter>.{ADAPTER_EXTENSION}"
         ),
     })
+}
+
+/// A message for a folder of an exception written as nested tables, such as
+/// `[intentions.lint.folders.packages.ui]`, which TOML reads as the folder `packages` with a
+/// language `ui`: the parser only says "expected a string". `None` when the text is not TOML or
+/// has no such folder, so the parser's own message stands.
+fn nested_folder_error(source: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(source).ok()?;
+    table
+        .get("intentions")?
+        .as_table()?
+        .iter()
+        .find_map(|(intention, value)| {
+            let folders = value.as_table()?.get("folders")?.as_table()?;
+            folders.iter().find_map(|(folder, languages)| {
+                let mut names = vec![folder.as_str()];
+                let mut inner = languages.as_table()?;
+                while let Some((name, deeper)) = inner.iter().find(|(_, value)| value.is_table()) {
+                    names.push(name);
+                    inner = deeper.as_table()?;
+                }
+                (names.len() > 1).then(|| {
+                    let nested = format!(
+                        "{}.folders.{}",
+                        intention_path(intention),
+                        names
+                            .iter()
+                            .map(|name| toml_key(name))
+                            .collect::<Vec<_>>()
+                            .join(".")
+                    );
+                    format!(
+                        "`{nested}` is a nested table, but a folder is one key: quote the whole \
+                         path, as [{}.folders.{}] with an adapter per language",
+                        intention_path(intention),
+                        toml_key(&names.join("/"))
+                    )
+                })
+            })
+        })
 }
 
 /// The language a key of `table` (the path of a `default` or a folder) names.

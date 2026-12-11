@@ -15,7 +15,9 @@
 //! the third step checks it here.
 //!
 //! The function reads nothing and runs nothing: it gets paths, relative to the repository's root
-//! with `/` between folders, as git lists them.
+//! with `/` between folders, as git lists them. It does not normalise them: a path that is not
+//! clean (`./a.ts`, `a/../b.ts`, an absolute or empty one, a `\`) is refused with the same check
+//! as a provider's, since it would otherwise fall to the wrong adapter.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -36,7 +38,7 @@
 //!     config,
 //!     BTreeMap::from([("clippy".to_owned(), adapter("clippy", "rust")?)]),
 //! )?;
-//! let routing = route(&codebase, "lint", ["src/lib.rs", "README.md"]);
+//! let routing = route(&codebase, "lint", ["src/lib.rs", "README.md"])?;
 //! assert_eq!(routing.routes()[0].adapter(), "clippy");
 //! assert_eq!(routing.routes()[0].files(), ["src/lib.rs"]);
 //! assert_eq!(routing.uncovered(), ["README.md"]);
@@ -47,6 +49,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::Codebase;
 use crate::filetype::FileType;
+use crate::output::check_path;
+
+/// A path given to [`route`] that is not a clean path relative to the root.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{reason}")]
+pub struct RouteError {
+    reason: String,
+}
 
 /// The files one adapter covers for an intention.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +102,12 @@ impl Routing {
 
 /// Routes the `files` to the adapters that cover them for `intention`. A file given twice is
 /// routed once. An intention the configuration does not name covers nothing.
-#[must_use]
-pub fn route<I, S>(codebase: &Codebase, intention: &str, files: I) -> Routing
+///
+/// # Errors
+///
+/// A [`RouteError`] for the first path that is not relative to the root with `/` between clean
+/// names: empty, absolute, with a `\`, a NUL, or an empty, `.` or `..` name.
+pub fn route<I, S>(codebase: &Codebase, intention: &str, files: I) -> Result<Routing, RouteError>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -103,6 +117,7 @@ where
     let mut uncovered = Vec::new();
     for file in files {
         let file = file.as_ref();
+        check_path(file).map_err(|reason| RouteError { reason })?;
         if !seen.insert(file.to_owned()) {
             continue;
         }
@@ -111,7 +126,7 @@ where
             None => uncovered.push(file.to_owned()),
         }
     }
-    Routing {
+    Ok(Routing {
         routes: routed
             .into_iter()
             .map(|(adapter, files)| Route {
@@ -120,7 +135,7 @@ where
             })
             .collect(),
         uncovered,
-    }
+    })
 }
 
 /// The adapter that covers the file for the intention.

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Routing, route};
+use super::{Routing, route as route_checked};
 use crate::adapter::Adapter;
 use crate::config::{Codebase, Config};
 use crate::filetype::FileType;
@@ -18,6 +18,15 @@ fn adapter(name: &str, languages: &[&str]) -> (String, Adapter) {
          check = [\"--check\"]\nlanguages = [{languages}]\n"
     );
     (name.to_owned(), Adapter::parse(&source).unwrap())
+}
+
+/// `route` for paths known to be clean.
+fn route<I, S>(codebase: &Codebase, intention: &str, files: I) -> Routing
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    route_checked(codebase, intention, files).unwrap()
 }
 
 fn codebase(config: &str) -> Codebase {
@@ -320,4 +329,24 @@ typescript = "biome"
         );
     }
     assert_eq!(seen, files.iter().cloned().collect());
+}
+
+#[test]
+fn a_path_that_is_not_clean_is_refused_not_routed() {
+    let codebase = codebase(
+        "[intentions.lint.default]\nrust = \"clippy\"\n\n\
+         [intentions.lint.folders.\"packages/ui\"]\ntypescript = \"biome\"\n",
+    );
+    for path in [
+        "./packages/ui/a.ts",
+        "packages/ui/../uikit/a.ts",
+        "/packages/ui/a.ts",
+        "packages\\ui\\a.ts",
+        "packages//ui/a.ts",
+        "a.rs\0",
+        "",
+    ] {
+        let error = route_checked(&codebase, "lint", ["src/lib.rs", path]).unwrap_err();
+        assert!(error.to_string().contains("path"), "{path:?}: {error}");
+    }
 }
