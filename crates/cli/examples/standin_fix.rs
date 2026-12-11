@@ -10,7 +10,8 @@
 //!
 //! `--check [--] [files]` prints the findings as `codebase-lines`; `--fix [--unsafe] [--]
 //! [files]` rewrites the files. The environment variable `STANDIN_TOUCH`, when set, names a file
-//! the fix also writes, whatever it was given: a tool that reaches beyond its files.
+//! the fix also writes, whatever it was given: a tool that reaches beyond its files; `STANDIN_REPLACE`
+//! names a link it replaces with a file.
 
 use std::fs;
 use std::io;
@@ -122,6 +123,11 @@ fn run_fix(files: &[String], unsafe_level: bool) -> io::Result<u8> {
     }
     if let Ok(touched) = std::env::var("STANDIN_TOUCH") {
         fs::write(touched, "touched by the fix\n")?;
+    }
+    // A tool that replaces a link with a file of its own: the link is removed, never followed.
+    if let Ok(replaced) = std::env::var("STANDIN_REPLACE") {
+        fs::remove_file(&replaced)?;
+        fs::write(replaced, "replaced by the fix\n")?;
     }
     Ok(0)
 }

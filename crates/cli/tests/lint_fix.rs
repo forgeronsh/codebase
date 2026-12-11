@@ -281,3 +281,49 @@ fn a_workspace_tool_fixes_the_selection_in_one_run() {
     assert_eq!(repo.read("src/risky.rs"), "let b = UNSAFE;\n", "{run:?}");
     assert_eq!(run.code, Some(1), "{run:?}");
 }
+
+/// A repository with the workspace adapter, a selected file and a folder git ignores, where a
+/// generated file of the same language lives: git lists neither the folder nor what is in it.
+fn with_ignored_folder(test: &str) -> Repo {
+    let repo = Repo::new(test, WORKSPACE_ADAPTER);
+    repo.write(".gitignore", "gen/\n");
+    repo.write("src/inside.rs", "let a = SAFE;\n");
+    repo.write("gen/gen.rs", "let g = SAFE;\n");
+    repo
+}
+
+#[test]
+fn a_gitignored_file_the_workspace_tool_fixes_is_put_back_and_reported() {
+    let repo = with_ignored_folder("ignored");
+    let run = repo.lint(&["--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("gen/gen.rs"), "{run:?}");
+    assert_eq!(repo.read("gen/gen.rs"), "let g = SAFE;\n", "{run:?}");
+}
+
+#[test]
+fn a_file_the_workspace_tool_creates_outside_the_selection_is_removed_and_reported() {
+    let mut repo = with_ignored_folder("created");
+    repo.set("STANDIN_TOUCH", "gen/created.rs");
+    let run = repo.lint(&["--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("gen/created.rs"), "{run:?}");
+    assert!(!repo.root.join("gen/created.rs").exists(), "{run:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_the_workspace_tool_replaces_with_a_file_is_put_back_as_the_link() {
+    let mut repo = with_ignored_folder("link");
+    let link = repo.root.join("gen/link.rs");
+    std::os::unix::fs::symlink("gen.rs", &link).unwrap();
+    repo.set("STANDIN_REPLACE", "gen/link.rs");
+    let run = repo.lint(&["--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("gen/link.rs"), "{run:?}");
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("gen.rs"),
+        "{run:?}"
+    );
+}
