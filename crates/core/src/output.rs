@@ -620,9 +620,29 @@ fn cargo_path(printed: &str) -> Result<String, String> {
             "the path `{printed}` is absolute: paths are relative to the root"
         ));
     }
-    let path = portable(printed);
+    let path = without_parents(&portable(printed));
     check_path(&path)?;
     Ok(path)
+}
+
+/// The path with each `..` that follows a folder name resolved against it, as clippy prints the
+/// module of `#[path = "../shared.rs"]` (`src/bin/../shared.rs`). A `..` with no folder before it
+/// stays, and [`check_path`] refuses it: the path leaves the root. Nothing else is changed, so
+/// an absolute path, an empty or a `.` segment is refused as before.
+fn without_parents(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        if segment == ".."
+            && kept
+                .last()
+                .is_some_and(|last| !last.is_empty() && *last != ".." && *last != ".")
+        {
+            kept.pop();
+        } else {
+            kept.push(segment);
+        }
+    }
+    kept.join("/")
 }
 
 /// Whether a code is one of rustc's error codes, `E` followed by digits, and not a lint's name.
