@@ -114,6 +114,8 @@ check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--"
 languages = ["rust"]
 ```
 
+cargo prints a finding again for each target that compiles the same code (a library and its tests, for instance), so the reader keeps one finding for messages that agree on level, code, text and spans. The limit: two identical warnings inside one compilation (two functions that include the same file, two modules loaded from one file by a path attribute) are the same message to the reader, which gives one finding where rustc printed two. cargo's JSON has no field that tells a repeat from a replay, and the finding stays, once, at that place: fixing it fixes both.
+
 ### Central rule names
 
 Tools name the same defect differently, so each finding carries its provider's own rule (`rule`) and, when Codebase knows it, the central rule of its equivalence class (`central_rule` in the JSON document, shown after the native id in the terminal: `unused_variables → no-unused-vars`). Several native rules can be one central rule. Whatever later folds rules together (baselines, waivers) keys on the central one.
