@@ -379,6 +379,26 @@ pub(crate) fn git(root: &Path) -> Command {
     git
 }
 
+/// A git command of the staged scope: [`git`], on the index that git gave the hook this run is
+/// part of. `git commit -a` and `git commit -- <path>` run the pre-commit hook with
+/// `GIT_INDEX_FILE` on a temporary index that holds what the commit will contain, and that is the
+/// index a staged run must read and write: the repository's own holds something else. The path
+/// may be relative to the folder the hook runs in, so it is made absolute here, where that
+/// folder is still the current one.
+pub(crate) fn git_index(root: &Path) -> Command {
+    let mut git = git(root);
+    if let Some(index) = std::env::var_os("GIT_INDEX_FILE").filter(|index| !index.is_empty()) {
+        let index = PathBuf::from(index);
+        let index = if index.is_absolute() {
+            index
+        } else {
+            std::env::current_dir().map_or(index.clone(), |current| current.join(&index))
+        };
+        git.env("GIT_INDEX_FILE", index);
+    }
+    git
+}
+
 /// The regular files git has in its index that differ from the last commit (added, copied,
 /// modified, type changed), relative to `root` with `/` between folders; the files of the index that the
 /// commit already has, and the files it would delete, are not in it. A path that is not UTF-8
@@ -388,7 +408,7 @@ pub(crate) fn git(root: &Path) -> Command {
 ///
 /// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
 pub fn staged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
-    let mut git = git(root);
+    let mut git = git_index(root);
     git.args([
         "diff",
         "--cached",
@@ -425,7 +445,7 @@ pub fn staged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
 ///
 /// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
 pub fn unstaged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
-    let mut git = git(root);
+    let mut git = git_index(root);
     git.args([
         "diff",
         "--name-only",

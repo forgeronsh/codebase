@@ -1357,3 +1357,95 @@ fn a_file_written_by_someone_else_during_a_staged_check_is_kept_and_the_run_exit
     assert_eq!(kept, edited);
     assert_eq!(repo.index(), index);
 }
+
+/// Installs a pre-commit hook that runs `codebase format --staged --fix`, as a person would.
+#[cfg(unix)]
+fn install_the_hook(repo: &Repo) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.top.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\nexec '{}' format --staged --fix\n",
+        env!("CARGO_BIN_EXE_codebase")
+    );
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What a commit holds for `file`.
+#[cfg(unix)]
+fn committed(repo: &Repo, file: &str) -> String {
+    repo.git_output(&["show", &format!("HEAD:{file}")])
+}
+
+#[cfg(unix)]
+fn commit(repo: &Repo, extra: &[&str]) -> std::process::Output {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "change",
+        ])
+        .args(extra)
+        .current_dir(&repo.root);
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
+    command.output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn git_commit_a_commits_the_formatted_content_of_the_index_git_gives_the_hook() {
+    // `git commit -a` runs the hook with GIT_INDEX_FILE on a temporary index that holds what the
+    // commit will contain: the run must read and fix that index, not the repository's own.
+    let repo = Repo::new("commit-a");
+    repo.commit_all("base");
+    install_the_hook(&repo);
+    repo.write("src/unformatted.rs", &format!("{UNFORMATTED}\n// edited\n"));
+    let output = commit(&repo, &["-a"]);
+    assert!(output.status.success(), "{output:?}");
+    let content = committed(&repo, "src/unformatted.rs");
+    assert!(
+        content.contains("pub fn add(a: i32, b: i32) -> i32 {"),
+        "the commit holds unformatted content: {content}"
+    );
+    assert!(content.contains("// edited"), "{content}");
+    assert!(!repo.left_over());
+}
+
+#[cfg(unix)]
+#[test]
+fn git_commit_with_a_path_formats_that_path_only() {
+    let repo = Repo::new("commit-path");
+    repo.commit_all("base");
+    install_the_hook(&repo);
+    repo.write("src/unformatted.rs", &format!("{UNFORMATTED}\n// edited\n"));
+    repo.write("src/other.rs", OTHER);
+    repo.stage(&["src/other.rs"]);
+    let output = commit(&repo, &["--", "src/unformatted.rs"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(committed(&repo, "src/unformatted.rs").contains("pub fn add(a: i32, b: i32) -> i32 {"));
+    // The file that was staged and not part of this commit is still staged, as it was. (For the
+    // committed path, git itself puts the content it staged before the hook back in the real
+    // index; the commit and the working tree hold the fix.)
+    assert!(
+        repo.git_output(&["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|name| name == "src/other.rs")
+    );
+    assert!(
+        repo.read("src/unformatted.rs")
+            .contains("pub fn add(a: i32, b: i32) -> i32 {")
+    );
+    assert_eq!(repo.staged("src/other.rs"), OTHER);
+    assert!(!repo.left_over());
+}
