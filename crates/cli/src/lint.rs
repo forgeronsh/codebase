@@ -27,12 +27,14 @@
 //! refused, decision CB-41, or the one provider of an unrouted run failing). With no result,
 //! stdout is empty and the error is on stderr.
 //!
-//! When the intention is routed, or the repository has a hook, the run has a selection: the files
-//! discovery lists. The `before` hook may narrow it, the findings of files outside it never reach
-//! the result, and the `after` hook may change the findings, which are checked as the provider's
-//! are. The summary, `ok` and the exit code are computed from what is left, never taken from a
-//! hook, and a hook cannot clear a failed provider: the `after` hook receives the result with its
-//! `failed` list, and the failures stay in what it answers. Without either, nothing is listed and nothing is filtered.
+//! Every run in a git repository has a selection: the files discovery lists (decision CB-72).
+//! The `before` hook may narrow it, the findings of files outside it never reach the result, and
+//! the `after` hook may change the findings, which are checked as the provider's are. The
+//! summary, `ok` and the exit code are computed from what is left, never taken from a hook, and a
+//! hook cannot clear a failed provider: the `after` hook receives the result with its `failed`
+//! list, and the failures stay in what it answers. Outside a git repository, a run of one
+//! unrouted adapter with no hook has no selection and nothing is filtered; routing or a hook
+//! there fails, because git cannot list the files.
 
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
@@ -130,12 +132,15 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
     let plan = plan(&loaded.codebase)?;
     let limits = loaded.codebase.config().limits();
     let hooks = Hooks::find(&loaded.root, INTENTION)?;
-    // Listing the files runs git: only a routed run or a run with a hook needs the selection.
-    let (mut selection, skipped) = if hooks.any() || matches!(plan, Plan::Routed) {
-        let listing = repository::list(&loaded.root)?;
-        (Some(listing.files), listing.skipped)
-    } else {
-        (None, Vec::new())
+    // Every run in a git repository has the selection, the files git lists (CB-72). A routed run
+    // or a run with a hook cannot do without it, and fails when git cannot list the files. A run
+    // of one unrouted adapter and no hook has no use for it outside a repository: there is no
+    // selection, and nothing is filtered.
+    let needs_selection = hooks.any() || matches!(plan, Plan::Routed);
+    let (mut selection, skipped) = match repository::list(&loaded.root) {
+        Ok(listing) => (Some(listing.files), listing.skipped),
+        Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(INTENTION, files)
