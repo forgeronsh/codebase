@@ -439,16 +439,23 @@ const FILE_NAMES: [&str; 1] = [EXECUTABLE];
 /// holds `.git`) and no further; else the first on the `PATH`; else the bare name, which the run
 /// then reports as not found. One installed above the repository, in a checkout that holds it or
 /// in a parent folder, is not the repository's own: it would be a tool, and a version, that the
-/// repository never chose.
+/// repository never chose. With no `.git` above the current folder, only that folder is searched.
 fn find_commitlint(cwd: &Path) -> PathBuf {
-    let mut inside = true;
-    let local = cwd
-        .ancestors()
-        .take_while(move |folder| {
-            let within = inside;
-            inside = !folder.join(".git").exists();
-            within
-        })
+    // From the current folder up to the one that holds `.git`, itself included. With no `.git`
+    // on the way (no repository, a hook with a bare `GIT_DIR`), nothing says where the
+    // repository ends, so only the current folder is searched: never a parent.
+    let mut folders: Vec<&Path> = Vec::new();
+    let mut bounded = false;
+    for folder in cwd.ancestors() {
+        folders.push(folder);
+        if folder.join(".git").exists() {
+            bounded = true;
+            break;
+        }
+    }
+    folders.truncate(if bounded { folders.len() } else { 1 });
+    let local = folders
+        .into_iter()
         .map(|folder| folder.join("node_modules").join(".bin"));
     let on_path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
