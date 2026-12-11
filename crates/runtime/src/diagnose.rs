@@ -44,7 +44,7 @@
 //! unrouted adapter with no hook has no selection and nothing is filtered; routing or a hook
 //! there fails, because git cannot list the files.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,7 +56,8 @@ use codebase_core::config::{
 };
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
-use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
+use codebase_core::diagnostics::report::{FailedProvider, Report, Skipped, reason, skip};
+use codebase_core::diagnostics::rule_map::RuleMap;
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, Asked, OutputError, Status};
@@ -75,6 +76,13 @@ pub struct Kind {
     pub intention: &'static str,
     /// The command line, for a message.
     pub command: &'static str,
+    /// Whether the findings get the central rule of the rule map, beside the provider's own.
+    pub central_rules: bool,
+    /// Whether the command can print its result as a SARIF log (`--sarif`).
+    pub sarif: bool,
+    /// Whether the command takes `--changed` and `--base REF`, which keep the files changed
+    /// since a base.
+    pub changed: bool,
 }
 
 /// The type given to an uncovered file whose name has no known type.
@@ -85,6 +93,14 @@ const UNKNOWN_TYPE: &str = "unknown";
 pub enum DiagnoseError {
     #[error("unknown option `{option}`: run `{command}`, or `{command} --json` for an agent")]
     Usage { option: String, command: String },
+    #[error(
+        "`--json` and `--sarif` are two formats of one result: run `{command} --json` or `{command} --sarif`, not both"
+    )]
+    TwoFormats { command: String },
+    #[error("`--base` needs a base to compare with: `--base REF`")]
+    BaseValue,
+    #[error("`--base REF` names the base of `--changed`: add `--changed`, or drop `--base`")]
+    BaseAlone,
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error(transparent)]
@@ -141,6 +157,8 @@ pub enum DiagnoseError {
 pub struct Diagnosed {
     pub report: Report,
     pub json: bool,
+    /// Whether the command was asked for a SARIF log.
+    pub sarif: bool,
 }
 
 /// What a run does before it reads the providers' findings.
@@ -180,9 +198,18 @@ fn run_mode(
 ) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
-    for arg in args {
+    let mut sarif = false;
+    let mut changed = false;
+    let mut base: Option<&str> = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--sarif" if kind.sarif => sarif = true,
+            "--changed" if kind.changed => changed = true,
+            "--base" if kind.changed => {
+                base = Some(rest.next().ok_or(DiagnoseError::BaseValue)?.as_str());
+            }
             other => {
                 return Err(DiagnoseError::Usage {
                     option: other.to_owned(),
@@ -190,6 +217,14 @@ fn run_mode(
                 });
             }
         }
+    }
+    if json && sarif {
+        return Err(DiagnoseError::TwoFormats {
+            command: kind.command.to_owned(),
+        });
+    }
+    if base.is_some() && !changed {
+        return Err(DiagnoseError::BaseAlone);
     }
     let start = std::env::current_dir().map_err(DiagnoseError::CurrentDir)?;
     let loaded = repository::load(&start)?;
@@ -200,12 +235,34 @@ fn run_mode(
     // or a run with a hook cannot do without it, and fails when git cannot list the files. A run
     // of one unrouted adapter and no hook has no use for it outside a repository: there is no
     // selection, and nothing is filtered.
-    let needs_selection = hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix;
-    let (mut selection, skipped) = match repository::list(&loaded.root) {
+    let needs_selection =
+        hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix || changed;
+    let (mut selection, mut skipped) = match repository::list(&loaded.root) {
         Ok(listing) => (Some(listing.files), listing.skipped),
         Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    // What `.codebase/ignore.toml` leaves out of this intention is not selected, and is said.
+    if let Some(files) = &mut selection {
+        let ignored = repository::left_out(&loaded.root, intention, files)?;
+        if !ignored.is_empty() {
+            files.retain(|file| !ignored.contains(file));
+            skipped.extend(ignored.into_iter().map(|path| Skipped {
+                path,
+                reason: skip::IGNORED,
+            }));
+            skipped.sort();
+        }
+    }
+    // `--changed` keeps the files changed since the base, among those the selection holds: a
+    // file git ignores, or one the change deleted, is not in it, and no provider gets it.
+    if changed {
+        let changed = repository::changed(&loaded.root, base)?;
+        if let Some(files) = &mut selection {
+            files.retain(|file| changed.contains(file));
+        }
+        skipped.retain(|left_out| changed.contains(&left_out.path));
+    }
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
             .map_err(|error| DiagnoseError::Json(error.to_string()))?;
@@ -258,17 +315,42 @@ fn run_mode(
     report.tool_version = version.to_owned();
     // What discovery left out is the result's to say, whatever a hook does to the findings.
     report.skipped = skipped;
+    // The central rules come from the map shipped with Codebase and from nowhere else. They are
+    // given before the `after` hook so that it sees them, and again after it so that it cannot
+    // set one.
+    let versions = if kind.central_rules {
+        let providers = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.provider.clone())
+            .collect();
+        versions::read(&loaded.root, &loaded.codebase, &providers, limits)
+    } else {
+        BTreeMap::new()
+    };
+    let rule_map = RuleMap::shipped();
+    if kind.central_rules {
+        report = report.central_rules(&rule_map, &versions);
+    }
     if let (Some(after), Some(selected)) = (&hooks.after, &selected) {
         let document = to_json(&report).map_err(|error| DiagnoseError::Json(error.to_string()))?;
         let answer = after.run(&loaded.root, document, limits)?;
         let changed = hook::read_after(&answer).map_err(|error| after.refused(error))?;
         report.diagnostics = hook::within(changed, selected);
+        if kind.central_rules {
+            report = report.central_rules(&rule_map, &versions);
+        }
     }
     let report = with_sources(report, &loaded.root);
-    Ok(Diagnosed { report, json })
+    Ok(Diagnosed {
+        report,
+        json,
+        sarif,
+    })
 }
 
 mod fixes;
+mod versions;
 
 /// How the intention runs.
 enum Plan<'a> {
@@ -712,7 +794,10 @@ mod tests {
     /// `codebase lint`, as the lint crate gives it: the runtime knows no intention.
     const LINT: Kind = Kind {
         intention: "lint",
+        changed: false,
         command: "codebase lint",
+        central_rules: true,
+        sarif: true,
     };
 
     /// The runner stops and reaps every child of the process that its run did not start (it is a

@@ -57,6 +57,8 @@ pub mod skip {
     pub const NOT_UTF8: &str = "not_utf8";
     /// A part of the path is more than a name on some platform (`\`, `:` or NUL).
     pub const INVALID_PART: &str = "invalid_part";
+    /// The repository's `.codebase/ignore.toml` leaves the file out of this intention.
+    pub const IGNORED: &str = "ignored";
 }
 
 /// A file that discovery left out on purpose, so that it is listed rather than skipped in
@@ -114,6 +116,49 @@ pub struct Batched {
     pub batches: u32,
 }
 
+/// Why the rule map gives no central name for a provider. Spelled once, here: the JSON document
+/// and the terminal view write these strings as they are.
+pub mod not_covered {
+    /// The map holds no rule of this tool.
+    pub const TOOL_NOT_IN_MAP: &str = "tool_not_in_map";
+    /// The map was not written for this version of the tool.
+    pub const VERSION_NOT_COVERED: &str = "version_not_covered";
+    /// The version of the tool could not be read, so the map cannot speak for it.
+    pub const VERSION_UNKNOWN: &str = "version_unknown";
+}
+
+/// A provider whose findings got no central rule, and why. Information: it changes neither
+/// [`Report::ok`] nor the exit code.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NotCovered {
+    /// The provider, as its findings name it.
+    pub provider: String,
+    /// The version it printed, when it could be read.
+    pub tool_version: Option<String>,
+    /// One of the constants of [`not_covered`].
+    pub reason: &'static str,
+}
+
+/// A native rule that the rule map did not know for a provider and version it covers: its
+/// findings have no central rule. Information, like [`NotCovered`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnknownRule {
+    /// The provider, as its findings name it.
+    pub provider: String,
+    /// The provider's own id of the rule.
+    pub rule: String,
+}
+
+/// What the rule map could not do for a result, so that the central rules of its findings are
+/// never taken for the whole truth.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleMapNotes {
+    /// The providers the map does not cover, in any order: the views sort them.
+    pub not_covered: Vec<NotCovered>,
+    /// The native rules the map does not know, in any order: the views sort them.
+    pub unknown_rules: Vec<UnknownRule>,
+}
+
 /// The result of one command that produces diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -141,6 +186,8 @@ pub struct Report {
     /// The providers that ran in several batches, in any order: the views sort them. Information:
     /// it changes neither [`Report::ok`] nor the exit code.
     pub batched: Vec<Batched>,
+    /// What the rule map did not cover or know ([`Report::central_rules`]).
+    pub rule_map: RuleMapNotes,
 }
 
 /// The exit code when the command could not give the full result.
@@ -181,6 +228,7 @@ impl Report {
             skipped: Vec::new(),
             failed: Vec::new(),
             batched: Vec::new(),
+            rule_map: RuleMapNotes::default(),
         }
     }
 
@@ -261,6 +309,22 @@ impl Report {
     #[must_use]
     pub fn batched_ordered(&self) -> Vec<&Batched> {
         let mut ordered: Vec<&Batched> = self.batched.iter().collect();
+        ordered.sort();
+        ordered
+    }
+
+    /// The providers the rule map does not cover, by provider name.
+    #[must_use]
+    pub fn not_covered_ordered(&self) -> Vec<&NotCovered> {
+        let mut ordered: Vec<&NotCovered> = self.rule_map.not_covered.iter().collect();
+        ordered.sort();
+        ordered
+    }
+
+    /// The native rules the rule map does not know, by provider, then rule.
+    #[must_use]
+    pub fn unknown_rules_ordered(&self) -> Vec<&UnknownRule> {
+        let mut ordered: Vec<&UnknownRule> = self.rule_map.unknown_rules.iter().collect();
         ordered.sort();
         ordered
     }

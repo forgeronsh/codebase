@@ -68,6 +68,12 @@ The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the t
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
+### Only the files changed since a base
+
+`codebase format --changed` (with `--check` or `--fix`) keeps, among the files git does not ignore, those that changed since a base, and nothing else is checked or fixed. By default the base is the merge base of `HEAD` and the default branch, so a change counts whether it is committed, staged or neither, and a new file git does not ignore counts too; what the default branch gained since the branch left it does not. The default branch is the one `origin/HEAD` points at, else `main` or `master` (local, then on `origin`). `--base REF` names another branch, tag or commit in its place, and the changes are again those since its merge base with `HEAD`: `--base HEAD` keeps only what is not committed yet.
+
+A file the change deleted is not given to the provider, and a run where nothing else changed checks no file and exits `0`. With no default branch git can name, or with a base git does not know, the run gives no result, with exit code `2` and the name of the base; `--base` without `--changed`, or without a value, is refused the same way. The option is the format scope of CB-81: `codebase lint` does not take it.
+
 ## Lint Rust with clippy
 
 `codebase lint` runs clippy through cargo, once for the whole workspace, and reads cargo's JSON (`output = "cargo-json"`). The adapter passes clippy's own flags, and Codebase does not rewrite them. With `-D warnings`, every finding is an error and fails the lint (exit code `1`), as `cargo clippy -- -D warnings` fails:
@@ -81,6 +87,7 @@ rust = "clippy"
 name = "clippy"
 provider = "clippy"
 executable = "cargo"
+version = ["clippy", "--version"]
 
 [intentions.lint]
 output = "cargo-json"
@@ -89,7 +96,46 @@ check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--"
 languages = ["rust"]
 ```
 
+### Central rule names
+
+Tools name the same defect differently, so each finding carries its provider's own rule (`rule`) and, when Codebase knows it, the central rule of its equivalence class (`central_rule` in the JSON document, shown after the native id in the terminal: `unused_variables → no-unused-vars`). Several native rules can be one central rule. Whatever later folds rules together (baselines, waivers) keys on the central one.
+
+The central name comes only from the rule map that ships with Codebase, never from the provider, from a hook or from the repository: a repository keeps no copy of it. The map is written for versions of each tool (today clippy 0.1.93 and one rule, `unused_variables`, which is `no-unused-vars`; a rule joins it when it is checked to mean the central rule), and the adapter says how its executable prints the version with `version`, the arguments given to `executable` (`["clippy", "--version"]` for `cargo`). The result says what the map did not give, in `rule_map`, and the finding then has `central_rule: null`:
+
+- `not_covered`: a provider with findings that gets no central names, with its `tool_version` (`null` when it could not be read) and a `reason`: `version_not_covered` (the map was not written for that version), `version_unknown` (no `version` declared, or the command failed or printed no version) or `tool_not_in_map`;
+- `unknown_rules`: the native rules the map does not know, for a provider and version it covers.
+
+A `version` command that fails does not fail the lint. `rule_map` and `central_rule` are additions within `codebase.diagnostics/v1`; a reader of a document written before them takes an empty `rule_map` and `central_rule: null` (see [`json.rs`](crates/core/src/diagnostics/json.rs)).
+
+### SARIF
+
+`codebase lint --sarif` prints the result as a SARIF 2.1.0 log instead of the terminal view or the JSON document, with the exit codes of `codebase lint`. It holds the same findings as `--json`, one result per finding, one run per provider: the provider's own rule is the `ruleId`, and the central rule, when the rule map gave one, is the `centralRule` property of the result (`"properties": {"centralRule": "no-unused-vars"}`), so that a reader can group the same defect from two tools without losing the native id. A result the map did not cover has no `properties`. The log is read back as findings with no central rule: a provider's own SARIF never claims one.
+
+Each run says whether its provider ran to the end, in `invocations[0].executionSuccessful`. A provider that gave no result (`failed` in the JSON document, exit code `2`) is a run with no results and `executionSuccessful: false`, and a tool notification that names its command and what went wrong; a log with no failed run and no result is a log with no run. `--sarif` and `--json` are two formats of one result: asked together they are refused with exit code `2` and a usage message on stderr, and nothing on stdout.
+
 Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
+
+## Leave files out of an intention
+
+By default every file git lists (tracked, or not tracked and not ignored) goes to the intentions. A repository that tracks files on purpose that an intention would refuse, such as a deliberately unformatted test fixture or vendored code, leaves them out in `.codebase/ignore.toml`, one section per intention:
+
+```toml
+# .codebase/ignore.toml
+[all]                                   # every intention
+paths = ["vendor/"]
+
+[format]
+paths = ["tests/fixtures/**/unformatted.rs"]
+
+[lint]
+paths = []
+```
+
+- The sections are `all`, `format` and `lint`. Another section, another field, or `paths` that is not a list of strings is refused, with the line, so that a typo does not leave files in. The file is optional: without it, nothing changes.
+- `paths` are patterns as in a `.gitignore` at the root of the repository: a folder ends with `/`, `!` brings a path back, a later pattern wins. As in git, a path cannot come back when a folder that holds it is left out. An empty line, or a line that starts with `#`, is not a pattern. The repository's own `.gitignore` is not read here: git ignores those files already.
+- An intention leaves out the patterns of `[all]` and of its own section. What `[format]` leaves out, `lint` still checks, and the reverse.
+- A file left out is not an error and not silent: it is listed in `skipped` with the reason `ignored` (`skipped, ignored: 2 files` in the terminal), and, when the files are routed to tools, `files_checked` does not count it.
+- A tool that runs on the whole workspace with no file list still runs on all of it; the findings it gives in a file left out are dropped from the result, and `files_checked` is what the tool reports.
 
 ## Documentation
 

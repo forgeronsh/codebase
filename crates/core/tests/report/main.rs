@@ -8,6 +8,7 @@
 mod fixture;
 mod golden;
 mod layout;
+mod sarif;
 
 use std::num::NonZeroU32;
 
@@ -18,7 +19,10 @@ use codebase_core::diagnostics::terminal::{
     ColorChoice, ColorEnv, Mode, Rendered, Style, color_enabled, render,
 };
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
-use fixture::{fixture, fixture_with_failed, fixture_with_skipped, fixture_with_uncovered};
+use fixture::{
+    fixture, fixture_with_central_rules, fixture_with_failed, fixture_with_skipped,
+    fixture_with_uncovered,
+};
 use layout::{layout_errors, strip_ansi};
 
 /// Both streams in one text, so that one snapshot shows what a person sees and where.
@@ -809,4 +813,40 @@ fn a_split_run_is_not_a_failure_and_the_terminal_view_says_how_many_batches_it_t
     }
     let unsplit = checked(&fixture(), Mode::Normal, PLAIN);
     assert!(!unsplit.stdout.contains("batches"), "{}", unsplit.stdout);
+}
+
+#[test]
+fn json_document_with_central_rules() {
+    insta::assert_snapshot!(to_json(&fixture_with_central_rules()).unwrap());
+}
+
+#[test]
+fn normal_view_with_central_rules() {
+    let rendered = checked(&fixture_with_central_rules(), Mode::Normal, PLAIN);
+    insta::assert_snapshot!(streams(&rendered));
+}
+
+#[test]
+fn view_without_colour_in_ascii_with_central_rules() {
+    let rendered = checked(&fixture_with_central_rules(), Mode::Normal, ASCII);
+    assert!(
+        rendered
+            .stdout
+            .contains("noUnusedVariables -> no-unused-vars")
+    );
+    assert!(rendered.stdout.is_ascii(), "{}", rendered.stdout);
+}
+
+#[test]
+fn the_central_rule_is_the_map_s_and_a_finding_built_by_a_provider_has_none() {
+    let report = fixture();
+    assert!(report.diagnostics.iter().all(|d| d.central().is_none()));
+    let mapped = fixture_with_central_rules();
+    let central: Vec<(&str, Option<&str>)> = mapped
+        .diagnostics
+        .iter()
+        .map(|d| (d.rule.as_str(), d.central()))
+        .collect();
+    assert!(central.contains(&("noUnusedVariables", Some("no-unused-vars"))));
+    assert!(central.contains(&("eqeqeq", None)));
 }

@@ -130,6 +130,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                 .collect();
             blocks.push(
                 painter.summary(report)
+                    + &painter.rule_map(report).collect::<String>()
                     + &painter.batched(report).collect::<String>()
                     + &painter.failed(report).collect::<String>(),
             );
@@ -279,11 +280,19 @@ impl Painter {
             Severity::Warning => Role::Warning,
             Severity::Info => Role::Info,
         };
-        let head = format!(
-            "{}[{}]",
-            severity_name(diagnostic.severity),
-            self.text(&diagnostic.rule)
+        // The central rule, when the map has one, follows the provider's own id.
+        let rule = diagnostic.central().map_or_else(
+            || self.text(&diagnostic.rule),
+            |central| {
+                let arrow = if self.ascii { "->" } else { "\u{2192}" };
+                format!(
+                    "{} {arrow} {}",
+                    self.text(&diagnostic.rule),
+                    self.text(central)
+                )
+            },
         );
+        let head = format!("{}[{rule}]", severity_name(diagnostic.severity));
         self.paint(role, &head)
     }
 
@@ -485,6 +494,44 @@ impl Painter {
             "{symbol} {first} {dot} {checked}\n  {}\n{uncovered}",
             second.join(&format!(" {dot} "))
         )
+    }
+
+    /// What the rule map did not cover or know, one line each, by provider. Information, not a
+    /// failure: the findings are all there, some without a central rule.
+    fn rule_map<'a>(&'a self, report: &'a Report) -> impl Iterator<Item = String> + 'a {
+        let gaps = report.not_covered_ordered().into_iter().map(move |gap| {
+            let tool = match &gap.tool_version {
+                Some(version) => format!("{} {version}", gap.provider),
+                None => gap.provider.clone(),
+            };
+            let why = match gap.reason {
+                crate::diagnostics::report::not_covered::VERSION_NOT_COVERED => {
+                    "the rule map was not written for this version"
+                }
+                crate::diagnostics::report::not_covered::VERSION_UNKNOWN => {
+                    "its version could not be read"
+                }
+                _ => "the rule map holds none of its rules",
+            };
+            format!("no central rule names for {}: {why}\n", self.text(&tool))
+        });
+        let mut unknown: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for rule in report.unknown_rules_ordered() {
+            unknown.entry(&rule.provider).or_default().push(&rule.rule);
+        }
+        let unknown = unknown.into_iter().map(move |(provider, rules)| {
+            format!(
+                "the rule map does not know {} ({}): no central rule name\n",
+                rules
+                    .iter()
+                    .map(|rule| self.text(rule))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                self.text(provider)
+            )
+        });
+        gaps.chain(unknown)
     }
 
     /// One line per provider that ran in several batches, by adapter. Information, not a failure.
