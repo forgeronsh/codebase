@@ -40,6 +40,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 - [Hooks](docs/hooks.md): the executables that run before and after `lint`.
 - [Routing](docs/routing.md): a provider per file type.
 - [Projects and providers](docs/projects.md): project discovery, the selection, and several providers in one lint.
+- [Secrets](docs/secrets.md): `codebase secrets --staged` scans the staged files for secrets without ever printing one.
 
 ## Contributing
 
