@@ -1704,8 +1704,20 @@ fn a_git_trace_of_the_caller_is_not_taken_for_an_error_of_the_scanner() {
         "GIT_TRACE2",
         "GIT_TRACE_SETUP",
         "GIT_TRACE_PERFORMANCE",
+        "GIT_TRACE_FSMONITOR",
+        "GIT_TRACE_SOME_FUTURE_ONE",
     ] {
         assert_commit_reported(&repo, &base, &added, &[(name, "1")], name);
+    }
+    // A trace the configuration asks for is not one either.
+    for key in [
+        "trace2.normalTarget",
+        "trace2.eventTarget",
+        "trace2.perfTarget",
+    ] {
+        git_must(&repo.root, &["config", key, "2"]);
+        assert_commit_reported(&repo, &base, &added, &[], key);
+        git_must(&repo.root, &["config", "--unset", key]);
     }
 }
 
