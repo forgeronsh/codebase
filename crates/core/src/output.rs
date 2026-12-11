@@ -656,8 +656,8 @@ fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Finding
     }
     if let Some(missing) = asked.files.iter().find(|file| !formatted.contains(*file)) {
         return Err(format!(
-            "rustfmt did not format `{missing}`: it names no such file, so the file was skipped \
-             (a syntax error, for one) and it is not known to be formatted"
+            "rustfmt printed no `Formatting` line for `{missing}`: it skipped the file (a syntax \
+             error, for one), so the file is not known to be formatted"
         ));
     }
     let diagnostics = unformatted

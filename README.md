@@ -34,6 +34,30 @@ Status: design. The product, the architecture and the plan are in Linear, team `
 
 Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Check the format
+
+`codebase format --check` routes the repository's files to the adapter that `.codebase/` names for `format` (by file type, as for [lint](docs/routing.md)), runs it, and reports each file the provider would change, without changing any. The first adapter is rustfmt for Rust files, which reads the edition and the style from the repository's `rustfmt.toml`:
+
+```toml
+# .codebase/config.toml
+[intentions.format.default]
+rust = "rustfmt"
+
+# .codebase/adapters/rustfmt.toml
+name = "rustfmt"
+provider = "rustfmt"
+executable = "rustfmt"
+
+[intentions.format]
+output = "rustfmt-diff"
+capabilities = ["check", "files", "position"]
+scope = "files"
+check = ["--check", "-v", "--color", "never", "--", "{files}"]
+languages = ["rust"]
+```
+
+The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the terminal or with `--json`), and so do the exit codes: `0` when no file would change, `1` when at least one would, `2` when Codebase could not give the full result (rustfmt cannot be found, did not end normally, skipped a file it could not parse, or printed what cannot be read in full), with nothing on stdout when there is no result at all. A format finding is one file, however many places in it would change: its rule is `format`, its severity is `error` (a file that is not formatted fails the check), and its location is the file and the line of its first change, with no column. rustfmt gives no machine output, so Codebase reads the diff it prints; `codebase format` without `--check` does not exist yet.
+
 ## Documentation
 
 - [Exit codes and limits of a run](docs/exit-codes-and-limits.md): what `codebase lint` returns, and the timeout and output limits of a provider or a hook.

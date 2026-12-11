@@ -204,10 +204,7 @@ fn an_unknown_option_gives_no_result() {
 #[test]
 fn a_repository_without_a_format_adapter_gives_no_result() {
     let repo = Repo::new("no-adapter");
-    repo.write(
-        ".codebase/config.toml",
-        "[intentions.lint.default]\nrust = \"rustfmt\"\n",
-    );
+    repo.write(".codebase/config.toml", "[limits]\ntimeout_seconds = 60\n");
     let run = repo.codebase(&["format", "--check"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
