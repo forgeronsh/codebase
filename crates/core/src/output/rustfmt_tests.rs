@@ -17,6 +17,8 @@ const TWO_FILES: &str = include_str!("../../tests/fixtures/rustfmt-diff/two-file
 const CLEAN: &str = include_str!("../../tests/fixtures/rustfmt-diff/clean.txt");
 const SYNTAX_ERROR: &str =
     include_str!("../../tests/fixtures/rustfmt-diff/skipped-syntax-error.txt");
+const SKIP_ATTRIBUTE: &str =
+    include_str!("../../tests/fixtures/rustfmt-diff/skipped-attribute.txt");
 const OTHER_CONFIG: &str =
     include_str!("../../tests/fixtures/rustfmt-diff/module-other-config.txt");
 const LEAVES_ROOT: &str = include_str!("../../tests/fixtures/rustfmt-diff/leaves-root.txt");
@@ -262,6 +264,29 @@ fn a_root_that_only_shares_a_prefix_does_not_contain_the_path() {
     let message =
         reason(try_read(Status::Exited(1), TWO_FILES, "/tmp/cb75/rep", &three()).unwrap_err());
     assert!(message.contains("not under the root"), "{message}");
+}
+
+#[test]
+fn a_file_that_asks_rustfmt_to_skip_it_does_not_spoil_the_result_of_the_others() {
+    // Captured: `#![rustfmt::skip]` makes rustfmt close a group for the file and name no
+    // `Formatting` line: rustfmt would change nothing in it, and the other file's diff stands.
+    let asked = files(&["src/skipped.rs", "src/other.rs"]);
+    let found = try_read(Status::Exited(1), SKIP_ATTRIBUTE, ROOT, &asked).unwrap();
+    let paths: Vec<&str> = found
+        .diagnostics
+        .iter()
+        .map(|finding| finding.location.as_ref().unwrap().path.as_str())
+        .collect();
+    assert_eq!(paths, ["src/other.rs"]);
+    // Alone, it is a clean result.
+    let alone = SKIP_ATTRIBUTE
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let clean = try_read(Status::Exited(0), &alone, ROOT, &files(&["src/skipped.rs"])).unwrap();
+    assert!(clean.diagnostics.is_empty());
 }
 
 #[test]

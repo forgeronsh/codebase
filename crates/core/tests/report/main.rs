@@ -850,3 +850,13 @@ fn the_central_rule_is_the_map_s_and_a_finding_built_by_a_provider_has_none() {
     assert!(central.contains(&("noUnusedVariables", Some("no-unused-vars"))));
     assert!(central.contains(&("eqeqeq", None)));
 }
+
+#[test]
+fn a_report_whose_count_is_not_known_does_not_say_how_many_files_were_checked() {
+    let report = fixture().files_checked(0).files_checked_unknown();
+    let rendered = checked(&report, Mode::Normal, PLAIN);
+    let text = streams(&rendered);
+    assert!(!text.contains("files checked"), "{text}");
+    assert!(!text.contains("file checked"), "{text}");
+    assert!(text.contains("410ms"), "{text}");
+}

@@ -1,0 +1,9 @@
+Using rustfmt config file /tmp/cb75/repo/rustfmt.toml for /tmp/cb75/repo/src/skipped.rs
+Spent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase
+Using rustfmt config file /tmp/cb75/repo/rustfmt.toml for /tmp/cb75/repo/src/other.rs
+Formatting /tmp/cb75/repo/src/other.rs
+Diff in /tmp/cb75/repo/src/other.rs:1:
+-pub fn  b( ){ }⏎
++pub fn b() {}⏎
+ ⏎
+Spent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase

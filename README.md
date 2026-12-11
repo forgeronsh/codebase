@@ -57,16 +57,30 @@ fix = ["--"]
 languages = ["rust"]
 ```
 
-The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the terminal or with `--json`), and so do the exit codes: `0` when no file would change, `1` when at least one would, `2` when Codebase could not give the full result (rustfmt cannot be found, did not end normally, skipped a file it could not parse, or printed what cannot be read in full), with nothing on stdout when there is no result at all. A format finding is one file, however many places in it would change: its rule is `format`, its severity is `error` (a file that is not formatted fails the check), and its location is the file and the line of its first change, with no column. rustfmt gives no machine output, so Codebase reads the diff it prints.
+The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the terminal or with `--json`), and so do the exit codes: `0` when no file would change, `1` when at least one would, `2` when Codebase could not give the full result (rustfmt cannot be found, did not end normally, skipped a file it could not parse, or printed what cannot be read in full), with nothing on stdout when there is no result at all. A file that asks rustfmt to skip it (`#![rustfmt::skip]`) is not one of those: rustfmt would change nothing in it, so it is not reported, and the other files' results stand. A format finding is one file, however many places in it would change: its rule is `format`, its severity is `error` (a file that is not formatted fails the check), and its location is the file and the line of its first change, with no column. rustfmt gives no machine output, so Codebase reads the diff it prints.
 
 `codebase format --fix` has the provider rewrite the files routed to it, then runs the check again and reports what is still not formatted: the result and the exit codes are those of `--check`, taken after the fix, so `0` says the repository is now formatted. Files that were already formatted are not rewritten. One of `--check` and `--fix` is required, never both. A fix only changes layout, so it needs no safety level. It writes only files of the selection routed to the adapter, and refuses to run, with exit code `2`, before any provider starts and with nothing written, when it cannot promise that:
 
 - an adapter that does not declare the capability `fix` (and `check`, for the run that follows) for `format`;
 - an adapter whose scope is `workspace`, which gets no file list and would rewrite files the selection leaves out;
 - a file-scoped adapter whose `fix` does not end with `--`: Codebase puts the routed files after the `fix` arguments, and the `--` keeps a file named like an option from being read as one;
-- a provider that would also change a file outside the selection. rustfmt follows the `mod` declarations of the files it is given, so a selected `src/lib.rs` that declares a module git ignores would have rustfmt rewrite that module. Codebase runs the check on the routed files first, and if a file outside them would change, it stops and names the file.
+- a provider that would also change a file outside the selection. rustfmt follows the `mod` declarations of the files it is given, so a selected `src/lib.rs` that declares a module git ignores would have rustfmt rewrite that module. Codebase runs the check on the routed files first, and if a file outside them would change, it stops and names the file. This rests on the provider's `check` seeing the same files as its `fix` writes (rustfmt's two modes share the module walk): a formatter adapter must have that property.
+
+When that first check gives no result (rustfmt cannot parse a selected file, or a file declares a module by a path with `..` or outside the root), the adapter is not fixed at all: its valid unformatted files stay as they are and the run exits `2`, with the failure reported by the check that follows.
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
+
+### Only the staged files
+
+`codebase format --staged --check` and `codebase format --staged --fix` run on the files staged in git's index, among those git does not ignore, and on nothing else: a hook that formats what is about to be committed does not touch the rest of the repository. With nothing staged the run exits `0` and starts no provider. Like `--fix`, it refuses with exit code `2`, before anything is set aside, an adapter whose scope is `workspace`: it would read what is not staged too. A staged symbolic link or submodule is not a file to run on and is left out, whatever the working tree holds at that path.
+
+A file can be staged and also have changes that are not. The run is then about what the commit will hold, as with pre-commit and lint-staged: Codebase sets the unstaged part aside (it copies the working-tree file into `codebase-staged/worktree/` in git's directory and has git write the staged content over it), runs on the staged content, and puts the unstaged part back:
+
+- a file the run left alone gets its working-tree copy back, byte for byte;
+- a file `--fix` changed is staged again with the fix, and the unstaged part is put back on top of it, merged with `git merge-file`;
+- when the fix touched lines that the unstaged part changed too, or the lines next to them, the two cannot be put together: that file is rolled back to your working-tree copy, nothing is staged for it, the run exits `2` and names it. The fix of the other files stands.
+
+A run never stages a change you did not stage: it stages only the fix of a file that was staged, and stages nothing when a fix does not end normally. A failure, a refusal, or an interrupt (Ctrl-C, or the system asking Codebase to end) after the set-aside puts the unstaged part back and stages nothing. If something cannot be put back, or the process is killed without being able to, the folder `codebase-staged` stays, holding your copies at the paths they have in the repository (`cp -R worktree/. .` from the root puts them back), and the next `--staged` run refuses, naming it, until you remove it. The same folder keeps two runs from being at the staged files together. git writes and stages the files, so the repository's `.gitattributes` conversions and filters apply, as for a `git add` of yours. As for `--fix` alone, a staged file that declares a module the selection leaves out (an unstaged `mod`) makes rustfmt reach that module: if it would change, the fix refuses and names it.
 
 ### Only the files changed since a base
 

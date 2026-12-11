@@ -620,9 +620,29 @@ fn cargo_path(printed: &str) -> Result<String, String> {
             "the path `{printed}` is absolute: paths are relative to the root"
         ));
     }
-    let path = portable(printed);
+    let path = without_parents(&portable(printed));
     check_path(&path)?;
     Ok(path)
+}
+
+/// The path with each `..` that follows a folder name resolved against it, as clippy prints the
+/// module of `#[path = "../shared.rs"]` (`src/bin/../shared.rs`). A `..` with no folder before it
+/// stays, and [`check_path`] refuses it: the path leaves the root. Nothing else is changed, so
+/// an absolute path, an empty or a `.` segment is refused as before.
+fn without_parents(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        if segment == ".."
+            && kept
+                .last()
+                .is_some_and(|last| !last.is_empty() && *last != ".." && *last != ".")
+        {
+            kept.pop();
+        } else {
+            kept.push(segment);
+        }
+    }
+    kept.join("/")
 }
 
 /// Whether a code is one of rustc's error codes, `E` followed by digits, and not a lint's name.
@@ -863,24 +883,36 @@ fn read_rustfmt(provider: &str, text: &str, asked: &Asked<'_>) -> Result<Finding
                 .to_owned(),
         );
     }
-    if let Some(missing) = asked.files.iter().find(|file| !formatted.contains(*file)) {
-        return Err(format!(
-            "rustfmt printed no `Formatting` line for `{missing}`: it skipped the file (a syntax \
-             error, for one), so the file is not known to be formatted"
-        ));
-    }
-    // rustfmt prints one group per file it is given, a module included in the group of its parent
-    // and again in a group of its own when it is given too, and possibly under another
+    // rustfmt prints one closed group per file it is given, a module included in the group of its
+    // parent and again in a group of its own when it is given too, and possibly under another
     // configuration (the one of its folder). A group that never came would leave its file read
     // from the parent's group, which may show no diff: so a run with fewer closed groups than
-    // files asked for is cut short, wherever the cut falls.
+    // files asked for is cut short, wherever the cut falls. A file with a syntax error has no
+    // group at all, so it is told by the count.
     if !asked.files.is_empty() && groups != asked.files.len() {
+        let missing = asked
+            .files
+            .iter()
+            .filter(|file| !formatted.contains(*file))
+            .map(|file| format!("`{file}`"))
+            .collect::<Vec<_>>();
+        let named = if missing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; it printed no `Formatting` line for {}: it skipped the file (a syntax error, \
+                 for one), so the file is not known to be formatted",
+                missing.join(", ")
+            )
+        };
         return Err(format!(
             "rustfmt closed {groups} groups for the {} files it was given, so the output may be \
-             cut short or a file skipped",
+             cut short or a file skipped{named}",
             asked.files.len()
         ));
     }
+    // With a group for every file, a file named by no `Formatting` line is one rustfmt closed a
+    // group for and chose not to format (`#![rustfmt::skip]`): it would change nothing in it.
     let diagnostics = unformatted
         .into_iter()
         .map(|file| {
