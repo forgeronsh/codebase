@@ -9,7 +9,7 @@ codebase secrets --history                   # every commit of the repository
 codebase secrets --history --json            # for an agent: codebase.diagnostics/v1
 ```
 
-A scope is required, and only one is allowed. The command runs in any folder of a git repository and needs no `.codebase/` folder.
+A scope is required, and only one is allowed. The command runs in any folder of a git work tree and needs no `.codebase/` folder; a bare repository (a server's, a mirror) ends with exit code `2`.
 
 ## The scopes
 
@@ -19,7 +19,7 @@ A scope is required, and only one is allowed. The command runs in any folder of 
 
 **Merge commits.** `git log -p`, which gitleaks reads, shows a merge no diff, so a secret that only a merge brings (written in the resolution of a conflict, or added by a merge that does not conflict) would be missed. When the scope holds a merge, Codebase has the scanner read each merge as what it changed against git's own automatic merge of its parents (`--remerge-diff`): the lines the merge added itself, named with the merge commit. What a merge only combines from its parents adds no finding, so the secret of a parent is reported once, with the parent's commit. This needs git 2.36 or later; with an older git, a scope that holds a merge ends with exit code `2` rather than skip it. A scope with no merge is read as before and needs no particular git.
 
-**Octopus merges.** git does not show what a merge of three parents or more changed (`--remerge-diff` skips it with a warning), so a secret that only such a merge brings could not be found. A scope that holds an octopus merge ends with exit code `2` and names it, rather than pass on part of the scope: scan a range that leaves it out, and check that merge by hand. The commits it merges are still read in any scope that does not hold it.
+**Octopus merges.** git does not show what a merge of three parents or more changed (`--remerge-diff` skips it with a warning), so a secret that only such a merge brings could not be found. A scope that holds an octopus merge ends with exit code `2` and names it, rather than pass on part of the scope: scan a range that leaves it out, and check that merge by hand. The commits it merges are still read in any scope that does not hold it. A `git stash --include-untracked` leaves such a commit under `refs/stash`, so `--history` is refused while that stash exists: drop it (`git stash drop`) or scan a range.
 
 **Shallow clones.** A shallow clone does not hold the commits it cut off. `--history` is refused in one. A `--range` is refused when one of its commits is on the edge of the clone (its parents are not there, so the commits between it and the base are missing), even if the base was fetched; fetch the rest (`git fetch --unshallow`, or `--deepen`). A range that is complete in a shallow clone, whose commits all have their parents there up to the base, is scanned.
 
@@ -30,7 +30,14 @@ error[github-pat]: a secret was found by the rule `github-pat` in the commit `50
  --> old.txt:1  (gitleaks)
 ```
 
-Some files are not read by gitleaks 8.30.1, in any scope, whatever Codebase gives it: for instance a file named `*.bin` holding a token is not reported, as raw gitleaks does not report it either (observed; the default configuration's own exclusions). A secret in such a file is not found by this command.
+**What git shows.** gitleaks reads what `git log -p` and `git diff` print, and takes a patch it cannot read, or one that leaves lines out, for a patch with no secret. So Codebase runs git, its own and the scanner's, in a way that nothing of the repository, of its clone or of the user changes what git prints, in every scope:
+
+- the settings that change a patch are set for the run, after every configuration file and over what the caller's environment gives (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`): no colour, no signature check, no order file, no external diff, no rename detection, the root commit shown with its diff;
+- the attributes are read from the empty tree (`GIT_ATTR_SOURCE`), so a `.gitattributes` with `-diff`, `binary` or a `textconv` driver, committed or not, hides no line. This needs git 2.40 or later: with an older git, the run ends with exit code `2`. The attributes of the clone itself (`info/attributes` in the git directory) cannot be set aside this way: a clone that has some ends with exit code `2` and names the file;
+- replace refs and grafts are not read (`GIT_NO_REPLACE_OBJECTS`, an empty graft file), so no commit is hidden behind another;
+- anything gitleaks prints on stderr ends the run with exit code `2`, without repeating it: gitleaks is run to print errors only, and on an error of the git it runs it goes on as if the commits it could not read held nothing. A partial clone (`--filter`) whose remote cannot give a missing object is such a case.
+
+**What the default configuration skips.** The configuration Codebase gives gitleaks extends gitleaks' default configuration, and that one skips some paths in every scope: for instance, with gitleaks 8.30.1, a token in `node_modules/`, `package-lock.json`, `go.sum`, a `*.png` or a `*.bin` file is not reported (observed). A secret in such a file is not found by this command.
 
 A secret found in history is already published once it is pushed: removing it from a later commit does not make it safe. Revoke it, then decide whether to rewrite the history.
 
@@ -40,11 +47,11 @@ The first scanner is [gitleaks](https://github.com/gitleaks/gitleaks), version 8
 
 What Codebase gives gitleaks, always:
 
-- **Its own configuration**, the default rules of gitleaks with no allowlist, written in a new folder of the system's temporary folder for the run and removed when it ends. The `.gitleaks.toml` of the scanned repository is never read: gitleaks loads it by itself when it is given no configuration, so a repository or a pull request could otherwise exclude itself. A `gitleaks:allow` comment in a file hides nothing either (`--ignore-gitleaks-allow`).
+- **Its own configuration**, the default configuration of gitleaks (its rules, and the paths it skips, above) with no allowlist of the repository, written in a new folder of the system's temporary folder for the run and removed when it ends. The `.gitleaks.toml` of the scanned repository is never read: gitleaks loads it by itself when it is given no configuration, so a repository or a pull request could otherwise exclude itself. A `gitleaks:allow` comment in a file hides nothing either (`--ignore-gitleaks-allow`).
 - **An empty ignore file of its own**, written beside the configuration, and the git directory of the repository as the folder to scan, not the work tree. gitleaks reads a `.gitleaksignore` (a list of fingerprints that hides findings) in the folder it scans, whatever it is told, so the scan never runs in the work tree. A `.gitleaksignore` of the repository, staged, untracked or committed, hides nothing, for the staged files, a range and the history. Checked with gitleaks 8.30.1.
 - **Redaction** (`--redact=100`), and the report as JSON on stdout. No option that could reach the network is given.
 
-No exclusion of the repository is left: baselines and waivers are not part of this command yet.
+No exclusion of the repository is left: baselines and waivers are not part of this command yet. The paths the default configuration skips are the only exclusion, and they are gitleaks', not the repository's.
 
 A file's path is printed with the finding, so a path that itself carries a secret would show it. Do not put a secret in a file name.
 

@@ -30,6 +30,7 @@
 //! absolute, from the folder the command started in, before any program is run with them.
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -96,13 +97,25 @@ enum SecretsError {
     #[error(
         "the scope holds the octopus merge `{0}` (three parents or more): git does not show what \
          such a merge changed (`--remerge-diff` skips it), so a secret that only the merge brings \
-         would be missed: scan a range that leaves it out, and check that merge by hand"
+         would be missed: scan a range that leaves it out, and check that merge by hand (a \
+         `git stash --include-untracked` leaves such a commit under `refs/stash`)"
     )]
     Octopus(String),
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
-    #[error("the staged files cannot be listed with git: {0}")]
+    #[error("git gives no answer: {0}")]
     Git(String),
+    #[error(
+        "this git is {0}, and git 2.40 or later is needed: an older git reads the attributes of \
+         the scanned commits (a `.gitattributes` with `-diff` would hide every line of a file)"
+    )]
+    OldGit(String),
+    #[error(
+        "{} sets attributes for this clone, which change how git shows files (`-diff` hides \
+         every line of a file): move them to a `.gitattributes` or remove them, then scan again",
+        .0.display()
+    )]
+    InfoAttributes(PathBuf),
     #[error("{}: {problem}", .path.display())]
     Config { path: PathBuf, problem: String },
     #[error("the configuration of the scanner cannot be written in {}: {source}", .folder.display())]
@@ -126,16 +139,174 @@ enum SecretsError {
 /// The variables that locate the repository or its index, as the environment has them, each
 /// made absolute from `start`, the folder the command started in: where git was started with a
 /// relative path, every program run in another folder would otherwise look in the wrong place.
-type Locations = Vec<(&'static str, PathBuf)>;
+///
+/// The same list carries the settings of [`neutral_git`], so that every git Codebase runs, and
+/// the scanner's, shows the repository as it is.
+type Locations = Vec<(&'static str, OsString)>;
 
 fn locations(start: &Path) -> Locations {
     GIT_LOCATION
         .into_iter()
         .filter_map(|name| {
             let value = std::env::var_os(name)?;
-            Some((name, start.join(value)))
+            Some((name, start.join(value).into_os_string()))
         })
         .collect()
+}
+
+/// The variables of the caller's environment that change what git prints, removed from every git
+/// Codebase or the scanner runs: settings given to an outer git with `-c`, a configuration file
+/// named in place of the user's, and an external diff program.
+const GIT_UNSET: [&str; 4] = [
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+];
+
+/// The settings that make git show the repository as it is, whatever its configuration, the
+/// user's or the system's says. The scanner reads `git log -p` and `git diff`, and takes a patch
+/// it cannot read, or one that leaves lines out, for a patch with no secret: colour, a signature
+/// check, an order file, a root commit shown without its diff, a replace ref or a graft would
+/// each pass a secret with "no findings". `GIT_CONFIG_COUNT` comes after every configuration
+/// file, so these values win; the caller's own `GIT_CONFIG_KEY_<n>` past this count are not read.
+fn neutral_git(order_file: &Path, no_grafts: &Path) -> Locations {
+    let settings: [(&'static str, &'static str, &'static str, OsString); 12] = [
+        (
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "color.ui",
+            "never".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_1",
+            "GIT_CONFIG_VALUE_1",
+            "color.diff",
+            "never".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_2",
+            "GIT_CONFIG_VALUE_2",
+            "log.showSignature",
+            "false".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_3",
+            "GIT_CONFIG_VALUE_3",
+            "log.showRoot",
+            "true".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_4",
+            "GIT_CONFIG_VALUE_4",
+            "log.follow",
+            "false".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_5",
+            "GIT_CONFIG_VALUE_5",
+            "diff.external",
+            "".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_6",
+            "GIT_CONFIG_VALUE_6",
+            "diff.renames",
+            "false".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_7",
+            "GIT_CONFIG_VALUE_7",
+            "diff.relative",
+            "false".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_8",
+            "GIT_CONFIG_VALUE_8",
+            "diff.noprefix",
+            "false".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_9",
+            "GIT_CONFIG_VALUE_9",
+            "diff.mnemonicPrefix",
+            "false".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_10",
+            "GIT_CONFIG_VALUE_10",
+            "core.attributesFile",
+            "".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_11",
+            "GIT_CONFIG_VALUE_11",
+            "diff.orderFile",
+            order_file.as_os_str().to_owned(),
+        ),
+    ];
+    let mut neutral: Locations = vec![
+        ("GIT_NO_REPLACE_OBJECTS", "1".into()),
+        ("GIT_GRAFT_FILE", no_grafts.as_os_str().to_owned()),
+        ("GIT_CONFIG_COUNT", settings.len().to_string().into()),
+    ];
+    for (key_name, value_name, key, value) in settings {
+        neutral.push((key_name, key.into()));
+        neutral.push((value_name, value));
+    }
+    neutral
+}
+
+/// The source of the attributes git reads for this run: the empty tree, so that no attribute of
+/// a scanned commit, of the work tree or of the user changes how a file is shown (a
+/// `.gitattributes` with `-diff` or `binary` makes git print "Binary files differ" in place of
+/// every line). git reads `GIT_ATTR_SOURCE` from 2.40; an older git is refused. The attributes of
+/// the clone itself (`info/attributes` in the git directory) are read whatever this says, so a
+/// clone that has some is refused.
+fn attributes_source(root: &Path, places: &Locations) -> Result<OsString, SecretsError> {
+    let printed = git(root, places, &["version"])?;
+    let version = String::from_utf8_lossy(&printed).trim().to_owned();
+    if !at_least_2_40(&version) {
+        return Err(SecretsError::OldGit(version));
+    }
+    let printed = git(
+        root,
+        places,
+        &["rev-parse", "--git-path", "info/attributes"],
+    )?;
+    let text = String::from_utf8_lossy(&printed);
+    let info = root.join(text.trim_end_matches(['\n', '\r']));
+    if let Ok(attributes) = std::fs::read_to_string(&info)
+        && attributes
+            .lines()
+            .map(str::trim)
+            .any(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        return Err(SecretsError::InfoAttributes(info));
+    }
+    let printed = git(root, places, &["hash-object", "-t", "tree", "--stdin"])?;
+    Ok(String::from_utf8_lossy(&printed).trim().into())
+}
+
+/// Whether `git version` printed 2.40 or later.
+fn at_least_2_40(version: &str) -> bool {
+    let mut numbers = version
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("")
+        .split('.')
+        .map(|part| part.parse::<u32>().ok());
+    match (numbers.next().flatten(), numbers.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (2, 40),
+        _ => false,
+    }
+}
+
+/// Removes from `command` what the caller's environment would change git's output with.
+fn unset_git_environment(command: &mut Command) {
+    for name in GIT_UNSET {
+        command.env_remove(name);
+    }
 }
 
 /// Where the repository is, for the scanner. It runs git in the git directory `source` (so that no
@@ -148,12 +319,15 @@ fn locations(start: &Path) -> Locations {
 fn scanner_places<'a>(
     places: &'a Locations,
     source: &'a Path,
-) -> impl Iterator<Item = (&'a str, &'a Path)> {
+) -> impl Iterator<Item = (&'a str, &'a OsStr)> {
     places
         .iter()
         .filter(|(name, _)| !matches!(*name, "GIT_DIR" | "GIT_WORK_TREE"))
-        .map(|(name, path)| (*name, path.as_path()))
-        .chain([("GIT_DIR", source), ("GIT_WORK_TREE", source)])
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .chain([
+            ("GIT_DIR", source.as_os_str()),
+            ("GIT_WORK_TREE", source.as_os_str()),
+        ])
 }
 
 /// Runs `codebase secrets` with the arguments after `secrets`.
@@ -171,9 +345,12 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
     let (request, json) = parse(args)?;
     let started = Instant::now();
     let start = std::env::current_dir().map_err(SecretsError::CurrentDir)?;
-    let places = locations(&start);
+    let folder = ConfigurationFolder::create()?;
+    let mut places = locations(&start);
+    places.extend(neutral_git(&folder.order, &folder.no_grafts));
     let root = toplevel(&start, &places)?;
     let limits = limits(&root)?;
+    places.push(("GIT_ATTR_SOURCE", attributes_source(&root, &places)?));
     let mut files_checked = None;
     let diagnostics = match request {
         Request::Staged => {
@@ -183,7 +360,7 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
                 // Nothing to look at: the scanner is not run.
                 Vec::new()
             } else {
-                let found = run_scanner(&root, &places, &Scope::Staged, false, limits)?;
+                let found = run_scanner(&root, &places, &folder, &Scope::Staged, false, limits)?;
                 codebase_secrets::normalise(found, &staged)
                     .map_err(|mismatch| scanner_failure(&Scope::Staged, mismatch.to_string()))?
             }
@@ -192,13 +369,20 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
             let base = resolve(&root, &places, &base)?;
             let head = resolve(&root, &places, &head)?;
             let range = format!("{}..{}", base.as_str(), head.as_str());
-            commits_scan(&root, &places, Scope::Range { base, head }, &range, limits)?
+            commits_scan(
+                &root,
+                &places,
+                &folder,
+                Scope::Range { base, head },
+                &range,
+                limits,
+            )?
         }
         Request::History => {
             if is_shallow(&root, &places) {
                 return Err(SecretsError::Shallow);
             }
-            commits_scan(&root, &places, Scope::History, "--all", limits)?
+            commits_scan(&root, &places, &folder, Scope::History, "--all", limits)?
         }
     };
     let mut report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
@@ -287,11 +471,14 @@ fn git_output(
     places: &Locations,
     args: &[&str],
 ) -> Result<std::process::Output, SecretsError> {
-    Command::new("git")
+    let mut command = Command::new("git");
+    command
         .args(GIT_NO_PROGRAM)
         .args(args)
-        .envs(places.iter().map(|(name, path)| (name, path)))
-        .current_dir(root)
+        .envs(places.iter().map(|(name, value)| (name, value)))
+        .current_dir(root);
+    unset_git_environment(&mut command);
+    command
         .output()
         .map_err(|error| SecretsError::Git(format!("git cannot be run: {error}")))
 }
@@ -314,7 +501,7 @@ fn toplevel(start: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
     let line = text.trim_end_matches(['\n', '\r']);
     if line.is_empty() {
         return Err(SecretsError::Git(
-            "this folder is not in a work tree, so nothing is staged".to_owned(),
+            "this folder is not in a work tree: a bare repository cannot be scanned".to_owned(),
         ));
     }
     Ok(PathBuf::from(line))
@@ -395,6 +582,7 @@ fn resolve(root: &Path, places: &Locations, revision: &str) -> Result<CommitId, 
 fn commits_scan(
     root: &Path,
     places: &Locations,
+    folder: &ConfigurationFolder,
     scope: Scope,
     revisions: &str,
     limits: Limits,
@@ -430,7 +618,7 @@ fn commits_scan(
     {
         return Err(SecretsError::NoRemergeDiff);
     }
-    let found = run_scanner(root, places, &scope, !merges.is_empty(), limits)?;
+    let found = run_scanner(root, places, folder, &scope, !merges.is_empty(), limits)?;
     let mut kept = codebase_secrets::normalise_commits(found, &commits)
         .map_err(|outside| scanner_failure(&scope, outside.to_string()))?;
     for finding in &mut kept {
@@ -455,6 +643,49 @@ fn holds_shallow_edge(
         ))
     })?;
     Ok(edge.lines().any(|line| commits.contains(line.trim())))
+}
+
+/// The file a `+++ ` line of a patch names, without its `b/`: as git writes it, with a tab after a
+/// name that holds a space, and in double quotes with C escapes for a name that holds a quote, a
+/// backslash or a control character.
+fn new_path(line: &str) -> Option<String> {
+    let name = line.strip_prefix("+++ ")?;
+    if let Some(quoted) = name.strip_prefix("\"b/") {
+        let mut bytes = Vec::new();
+        let mut chars = quoted.chars();
+        while let Some(char) = chars.next() {
+            match char {
+                '"' => return Some(String::from_utf8_lossy(&bytes).into_owned()),
+                '\\' => {
+                    let escaped = chars.next()?;
+                    let byte = match escaped {
+                        'a' => 7,
+                        'b' => 8,
+                        't' => b'\t',
+                        'n' => b'\n',
+                        'v' => 11,
+                        'f' => 12,
+                        'r' => b'\r',
+                        '0'..='7' => {
+                            let digits: String = [Some(escaped), chars.next(), chars.next()]
+                                .into_iter()
+                                .collect::<Option<String>>()?;
+                            u8::from_str_radix(&digits, 8).ok()?
+                        }
+                        other => u8::try_from(u32::from(other)).ok()?,
+                    };
+                    bytes.push(byte);
+                }
+                other => {
+                    let mut buffer = [0; 4];
+                    bytes.extend_from_slice(other.encode_utf8(&mut buffer).as_bytes());
+                }
+            }
+        }
+        return None;
+    }
+    let name = name.strip_prefix("b/")?;
+    Some(name.strip_suffix('\t').unwrap_or(name).to_owned())
 }
 
 /// gitleaks names the file of a conflict a merge resolved `b/<path>`, as git's header of such a
@@ -528,10 +759,10 @@ fn merge_sections(root: &Path, places: &Locations, commit: &str) -> Option<Merge
             continue;
         } else if line.starts_with("remerge CONFLICT") {
             conflict = true;
-        } else if let Some(path) = line.strip_prefix("+++ b/") {
-            sections.changed.insert(path.to_owned());
+        } else if let Some(path) = new_path(line) {
+            sections.changed.insert(path.clone());
             if conflict {
-                sections.conflicted.insert(path.to_owned());
+                sections.conflicted.insert(path);
             }
         } else if line.starts_with("@@") {
             in_hunk = true;
@@ -582,11 +813,11 @@ fn scanner_failure(scope: &Scope, message: String) -> SecretsError {
 fn run_scanner(
     root: &Path,
     places: &Locations,
+    folder: &ConfigurationFolder,
     scope: &Scope,
     merges: bool,
     limits: Limits,
 ) -> Result<Vec<Diagnostic>, SecretsError> {
-    let folder = ConfigurationFolder::create()?;
     let source = git_directory(root, places)?;
     let scan = Scan::new(scope, &folder.file, &folder.ignore, &source)?;
     let scan = if merges { scan.reading_merges() } else { scan };
@@ -596,6 +827,7 @@ fn run_scanner(
         .args(scan.args())
         .envs(scanner_places(places, &source))
         .current_dir(root);
+    unset_git_environment(&mut provider);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
@@ -627,6 +859,17 @@ fn run_scanner(
     // core's reader sees to it), and the scanner's stderr is not added.
     let findings = output::read(scan.output(), scan.provider(), status, &output.stdout)
         .map_err(|error| failure(error.to_string()))?;
+    // The scanner is run to print errors only (`--log-level=error`), and it prints an error of
+    // the git it runs (an object a partial clone cannot fetch, a repository git refuses) and then
+    // ends as if the commits it could not read held nothing: so anything on stderr is a scan
+    // that did not finish, whatever its exit code.
+    if !output.stderr.is_empty() {
+        return Err(failure(
+            "printed an error (not repeated: it may hold what it read), so what it read is not \
+             known to be complete: run git on the scope (`git log -p`) to see what it cannot show"
+                .to_owned(),
+        ));
+    }
     Ok(findings.diagnostics)
 }
 
@@ -637,6 +880,10 @@ struct ConfigurationFolder {
     file: PathBuf,
     /// An empty ignore file: the scanner reads this one, not a repository's `.gitleaksignore`.
     ignore: PathBuf,
+    /// An empty order file: git shows the files of a diff in their own order.
+    order: PathBuf,
+    /// A graft file that does not exist: git reads no graft of the repository.
+    no_grafts: PathBuf,
 }
 
 impl ConfigurationFolder {
@@ -661,11 +908,14 @@ impl ConfigurationFolder {
         let this = Self {
             file: folder.join(CONFIGURATION_FILE),
             ignore: folder.join(IGNORE_FILE),
+            order: folder.join("order"),
+            no_grafts: folder.join("no-grafts"),
             folder,
         };
         let written = std::fs::File::create_new(&this.file)
             .and_then(|mut file| file.write_all(CONFIGURATION.as_bytes()))
-            .and_then(|()| std::fs::File::create_new(&this.ignore).map(drop));
+            .and_then(|()| std::fs::File::create_new(&this.ignore).map(drop))
+            .and_then(|()| std::fs::File::create_new(&this.order).map(drop));
         // On an error `this` is dropped and the folder is removed.
         written.map_err(fail)?;
         Ok(this)
@@ -698,3 +948,6 @@ fn style() -> Style {
         ascii: false,
     }
 }
+
+#[cfg(test)]
+mod tests;
