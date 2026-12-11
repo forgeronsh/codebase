@@ -1669,6 +1669,69 @@ fn attributes_of_the_clone_itself_are_refused_in_every_scope() {
 }
 
 #[test]
+fn a_big_file_threshold_does_not_make_a_file_binary() {
+    let repo = Repo::new("big-file");
+    let [base, added, _] = added_then_removed(&repo);
+    git_must(&repo.root, &["config", "core.bigFileThreshold", "10"]);
+    assert_commit_reported(&repo, &base, &added, &[], "core.bigFileThreshold");
+}
+
+#[test]
+fn attributes_of_the_clone_that_are_not_utf_8_are_refused_too() {
+    let repo = Repo::new("info-attributes-bytes");
+    let [base, ..] = added_then_removed(&repo);
+    let info = repo.root.join(".git").join("info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("attributes"), b"# \xff\n* -diff\n").unwrap();
+    let range = format!("{base}..HEAD");
+    for args in [&["--history"][..], &["--range", &range][..]] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
+        assert!(
+            run.stderr.contains("attributes"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn a_git_trace_of_the_caller_is_not_taken_for_an_error_of_the_scanner() {
+    let repo = Repo::new("trace");
+    let [base, added, _] = added_then_removed(&repo);
+    for name in [
+        "GIT_TRACE",
+        "GIT_TRACE2",
+        "GIT_TRACE_SETUP",
+        "GIT_TRACE_PERFORMANCE",
+    ] {
+        assert_commit_reported(&repo, &base, &added, &[(name, "1")], name);
+    }
+}
+
+#[test]
+fn a_bare_repository_is_named_as_such() {
+    let repo = Repo::new("bare-source");
+    added_then_removed(&repo);
+    let bare = repo.root.parent().unwrap().join("bare.git");
+    git_must(
+        &repo.root,
+        &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+    );
+    for args in [&["--history"][..], &["--staged"][..]] {
+        let mut command = repo.command(args);
+        command.current_dir(&bare);
+        let run = Run::from(command.output().unwrap());
+        assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
+        assert!(
+            run.stderr.contains("bare repository"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
 fn a_replace_ref_or_a_graft_hides_no_commit() {
     let repo = Repo::new("replace");
     let [base, added, removed] = added_then_removed(&repo);
