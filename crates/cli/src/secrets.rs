@@ -23,7 +23,11 @@
 //! no result, stdout is empty and the error is on stderr, even with `--json`.
 //!
 //! The index is the one git gives the process: inside a git hook, the environment names the
-//! index the commit will take, which is the one to scan.
+//! index the commit will take, which is the one to scan. Git gives it as a path relative to the
+//! work tree at a plain `git commit` (`GIT_INDEX_FILE=.git/index`), and the scanner runs git in
+//! the git directory, where that path leads nowhere: the index would be read as empty and the
+//! scan would end with "no findings". So the variables that locate the repository are made
+//! absolute, from the folder the command started in, before any program is run with them.
 
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
@@ -39,6 +43,7 @@ use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, St
 use codebase_core::output::{self, Status};
 use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, CommitId, IGNORE_FILE, Scan, Scope};
 
+use crate::repository::GIT_LOCATION;
 use crate::runner::{self, RunError};
 
 /// The exit code when Codebase could not give a result.
@@ -112,6 +117,39 @@ enum SecretsError {
     Json(String),
 }
 
+/// The variables that locate the repository or its index, as the environment has them, each
+/// made absolute from `start`, the folder the command started in: where git was started with a
+/// relative path, every program run in another folder would otherwise look in the wrong place.
+type Locations = Vec<(&'static str, PathBuf)>;
+
+fn locations(start: &Path) -> Locations {
+    GIT_LOCATION
+        .into_iter()
+        .filter_map(|name| {
+            let value = std::env::var_os(name)?;
+            Some((name, start.join(value)))
+        })
+        .collect()
+}
+
+/// Where the repository is, for the scanner. It runs git in the git directory `source` (so that no
+/// `.gitleaksignore` of the work tree is read), with the pathspec `.`: once git knows a work tree,
+/// that pathspec is the git directory's place in it and holds no staged file, and the diff is
+/// empty. So the work tree git is told is the git directory itself, which makes `.` the whole
+/// index, whatever the caller's `GIT_WORK_TREE`, `core.worktree` or `git --work-tree` say (an
+/// environment variable wins over the configuration). The git directory is named too, and the
+/// index and the other variables stay as the caller gave them, absolute.
+fn scanner_places<'a>(
+    places: &'a Locations,
+    source: &'a Path,
+) -> impl Iterator<Item = (&'a str, &'a Path)> {
+    places
+        .iter()
+        .filter(|(name, _)| !matches!(*name, "GIT_DIR" | "GIT_WORK_TREE"))
+        .map(|(name, path)| (*name, path.as_path()))
+        .chain([("GIT_DIR", source), ("GIT_WORK_TREE", source)])
+}
+
 /// Runs `codebase secrets` with the arguments after `secrets`.
 pub fn run(args: &[String]) -> ExitCode {
     match secrets(args) {
@@ -127,33 +165,34 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
     let (request, json) = parse(args)?;
     let started = Instant::now();
     let start = std::env::current_dir().map_err(SecretsError::CurrentDir)?;
-    let root = toplevel(&start)?;
+    let places = locations(&start);
+    let root = toplevel(&start, &places)?;
     let limits = limits(&root)?;
     let mut files_checked = None;
     let diagnostics = match request {
         Request::Staged => {
-            let staged = staged_files(&root)?;
+            let staged = staged_files(&root, &places)?;
             files_checked = Some(u32::try_from(staged.len()).unwrap_or(u32::MAX));
             if staged.is_empty() {
                 // Nothing to look at: the scanner is not run.
                 Vec::new()
             } else {
-                let found = run_scanner(&root, &Scope::Staged, false, limits)?;
+                let found = run_scanner(&root, &places, &Scope::Staged, false, limits)?;
                 codebase_secrets::normalise(found, &staged)
                     .map_err(|mismatch| scanner_failure(&Scope::Staged, mismatch.to_string()))?
             }
         }
         Request::Range { base, head } => {
-            let base = resolve(&root, &base)?;
-            let head = resolve(&root, &head)?;
+            let base = resolve(&root, &places, &base)?;
+            let head = resolve(&root, &places, &head)?;
             let range = format!("{}..{}", base.as_str(), head.as_str());
-            commits_scan(&root, Scope::Range { base, head }, &range, limits)?
+            commits_scan(&root, &places, Scope::Range { base, head }, &range, limits)?
         }
         Request::History => {
-            if is_shallow(&root) {
+            if is_shallow(&root, &places) {
                 return Err(SecretsError::Shallow);
             }
-            commits_scan(&root, Scope::History, "--all", limits)?
+            commits_scan(&root, &places, Scope::History, "--all", limits)?
         }
     };
     let mut report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
@@ -237,17 +276,22 @@ fn range(text: &str) -> Result<Request, SecretsError> {
     })
 }
 
-fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, SecretsError> {
+fn git_output(
+    root: &Path,
+    places: &Locations,
+    args: &[&str],
+) -> Result<std::process::Output, SecretsError> {
     Command::new("git")
         .args(GIT_NO_PROGRAM)
         .args(args)
+        .envs(places.iter().map(|(name, path)| (name, path)))
         .current_dir(root)
         .output()
         .map_err(|error| SecretsError::Git(format!("git cannot be run: {error}")))
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
-    let output = git_output(root, args)?;
+fn git(root: &Path, places: &Locations, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
+    let output = git_output(root, places, args)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(SecretsError::Git(
@@ -258,8 +302,8 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
 }
 
 /// The root of the repository `start` is in.
-fn toplevel(start: &Path) -> Result<PathBuf, SecretsError> {
-    let printed = git(start, &["rev-parse", "--show-toplevel"])?;
+fn toplevel(start: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
+    let printed = git(start, places, &["rev-parse", "--show-toplevel"])?;
     let text = String::from_utf8_lossy(&printed);
     let line = text.trim_end_matches(['\n', '\r']);
     if line.is_empty() {
@@ -272,8 +316,8 @@ fn toplevel(start: &Path) -> Result<PathBuf, SecretsError> {
 
 /// The git directory of the repository, absolute: the folder the scanner is told to scan, since
 /// it reads a `.gitleaksignore` in the folder it scans and a repository's is in the work tree.
-fn git_directory(root: &Path) -> Result<PathBuf, SecretsError> {
-    let printed = git(root, &["rev-parse", "--absolute-git-dir"])?;
+fn git_directory(root: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
+    let printed = git(root, places, &["rev-parse", "--absolute-git-dir"])?;
     let text = String::from_utf8_lossy(&printed);
     let line = text.trim_end_matches(['\n', '\r']);
     if line.is_empty() {
@@ -286,9 +330,10 @@ fn git_directory(root: &Path) -> Result<PathBuf, SecretsError> {
 
 /// The files staged for the next commit that still exist in the index, relative to the root with
 /// `/` between folders: what `git diff --cached` lists, without the files it deletes.
-fn staged_files(root: &Path) -> Result<Vec<String>, SecretsError> {
+fn staged_files(root: &Path, places: &Locations) -> Result<Vec<String>, SecretsError> {
     let printed = git(
         root,
+        places,
         &["diff", "--cached", "--name-only", "-z", "--diff-filter=d"],
     )?;
     let mut files: Vec<String> = printed
@@ -302,23 +347,24 @@ fn staged_files(root: &Path) -> Result<Vec<String>, SecretsError> {
 }
 
 /// Whether the repository is a shallow clone, which holds only part of its history.
-fn is_shallow(root: &Path) -> bool {
-    git(root, &["rev-parse", "--is-shallow-repository"])
+fn is_shallow(root: &Path, places: &Locations) -> bool {
+    git(root, places, &["rev-parse", "--is-shallow-repository"])
         .is_ok_and(|printed| printed.trim_ascii() == b"true")
 }
 
 /// The commit a revision names, by its full id. A revision that starts with `-` is an option to
 /// git, never a revision (no reference can start with one), so git is not asked.
-fn resolve(root: &Path, revision: &str) -> Result<CommitId, SecretsError> {
+fn resolve(root: &Path, places: &Locations, revision: &str) -> Result<CommitId, SecretsError> {
     let not_a_commit = || SecretsError::NotACommit {
         revision: revision.to_owned(),
-        shallow: is_shallow(root),
+        shallow: is_shallow(root, places),
     };
     if revision.starts_with('-') {
         return Err(not_a_commit());
     }
     let output = git_output(
         root,
+        places,
         &[
             "rev-parse",
             "--verify",
@@ -342,11 +388,12 @@ fn resolve(root: &Path, revision: &str) -> Result<CommitId, SecretsError> {
 /// holds one is read with what each merge changed against git's own automatic merge.
 fn commits_scan(
     root: &Path,
+    places: &Locations,
     scope: Scope,
     revisions: &str,
     limits: Limits,
 ) -> Result<Vec<Diagnostic>, SecretsError> {
-    let printed = git(root, &["rev-list", revisions])?;
+    let printed = git(root, places, &["rev-list", revisions])?;
     let commits: HashSet<String> = String::from_utf8_lossy(&printed)
         .lines()
         .map(str::to_owned)
@@ -355,30 +402,39 @@ fn commits_scan(
         // Nothing to look at: the scanner is not run.
         return Ok(Vec::new());
     }
-    if is_shallow(root) && holds_shallow_edge(root, &commits)? {
+    if is_shallow(root, places) && holds_shallow_edge(root, places, &commits)? {
         return Err(SecretsError::ShallowRange);
     }
-    let merges: HashSet<String> =
-        String::from_utf8_lossy(&git(root, &["rev-list", "--min-parents=2", revisions])?)
-            .lines()
-            .map(str::to_owned)
-            .collect();
-    if !merges.is_empty() && git(root, &["log", "--remerge-diff", "-n", "0", "--all"]).is_err() {
+    let merges: HashSet<String> = String::from_utf8_lossy(&git(
+        root,
+        places,
+        &["rev-list", "--min-parents=2", revisions],
+    )?)
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    if !merges.is_empty()
+        && git(root, places, &["log", "--remerge-diff", "-n", "0", "--all"]).is_err()
+    {
         return Err(SecretsError::NoRemergeDiff);
     }
-    let found = run_scanner(root, &scope, !merges.is_empty(), limits)?;
+    let found = run_scanner(root, places, &scope, !merges.is_empty(), limits)?;
     let mut kept = codebase_secrets::normalise_commits(found, &commits)
         .map_err(|outside| scanner_failure(&scope, outside.to_string()))?;
     for finding in &mut kept {
-        name_the_file_of_a_merge(root, finding, &merges);
+        name_the_file_of_a_merge(root, places, finding, &merges);
     }
     Ok(kept)
 }
 
 /// Whether one of `commits` is on the edge of a shallow clone: git's `shallow` file lists the
 /// commits whose parents were cut off.
-fn holds_shallow_edge(root: &Path, commits: &HashSet<String>) -> Result<bool, SecretsError> {
-    let printed = git(root, &["rev-parse", "--git-path", "shallow"])?;
+fn holds_shallow_edge(
+    root: &Path,
+    places: &Locations,
+    commits: &HashSet<String>,
+) -> Result<bool, SecretsError> {
+    let printed = git(root, places, &["rev-parse", "--git-path", "shallow"])?;
     let text = String::from_utf8_lossy(&printed);
     let path = root.join(text.trim_end_matches(['\n', '\r']));
     let edge = std::fs::read_to_string(&path).map_err(|error| {
@@ -392,7 +448,12 @@ fn holds_shallow_edge(root: &Path, commits: &HashSet<String>) -> Result<bool, Se
 /// gitleaks names the file of a conflict a merge resolved `b/<path>`, as git's header of such a
 /// file confuses its reader. For a finding of a merge whose file is not in the merge but is
 /// without that prefix, the file is the one without it.
-fn name_the_file_of_a_merge(root: &Path, finding: &mut Diagnostic, merges: &HashSet<String>) {
+fn name_the_file_of_a_merge(
+    root: &Path,
+    places: &Locations,
+    finding: &mut Diagnostic,
+    merges: &HashSet<String>,
+) {
     let Some(commit) = codebase_secrets::commit_of(finding) else {
         return;
     };
@@ -404,8 +465,12 @@ fn name_the_file_of_a_merge(root: &Path, finding: &mut Diagnostic, merges: &Hash
         return;
     };
     let holds = |path: &str| {
-        git_output(root, &["cat-file", "-e", &format!("{commit}:{path}")])
-            .is_ok_and(|output| output.status.success())
+        git_output(
+            root,
+            places,
+            &["cat-file", "-e", &format!("{commit}:{path}")],
+        )
+        .is_ok_and(|output| output.status.success())
     };
     if let Some(stripped) = location.path.strip_prefix("b/").map(str::to_owned)
         && !holds(&location.path)
@@ -456,17 +521,21 @@ fn scanner_failure(scope: &Scope, message: String) -> SecretsError {
 /// not yet checked against the scope.
 fn run_scanner(
     root: &Path,
+    places: &Locations,
     scope: &Scope,
     merges: bool,
     limits: Limits,
 ) -> Result<Vec<Diagnostic>, SecretsError> {
     let folder = ConfigurationFolder::create()?;
-    let source = git_directory(root)?;
+    let source = git_directory(root, places)?;
     let scan = Scan::new(scope, &folder.file, &folder.ignore, &source)?;
     let scan = if merges { scan.reading_merges() } else { scan };
     let failure = |message: String| scanner_failure(scope, message);
     let mut provider = Command::new(scan.executable());
-    provider.args(scan.args()).current_dir(root);
+    provider
+        .args(scan.args())
+        .envs(scanner_places(places, &source))
+        .current_dir(root);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),

@@ -22,7 +22,7 @@ use codebase_core::project::{self, Project};
 
 /// The variables with which git finds a repository. A git hook that runs codebase may set
 /// them for another repository; git must find the root's own, as the search for `.git` did.
-const GIT_LOCATION: [&str; 5] = [
+pub(crate) const GIT_LOCATION: [&str; 5] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -37,7 +37,7 @@ const GIT_LOCATION: [&str; 5] = [
 /// config file and over the caller's `GIT_CONFIG_*` variables. The value is empty rather than
 /// `false`: git 2.35 and before read `false` as the path of a hook, and both 2.35 and 2.43
 /// read an empty value as off.
-const GIT_NO_PROGRAM: [&str; 3] = ["--no-pager", "-c", "core.fsmonitor="];
+pub(crate) const GIT_NO_PROGRAM: [&str; 3] = ["--no-pager", "-c", "core.fsmonitor="];
 
 /// A repository's configuration and adapters, read from its root.
 #[derive(Debug)]

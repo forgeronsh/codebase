@@ -233,16 +233,40 @@ fn a_commit_runs_codebases_step_then_the_existing_hook() {
 }
 
 #[test]
-fn a_commit_goes_through_with_the_real_binary_and_no_existing_hook() {
+fn a_commit_runs_the_real_binary_and_is_refused_when_commitlint_cannot_be_found() {
+    // The commit-msg step checks the message with commitlint, which this repository and the
+    // `PATH` below do not have, whatever the machine has: no verdict, so no commit (CB-90).
+    // The commits that go through with the stand-ins are in `commit_hooks.rs`.
     let root = TempDir::new();
     let work = repo(&root);
     let installed = codebase(&work, &["githooks", "install"]);
     assert!(installed.status.success(), "{}", stderr(&installed));
-    let output = git_output(
-        &work,
-        &["commit", "-q", "--allow-empty", "-m", "chore: second"],
+    // A `PATH` of wrappers: `codebase`, and the few system tools the dispatcher uses.
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(env!("CARGO_BIN_EXE_codebase"), bin.join("codebase")).unwrap();
+    for name in ["git", "head", "dirname", "cat"] {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|folder| folder.join(name))
+            .find(|candidate| candidate.is_file())
+            .unwrap();
+        write_file(
+            &bin.join(name),
+            format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()).as_bytes(),
+            0o755,
+        );
+    }
+    let output = clean(Command::new("git"), &work)
+        .env("PATH", &bin)
+        .args(["commit", "-q", "--allow-empty", "-m", "chore: second"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("no verdict on the commit message"),
+        "{}",
+        stderr(&output)
     );
-    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
@@ -615,17 +639,18 @@ fn outside_a_repository_the_commands_fail_with_a_message() {
 }
 
 #[test]
-fn the_step_of_a_hook_does_nothing_yet_and_only_the_two_hooks_exist() {
+fn the_step_of_a_hook_runs_its_check_and_only_the_two_hooks_exist() {
     let root = TempDir::new();
     let work = repo(&root);
+    // Nothing is staged, so there is nothing to scan and no scanner is needed.
     let run = codebase(&work, &["githooks", "run", "pre-commit"]);
-    assert!(run.status.success());
-    assert!(run.stdout.is_empty());
+    assert!(run.status.success(), "{}", stderr(&run));
+    // A message file that does not exist gives no verdict, which is a refusal.
     let msg = codebase(
         &work,
         &["githooks", "run", "commit-msg", ".git/COMMIT_EDITMSG"],
     );
-    assert!(msg.status.success());
+    assert_eq!(msg.status.code(), Some(2));
     let other = codebase(&work, &["githooks", "run", "pre-push"]);
     assert_eq!(other.status.code(), Some(2));
 }

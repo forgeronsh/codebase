@@ -1,0 +1,9 @@
+{
+  "name": "codebase-tools",
+  "private": true,
+  "description": "npm tools that Codebase runs: commitlint for `codebase commit-msg`, pinned at exact versions.",
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0"
+  }
+}
