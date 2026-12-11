@@ -86,8 +86,109 @@ pub enum Error {
 ///
 /// An [`Error`] whenever the output cannot be trusted as the whole report.
 pub fn read(status: Status, stdout: &[u8]) -> Result<Report, Error> {
-    let _ = (status, stdout);
-    Err(Error::Empty)
+    match status {
+        Status::Exited(0 | 1) => {}
+        Status::Exited(_) | Status::Killed => return Err(Error::Failed(status)),
+    }
+    let text = std::str::from_utf8(stdout).map_err(|error| Error::NotUtf8 {
+        offset: error.valid_up_to(),
+    })?;
+    if text.trim().is_empty() {
+        return Err(Error::Empty);
+    }
+    // serde_json refuses anything but white space after the document.
+    let document: Document =
+        serde_json::from_str(text).map_err(|error| Error::Malformed(error.to_string()))?;
+    let report = document.checked()?;
+    let errors = report
+        .results
+        .iter()
+        .map(|linted| linted.errors.len())
+        .sum::<usize>();
+    match (status, errors) {
+        (Status::Exited(0), 1..) => Err(Error::Contradiction(format!(
+            "it exited with 0, which says the message is valid, and the report holds {errors} \
+             error{}",
+            plural(errors)
+        ))),
+        (Status::Exited(1), 0) => Err(Error::Contradiction(
+            "it exited with 1, which says it found an error, and the report holds none".to_owned(),
+        )),
+        _ => Ok(report),
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+impl Document {
+    /// The report, once the document agrees with itself.
+    fn checked(self) -> Result<Report, Error> {
+        let contradiction = |what: String| Error::Contradiction(what);
+        let mut results = Vec::with_capacity(self.results.len());
+        let mut errors = 0;
+        let mut warnings = 0;
+        for (index, entry) in self.results.into_iter().enumerate() {
+            let number = index + 1;
+            errors += entry.errors.len();
+            warnings += entry.warnings.len();
+            if entry.valid != entry.errors.is_empty() {
+                return Err(contradiction(format!(
+                    "result {number} says it is {}valid and holds {} error{}",
+                    if entry.valid { "" } else { "in" },
+                    entry.errors.len(),
+                    plural(entry.errors.len())
+                )));
+            }
+            results.push(Linted {
+                input: entry.input,
+                errors: rules(number, "error", ERROR_LEVEL, entry.errors)?,
+                warnings: rules(number, "warning", WARNING_LEVEL, entry.warnings)?,
+            });
+        }
+        if self.error_count != errors || self.warning_count != warnings {
+            return Err(contradiction(format!(
+                "it counts {} errors and {} warnings, and lists {errors} and {warnings}",
+                self.error_count, self.warning_count
+            )));
+        }
+        if self.valid != (errors == 0) {
+            return Err(contradiction(format!(
+                "it says it is {}valid and lists {errors} error{}",
+                if self.valid { "" } else { "in" },
+                plural(errors)
+            )));
+        }
+        Ok(Report { results })
+    }
+}
+
+/// The level commitlint gives a rule that fails.
+const ERROR_LEVEL: u8 = 2;
+
+/// The level commitlint gives a rule that only warns.
+const WARNING_LEVEL: u8 = 1;
+
+/// The rules of one list of a result, each of the level its list has and failing.
+fn rules(number: usize, list: &str, level: u8, problems: Vec<Problem>) -> Result<Vec<Rule>, Error> {
+    problems
+        .into_iter()
+        .map(|problem| {
+            if problem.level != level || problem.valid {
+                return Err(Error::Contradiction(format!(
+                    "result {number} lists `{}` as an {list} with level {} and {}",
+                    problem.name,
+                    problem.level,
+                    if problem.valid { "valid" } else { "not valid" }
+                )));
+            }
+            Ok(Rule {
+                name: problem.name,
+                message: problem.message,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]

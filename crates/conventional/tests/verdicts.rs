@@ -279,7 +279,8 @@ fn a_recorded_output_cut_anywhere_is_never_a_verdict() {
         let status = Status::Exited(i32::try_from(run["exit"].as_i64().unwrap()).unwrap());
         // Every cut for the hand cases, every seventh for the rest.
         let step = if index < 45 { 1 } else { 7 };
-        for cut in (0..stdout.len()).step_by(step) {
+        // A cut that leaves the whole document, and only drops the line end, is not a cut.
+        for cut in (0..stdout.trim_end().len()).step_by(step) {
             let Some(prefix) = stdout.get(..cut) else {
                 continue;
             };

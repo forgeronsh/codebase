@@ -44,8 +44,18 @@ pub const FORMATTER: &str = include_str!("../commitlint/formatter.mjs");
 /// option with `=`, so that a path that starts with `-` is never taken for an option.
 #[must_use]
 pub fn arguments(config: &Path, formatter: &Path, message: &Path) -> Vec<OsString> {
-    let _ = (config, formatter, message);
-    Vec::new()
+    [
+        ("--config=", config),
+        ("--format=", formatter),
+        ("--edit=", message),
+    ]
+    .into_iter()
+    .map(|(option, path)| {
+        let mut argument = OsString::from(option);
+        argument.push(path);
+        argument
+    })
+    .collect()
 }
 
 /// How serious a finding is.
@@ -107,8 +117,41 @@ pub enum NoVerdict {
 ///
 /// [`NoVerdict`] whenever there is no verdict to give.
 pub fn verdict(status: Status, stdout: &[u8]) -> Result<Verdict, NoVerdict> {
-    let _ = (status, stdout);
-    Err(NoVerdict::NothingLinted)
+    let report = commitlint::read(status, stdout).map_err(NoVerdict::Output)?;
+    let count = report.results.len();
+    let mut results = report.results.into_iter();
+    let (Some(linted), None) = (results.next(), results.next()) else {
+        return Err(if count == 0 {
+            NoVerdict::NothingLinted
+        } else {
+            NoVerdict::TooMany(count)
+        });
+    };
+    let finding = |level: Level| {
+        move |rule: commitlint::Rule| Finding {
+            level,
+            rule: rule.name,
+            message: rule.message,
+        }
+    };
+    let mut findings: Vec<Finding> = linted
+        .errors
+        .into_iter()
+        .map(finding(Level::Error))
+        .collect();
+    let warnings: Vec<Finding> = linted
+        .warnings
+        .into_iter()
+        .map(finding(Level::Warning))
+        .collect();
+    if findings.is_empty() {
+        return Ok(Verdict::Accepted { warnings });
+    }
+    findings.extend(warnings);
+    Ok(Verdict::Refused {
+        findings,
+        message: linted.input,
+    })
 }
 
 impl Verdict {
@@ -122,8 +165,70 @@ impl Verdict {
     /// message they are about, on lines of their own. Nothing when there is nothing to say.
     #[must_use]
     pub fn report(&self) -> String {
-        String::new()
+        match self {
+            Self::Accepted { warnings } if warnings.is_empty() => String::new(),
+            Self::Accepted { warnings } => {
+                let mut text = format!(
+                    "codebase: commit message accepted by commitlint ({})\n",
+                    count(warnings.len(), "warning")
+                );
+                push_findings(&mut text, warnings);
+                text
+            }
+            Self::Refused { findings, message } => {
+                let errors = findings
+                    .iter()
+                    .filter(|finding| finding.level == Level::Error)
+                    .count();
+                let mut text = format!(
+                    "codebase: commit message refused by commitlint ({})\n",
+                    count(errors, "error")
+                );
+                push_findings(&mut text, findings);
+                text.push_str("the message:\n");
+                for line in message.lines() {
+                    text.push_str("  ");
+                    text.push_str(&neutral(line));
+                    text.push('\n');
+                }
+                text
+            }
+        }
     }
+}
+
+/// `1 error`, `2 errors`.
+fn count(number: usize, noun: &str) -> String {
+    format!("{number} {noun}{}", if number == 1 { "" } else { "s" })
+}
+
+fn push_findings(text: &mut String, findings: &[Finding]) {
+    for finding in findings {
+        let level = match finding.level {
+            Level::Error => "error",
+            Level::Warning => "warning",
+        };
+        text.push_str(&format!(
+            "  {level} {}: {}\n",
+            neutral(&finding.rule),
+            neutral(&finding.message)
+        ));
+    }
+}
+
+/// `text` with every control character replaced, so that nothing commitlint printed, and nothing
+/// of the message, can drive the terminal. A line of the text is one line of the report: a
+/// message of several lines is shown line by line by the caller.
+fn neutral(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                '\u{fffd}'
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

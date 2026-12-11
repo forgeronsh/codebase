@@ -341,6 +341,7 @@ fn commitlint_not_found_is_no_result_and_never_an_acceptance() {
 fn commitlint_that_cannot_be_started_is_no_result() {
     let repo = Repo::new("not-started");
     let program = repo.root.join("node_modules/.bin/commitlint");
+    fs::remove_file(&program).unwrap();
     fs::write(&program, "#!/bin/sh\n").unwrap();
     // A file that is no program: no execute bit.
     let file = repo.message(b"feat: add parser\n");
@@ -363,7 +364,7 @@ fn a_message_file_that_cannot_be_read_is_no_result() {
 fn a_message_that_is_not_utf_8_is_no_result_and_commitlint_never_sees_it() {
     let repo = Repo::new("not-utf-8");
     repo.replays("valid");
-    let file = repo.message(b"feat: caf\xe9 \xff\n");
+    let file = repo.message(b"feat: ab\xe9 \xff\n");
     assert_no_result(&repo.commit_msg(&file), "not UTF-8");
     assert!(!repo.ran(), "commitlint ran on a message that is not text");
 }
@@ -374,7 +375,7 @@ fn an_empty_message_is_no_result_because_commitlint_lints_nothing_and_says_so_wi
     repo.replays("nothing");
     let file = repo.message(b"");
     // commitlint 21.3.0 exits with 0 and a report with no result for it.
-    assert_eq!(repo.seen_exit_of_replay(), "0");
+    assert_eq!(repo.seen_exit_of_replay().trim(), "0");
     assert_no_result(&repo.commit_msg(&file), "empty");
 }
 
