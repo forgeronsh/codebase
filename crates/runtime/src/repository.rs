@@ -284,8 +284,8 @@ pub(crate) fn git(root: &Path) -> Command {
     git
 }
 
-/// The files git has in its index that differ from the last commit (added, copied, modified,
-/// type changed), relative to `root` with `/` between folders; the files of the index that the
+/// The regular files git has in its index that differ from the last commit (added, copied,
+/// modified, type changed), relative to `root` with `/` between folders; the files of the index that the
 /// commit already has, and the files it would delete, are not in it. A path that is not UTF-8
 /// has each invalid byte replaced, as [`list`] reports it.
 ///
@@ -297,14 +297,29 @@ pub fn staged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
     git.args([
         "diff",
         "--cached",
-        "--name-only",
+        "--raw",
         "-z",
         "--relative",
         "--no-renames",
         "--no-ext-diff",
         "--diff-filter=ACMRT",
     ]);
-    paths(root, git)
+    let output = run(root, git)?;
+    // `:<old mode> <new mode> <old id> <new id> <status>` NUL path NUL, per file. Only an entry
+    // that is a regular file in the index is a staged file: a staged link or submodule has no
+    // content to run on, and whatever the working tree holds at its path is not what is staged.
+    let mut records = output.split(|byte| *byte == 0);
+    let mut found = BTreeSet::new();
+    while let (Some(header), Some(path)) = (records.next(), records.next()) {
+        let regular = header
+            .split(|byte| *byte == b' ')
+            .nth(1)
+            .is_some_and(|mode| mode == b"100644" || mode == b"100755");
+        if regular {
+            found.insert(lossy(path));
+        }
+    }
+    Ok(found)
 }
 
 /// The files whose working-tree copy differs from what git has in its index, relative to `root`
@@ -324,11 +339,11 @@ pub fn unstaged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
         "--no-renames",
         "--no-ext-diff",
     ]);
-    paths(root, git)
+    Ok(paths(&run(root, git)?))
 }
 
-/// The paths a git command printed with `-z`.
-fn paths(root: &Path, mut git: Command) -> Result<BTreeSet<String>, LoadError> {
+/// What a git command printed on stdout.
+fn run(root: &Path, mut git: Command) -> Result<Vec<u8>, LoadError> {
     let git_error = |message: String| LoadError::Git {
         root: root.to_owned(),
         message,
@@ -342,12 +357,16 @@ fn paths(root: &Path, mut git: Command) -> Result<BTreeSet<String>, LoadError> {
             stderr.lines().next().unwrap_or("git failed").to_owned(),
         ));
     }
-    Ok(output
-        .stdout
+    Ok(output.stdout)
+}
+
+/// The paths of a `-z` output.
+fn paths(output: &[u8]) -> BTreeSet<String> {
+    output
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
         .map(lossy)
-        .collect())
+        .collect()
 }
 
 /// What [`list`] gives, narrowed to the files that are staged: the staged scope of a run. The

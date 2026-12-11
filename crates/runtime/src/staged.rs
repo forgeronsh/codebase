@@ -405,6 +405,16 @@ fn copy(from: &Path, to: &Path) -> Result<(), StagedError> {
     if let Some(parent) = to.parent() {
         create_dir(parent)?;
     }
+    // The selection holds regular files only, but the working tree can change under a run: a
+    // copy never follows a link, at either end, so it never writes where it was not pointed.
+    for end in [from, to] {
+        if fs::symlink_metadata(end).is_ok_and(|meta| meta.is_symlink()) {
+            return Err(StagedError::Io {
+                what: format!("{} cannot be copied to {}", from.display(), to.display()),
+                source: io::Error::other(format!("{} is a link", end.display())),
+            });
+        }
+    }
     fs::copy(from, to).map_err(|source| StagedError::Io {
         what: format!("{} cannot be copied to {}", from.display(), to.display()),
         source,

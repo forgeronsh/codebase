@@ -70,7 +70,7 @@ A fix that does not end with exit code 0 is recorded in the result as a failed p
 
 ### Only the staged files
 
-`codebase format --staged --check` and `codebase format --staged --fix` run on the files staged in git's index, among those git does not ignore, and on nothing else: a hook that formats what is about to be committed does not touch the rest of the repository. With nothing staged the run exits `0` and starts no provider. Like `--fix`, it refuses with exit code `2`, before anything is set aside, an adapter whose scope is `workspace`: it would read what is not staged too.
+`codebase format --staged --check` and `codebase format --staged --fix` run on the files staged in git's index, among those git does not ignore, and on nothing else: a hook that formats what is about to be committed does not touch the rest of the repository. With nothing staged the run exits `0` and starts no provider. Like `--fix`, it refuses with exit code `2`, before anything is set aside, an adapter whose scope is `workspace`: it would read what is not staged too. A staged symbolic link or submodule is not a file to run on and is left out, whatever the working tree holds at that path.
 
 A file can be staged and also have changes that are not. The run is then about what the commit will hold, as with pre-commit and lint-staged: Codebase sets the unstaged part aside (it copies the working-tree file into `codebase-staged/worktree/` in git's directory and has git write the staged content over it), runs on the staged content, and puts the unstaged part back:
 
