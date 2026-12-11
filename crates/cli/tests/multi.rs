@@ -375,7 +375,7 @@ impl Repo {
             self.root.join(".codebase/adapters/json-missing.toml"),
             "name = \"json-missing\"\nprovider = \"standin-missing\"\n\
              executable = \"standin_does_not_exist\"\n\n[intentions.lint]\n\
-             output = \"lines\"\ncapabilities = [\"check\", \"position\", \"rule\"]\n\
+             output = \"codebase-lines\"\ncapabilities = [\"check\", \"position\", \"rule\"]\n\
              check = [\"--check\", \"--workspace\"]\nlanguages = [\"json\"]\n",
         )
         .unwrap();

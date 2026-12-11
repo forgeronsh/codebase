@@ -75,8 +75,8 @@ fn malformed(format: OutputFormat, stdout: &str) -> String {
 #[test]
 fn both_formats_map_to_the_same_diagnostics() {
     for (format, stdout) in [
-        (OutputFormat::Json, JSON_FINDINGS),
-        (OutputFormat::Lines, LINES_FINDINGS),
+        (OutputFormat::CodebaseJson, JSON_FINDINGS),
+        (OutputFormat::CodebaseLines, LINES_FINDINGS),
     ] {
         let findings = ok(format, Status::Exited(1), stdout);
         assert_eq!(findings.diagnostics, expected_findings(), "{format}");
@@ -87,8 +87,8 @@ fn both_formats_map_to_the_same_diagnostics() {
 #[test]
 fn a_clean_output_reads_as_no_finding() {
     for (format, stdout) in [
-        (OutputFormat::Json, JSON_CLEAN),
-        (OutputFormat::Lines, LINES_CLEAN),
+        (OutputFormat::CodebaseJson, JSON_CLEAN),
+        (OutputFormat::CodebaseLines, LINES_CLEAN),
     ] {
         let findings = ok(format, Status::Exited(0), stdout);
         assert!(findings.diagnostics.is_empty(), "{format}");
@@ -99,7 +99,7 @@ fn a_clean_output_reads_as_no_finding() {
 #[test]
 fn windows_line_endings_read_the_same() {
     let findings = ok(
-        OutputFormat::Lines,
+        OutputFormat::CodebaseLines,
         Status::Exited(1),
         &LINES_FINDINGS.replace('\n', "\r\n"),
     );
@@ -108,7 +108,11 @@ fn windows_line_endings_read_the_same() {
 
 #[test]
 fn empty_output_is_never_clean_whatever_the_exit_code() {
-    for format in [OutputFormat::Json, OutputFormat::Lines, OutputFormat::Sarif] {
+    for format in [
+        OutputFormat::CodebaseJson,
+        OutputFormat::CodebaseLines,
+        OutputFormat::Sarif,
+    ] {
         for stdout in ["", "\n", "  \r\n\t "] {
             for status in [Status::Exited(0), Status::Exited(1)] {
                 let error = refused(format, status, stdout.as_bytes());
@@ -126,17 +130,17 @@ fn empty_output_is_never_clean_whatever_the_exit_code() {
 #[test]
 fn every_truncation_is_refused() {
     for (format, complete) in [
-        (OutputFormat::Json, JSON_FINDINGS),
-        (OutputFormat::Json, JSON_CLEAN),
-        (OutputFormat::Lines, LINES_FINDINGS),
-        (OutputFormat::Lines, LINES_CLEAN),
+        (OutputFormat::CodebaseJson, JSON_FINDINGS),
+        (OutputFormat::CodebaseJson, JSON_CLEAN),
+        (OutputFormat::CodebaseLines, LINES_FINDINGS),
+        (OutputFormat::CodebaseLines, LINES_CLEAN),
     ] {
         for cut in 0..complete.len() {
             let Some(prefix) = complete.get(..cut) else {
                 continue;
             };
             let lost = complete.get(cut..).unwrap_or_default();
-            if format == OutputFormat::Json && lost.trim().is_empty() {
+            if format == OutputFormat::CodebaseJson && lost.trim().is_empty() {
                 continue;
             }
             for status in [Status::Exited(0), Status::Exited(1)] {
@@ -156,8 +160,8 @@ fn a_provider_that_did_not_end_normally_is_never_read() {
         Status::Exited(101),
     ] {
         for (format, stdout) in [
-            (OutputFormat::Json, JSON_CLEAN),
-            (OutputFormat::Lines, LINES_CLEAN),
+            (OutputFormat::CodebaseJson, JSON_CLEAN),
+            (OutputFormat::CodebaseLines, LINES_CLEAN),
         ] {
             let error = refused(format, status, stdout.as_bytes());
             assert_eq!(error, OutputError::Failed(status), "{format}");
@@ -168,8 +172,8 @@ fn a_provider_that_did_not_end_normally_is_never_read() {
 #[test]
 fn exit_code_one_without_a_finding_is_refused() {
     for (format, stdout) in [
-        (OutputFormat::Json, JSON_CLEAN),
-        (OutputFormat::Lines, LINES_CLEAN),
+        (OutputFormat::CodebaseJson, JSON_CLEAN),
+        (OutputFormat::CodebaseLines, LINES_CLEAN),
     ] {
         let error = refused(format, Status::Exited(1), stdout.as_bytes());
         assert_eq!(error, OutputError::FindingsMissing, "{format}");
@@ -178,7 +182,11 @@ fn exit_code_one_without_a_finding_is_refused() {
 
 #[test]
 fn findings_with_exit_code_zero_are_still_findings() {
-    let findings = ok(OutputFormat::Lines, Status::Exited(0), LINES_FINDINGS);
+    let findings = ok(
+        OutputFormat::CodebaseLines,
+        Status::Exited(0),
+        LINES_FINDINGS,
+    );
     assert_eq!(findings.diagnostics, expected_findings());
 }
 
@@ -186,7 +194,7 @@ fn findings_with_exit_code_zero_are_still_findings() {
 fn output_that_is_not_utf8_is_refused() {
     let mut stdout = LINES_CLEAN.as_bytes().to_vec();
     stdout.insert(2, 0xff);
-    let error = refused(OutputFormat::Lines, Status::Exited(0), &stdout);
+    let error = refused(OutputFormat::CodebaseLines, Status::Exited(0), &stdout);
     assert_eq!(error, OutputError::NotUtf8 { offset: 2 });
 }
 
@@ -198,7 +206,7 @@ fn json_with_anything_after_the_document_is_refused() {
         format!("{JSON_CLEAN}done\n"),
         format!("warning: slow disk\n{JSON_CLEAN}"),
     ] {
-        malformed(OutputFormat::Json, &stdout);
+        malformed(OutputFormat::CodebaseJson, &stdout);
     }
 }
 
@@ -216,7 +224,7 @@ fn json_of_another_shape_is_refused() {
         r#"{"filesChecked": 3, "results": [{"file": "a.txt", "line": 1, "column": 1, "severity": 2, "ruleId": "r"}]}"#,
         r#"{"filesChecked": 3, "results": [{"file": "a.txt", "line": 1, "column": 1, "severity": 2, "ruleId": "r", "message": "m", "extra": 1}]}"#,
     ] {
-        malformed(OutputFormat::Json, stdout);
+        malformed(OutputFormat::CodebaseJson, stdout);
     }
 }
 
@@ -247,7 +255,7 @@ fn lines_out_of_their_grammar_are_refused() {
             "line 1",
         ),
     ] {
-        let reason = malformed(OutputFormat::Lines, stdout);
+        let reason = malformed(OutputFormat::CodebaseLines, stdout);
         assert!(reason.contains(says), "{stdout:?}: {reason}");
     }
 }
@@ -258,14 +266,14 @@ fn lines_out_of_their_grammar_are_refused() {
 fn a_message_that_forges_a_clean_end_is_refused() {
     let stdout = "finding\ta.txt\t1\t1\t-\terror\tr\tbad\nchecked\t3\t0\n\
                   finding\tb.txt\t1\t1\t-\terror\tr\tm\nchecked\t3\t2\n";
-    malformed(OutputFormat::Lines, stdout);
+    malformed(OutputFormat::CodebaseLines, stdout);
 }
 
 #[test]
 fn text_inside_a_message_stays_data() {
     let stdout = "finding\ta.txt\t1\t1\t-\terror\tr\t\u{1b}[2J checked\t3\t0 \"}]}\n\
                   checked\t3\t1\n";
-    let findings = ok(OutputFormat::Lines, Status::Exited(1), stdout);
+    let findings = ok(OutputFormat::CodebaseLines, Status::Exited(1), stdout);
     let messages: Vec<&str> = findings
         .diagnostics
         .iter()
@@ -284,14 +292,17 @@ fn impossible_positions_are_refused() {
         "finding\ta.txt\t-1\t1\t-\terror\tr\tm",
         "finding\ta.txt\t99999999999\t1\t-\terror\tr\tm",
     ] {
-        malformed(OutputFormat::Lines, &format!("{record}\nchecked\t1\t1\n"));
+        malformed(
+            OutputFormat::CodebaseLines,
+            &format!("{record}\nchecked\t1\t1\n"),
+        );
     }
     for result in [
         r#"{"file": "a.txt", "line": 0, "column": 1, "severity": 2, "ruleId": "r", "message": "m"}"#,
         r#"{"file": "a.txt", "line": 1, "column": 3, "endColumn": 3, "severity": 2, "ruleId": "r", "message": "m"}"#,
     ] {
         malformed(
-            OutputFormat::Json,
+            OutputFormat::CodebaseJson,
             &format!(r#"{{"filesChecked": 1, "results": [{result}]}}"#),
         );
     }
@@ -312,7 +323,7 @@ fn paths_outside_the_root_are_refused() {
         "a\0b.txt",
     ] {
         let reason = malformed(
-            OutputFormat::Lines,
+            OutputFormat::CodebaseLines,
             &format!("finding\t{path}\t1\t1\t-\terror\tr\tm\nchecked\t1\t1\n"),
         );
         assert!(reason.contains("path"), "{path:?}: {reason}");
@@ -326,11 +337,14 @@ fn unknown_severities_and_blank_rules_are_refused() {
         "finding\ta.txt\t1\t1\t-\terror\t \tm",
         "finding\ta.txt\t1\t1\t-\terror\t\tm",
     ] {
-        malformed(OutputFormat::Lines, &format!("{record}\nchecked\t1\t1\n"));
+        malformed(
+            OutputFormat::CodebaseLines,
+            &format!("{record}\nchecked\t1\t1\n"),
+        );
     }
     for severity in [0, 3, -2] {
         malformed(
-            OutputFormat::Json,
+            OutputFormat::CodebaseJson,
             &format!(
                 r#"{{"filesChecked": 1, "results": [{{"file": "a.txt", "line": 1, "column": 1, "severity": {severity}, "ruleId": "r", "message": "m"}}]}}"#
             ),
@@ -370,13 +384,13 @@ fn errors_say_what_the_provider_did() {
         "was stopped by a signal: only 0 (nothing found) and 1 (findings) mean it ran to the end"
     );
     assert!(
-        refused(OutputFormat::Json, Status::Exited(0), b"")
+        refused(OutputFormat::CodebaseJson, Status::Exited(0), b"")
             .to_string()
             .contains("printed nothing")
     );
-    let reason = refused(OutputFormat::Lines, Status::Exited(0), b"oops\n").to_string();
+    let reason = refused(OutputFormat::CodebaseLines, Status::Exited(0), b"oops\n").to_string();
     assert!(
-        reason.starts_with("printed lines output that cannot be read:"),
+        reason.starts_with("printed codebase-lines output that cannot be read:"),
         "{reason}"
     );
 }
@@ -535,4 +549,414 @@ fn impossible_sarif_regions_are_refused() {
         Status::Exited(1),
         &sarif_log(None, Some(&result)),
     );
+}
+
+/// What `cargo clippy --all-targets --message-format=json` printed, captured with clippy 0.1.93
+/// (rust 1.93.0, the toolchain of this repository) on a crate with a library and a binary: the
+/// library's `clippy::needless_return` and the binary's `unused_variables`, a rustc lint without
+/// the `clippy::` prefix. Cargo checks each of the two crates twice (as itself and as a test
+/// target) and replays its messages each time, so each finding is printed twice.
+const CLIPPY: &str = include_str!("../../tests/fixtures/cargo-json/clippy-0.1.93.jsonl");
+
+fn cargo_ok(status: Status, stdout: &str) -> Findings {
+    ok(OutputFormat::CargoJson, status, stdout)
+}
+
+fn cargo_malformed(stdout: &str) -> String {
+    malformed(OutputFormat::CargoJson, stdout)
+}
+
+/// One `compiler-message` record, as cargo prints it, with the keys the reader needs.
+fn cargo_message(level: &str, code: Option<&str>, spans: &[serde_json::Value]) -> String {
+    serde_json::json!({
+        "reason": "compiler-message",
+        "package_id": "path+file:///work/demo#0.1.0",
+        "message": {
+            "level": level,
+            "message": "something is off",
+            "code": code.map(|code| serde_json::json!({"code": code, "explanation": null})),
+            "spans": spans,
+            "children": [],
+            "rendered": "ignored",
+        },
+    })
+    .to_string()
+}
+
+fn cargo_span(
+    file: &str,
+    (line, column): (u32, u32),
+    (end_line, end_column): (u32, u32),
+) -> serde_json::Value {
+    serde_json::json!({
+        "file_name": file,
+        "is_primary": true,
+        "line_start": line,
+        "column_start": column,
+        "line_end": end_line,
+        "column_end": end_column,
+    })
+}
+
+const CARGO_FINISHED: &str = "{\"reason\":\"build-finished\",\"success\":true}";
+
+fn cargo_output(records: &[String]) -> String {
+    let mut text = records.join("\n");
+    text.push('\n');
+    text.push_str(CARGO_FINISHED);
+    text.push('\n');
+    text
+}
+
+fn one_cargo_finding(level: &str, code: Option<&str>, span: serde_json::Value) -> Findings {
+    cargo_ok(
+        Status::Exited(1),
+        &cargo_output(&[cargo_message(level, code, &[span])]),
+    )
+}
+
+#[test]
+fn a_captured_clippy_output_reads_each_finding_once() {
+    let findings = cargo_ok(Status::Exited(0), CLIPPY);
+    assert_eq!(
+        findings.diagnostics,
+        vec![
+            Diagnostic::new(
+                PROVIDER,
+                "clippy::needless_return",
+                Severity::Warning,
+                "unneeded `return` statement",
+            )
+            .at(Location::file("src/lib.rs").region(Region::line(n(2)).columns(n(5), n(17)))),
+            Diagnostic::new(
+                PROVIDER,
+                "unused_variables",
+                Severity::Warning,
+                "unused variable: `unused`",
+            )
+            .at(Location::file("src/main.rs").region(Region::line(n(2)).columns(n(9), n(15)))),
+        ]
+    );
+    assert_eq!(findings.files_checked, 0);
+}
+
+#[test]
+fn cargo_replays_are_one_finding_but_distinct_findings_stay() {
+    let message = cargo_message(
+        "warning",
+        Some("clippy::needless_return"),
+        &[cargo_span("src/lib.rs", (2, 5), (2, 17))],
+    );
+    let other_line = cargo_message(
+        "warning",
+        Some("clippy::needless_return"),
+        &[cargo_span("src/lib.rs", (9, 5), (9, 17))],
+    );
+    let other_rule = cargo_message(
+        "warning",
+        Some("clippy::needless_range_loop"),
+        &[cargo_span("src/lib.rs", (2, 5), (2, 17))],
+    );
+    let replayed = cargo_output(&[
+        message.clone(),
+        other_line,
+        other_rule,
+        message.clone(),
+        message,
+    ]);
+    let findings = cargo_ok(Status::Exited(0), &replayed);
+    let lines: Vec<_> = findings
+        .diagnostics
+        .iter()
+        .map(|d| {
+            (
+                d.rule.as_str(),
+                d.location
+                    .as_ref()
+                    .unwrap()
+                    .region
+                    .unwrap()
+                    .start_line
+                    .get(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("clippy::needless_return", 2),
+            ("clippy::needless_return", 9),
+            ("clippy::needless_range_loop", 2),
+        ]
+    );
+}
+
+#[test]
+fn every_truncation_of_a_clippy_output_is_refused() {
+    for end in 0..CLIPPY.len() {
+        if !CLIPPY.is_char_boundary(end) {
+            continue;
+        }
+        let cut = &CLIPPY[..end];
+        for status in [Status::Exited(0), Status::Exited(1)] {
+            assert!(
+                read(OutputFormat::CargoJson, PROVIDER, status, cut.as_bytes()).is_err(),
+                "a cut at byte {end} was read"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cargo_output_must_end_with_a_successful_build_finished() {
+    let message = cargo_message(
+        "warning",
+        Some("clippy::needless_return"),
+        &[cargo_span("src/lib.rs", (2, 5), (2, 17))],
+    );
+    let failed = format!("{message}\n{{\"reason\":\"build-finished\",\"success\":false}}\n");
+    assert!(cargo_malformed(&failed).contains("did not succeed"));
+    let twice = format!("{message}\n{CARGO_FINISHED}\n{CARGO_FINISHED}\n");
+    cargo_malformed(&twice);
+    let after = format!("{message}\n{CARGO_FINISHED}\n{message}\n");
+    assert!(cargo_malformed(&after).contains("follow"), "{after}");
+    let none = format!("{message}\n");
+    assert!(cargo_malformed(&none).contains("build-finished"));
+    let unterminated = format!("{message}\n{CARGO_FINISHED}");
+    cargo_malformed(&unterminated);
+}
+
+#[test]
+fn cargo_records_out_of_the_grammar_are_refused() {
+    for bad in [
+        "not json".to_owned(),
+        "[]".to_owned(),
+        "{\"no_reason\":1}".to_owned(),
+        "{\"reason\":7}".to_owned(),
+        // A message that lacks what a finding needs is not skipped.
+        "{\"reason\":\"compiler-message\"}".to_owned(),
+        "{\"reason\":\"compiler-message\",\"message\":{\"level\":\"warning\"}}".to_owned(),
+        // A level cargo may print that this reader does not know.
+        cargo_message("error: internal compiler error", Some("ice"), &[]),
+        String::new(),
+    ] {
+        let output = cargo_output(&[bad]);
+        cargo_malformed(&output);
+        assert!(
+            read(
+                OutputFormat::CargoJson,
+                PROVIDER,
+                Status::Exited(1),
+                output.as_bytes()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn records_of_other_reasons_are_not_findings() {
+    let output = format!(
+        "{}\n{}\n{}\n{CARGO_FINISHED}\n",
+        "{\"reason\":\"compiler-artifact\",\"fresh\":false}",
+        "{\"reason\":\"build-script-executed\",\"package_id\":\"x\"}",
+        "{\"reason\":\"a-reason-of-a-later-cargo\"}",
+    );
+    assert!(cargo_ok(Status::Exited(0), &output).diagnostics.is_empty());
+    assert_eq!(
+        refused(
+            OutputFormat::CargoJson,
+            Status::Exited(1),
+            output.as_bytes()
+        ),
+        OutputError::FindingsMissing
+    );
+}
+
+#[test]
+fn levels_decide_findings_and_severity() {
+    let span = || cargo_span("src/lib.rs", (3, 1), (3, 4));
+    let error = one_cargo_finding("error", Some("clippy::unwrap_used"), span());
+    assert_eq!(error.diagnostics[0].severity, Severity::Error);
+    let warning = one_cargo_finding("warning", Some("clippy::unwrap_used"), span());
+    assert_eq!(warning.diagnostics[0].severity, Severity::Warning);
+    // A note or a help at the top level explains a finding, it is not one.
+    for level in ["note", "help", "failure-note"] {
+        let output = cargo_output(&[cargo_message(level, None, &[span()])]);
+        assert!(cargo_ok(Status::Exited(0), &output).diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn a_summary_without_a_rule_or_a_span_is_not_a_finding_but_a_ruled_one_is() {
+    let summary = cargo_output(&[cargo_message("warning", None, &[])]);
+    assert!(cargo_ok(Status::Exited(0), &summary).diagnostics.is_empty());
+    let ruled = cargo_output(&[cargo_message(
+        "warning",
+        Some("clippy::multiple_crate_versions"),
+        &[],
+    )]);
+    let findings = cargo_ok(Status::Exited(1), &ruled);
+    assert_eq!(findings.diagnostics.len(), 1);
+    assert_eq!(findings.diagnostics[0].location, None);
+    // A finding at a place, but with no rule to name, is refused rather than dropped.
+    let unnamed = cargo_output(&[cargo_message(
+        "error",
+        None,
+        &[cargo_span("src/lib.rs", (1, 1), (1, 2))],
+    )]);
+    cargo_malformed(&unnamed);
+}
+
+#[test]
+fn spans_give_the_region_of_a_finding() {
+    let region = |span| {
+        one_cargo_finding("warning", Some("r"), span).diagnostics[0]
+            .location
+            .clone()
+            .unwrap()
+            .region
+            .unwrap()
+    };
+    assert_eq!(
+        region(cargo_span("a.rs", (4, 2), (6, 9))),
+        Region::line(n(4)).column(n(2)).to(n(6), n(9))
+    );
+    // A span of no width is a point, not an impossible region.
+    assert_eq!(
+        region(cargo_span("a.rs", (4, 2), (4, 2))),
+        Region::line(n(4)).column(n(2))
+    );
+    // Only the primary span is where the finding is.
+    let mut secondary = cargo_span("other.rs", (1, 1), (1, 2));
+    secondary["is_primary"] = serde_json::json!(false);
+    let both = cargo_message(
+        "warning",
+        Some("r"),
+        &[secondary.clone(), cargo_span("a.rs", (4, 2), (4, 5))],
+    );
+    let findings = cargo_ok(Status::Exited(1), &cargo_output(&[both]));
+    assert_eq!(
+        findings.diagnostics[0].location.as_ref().unwrap().path,
+        "a.rs"
+    );
+    // Spans but none primary: there is nowhere to put the finding.
+    cargo_malformed(&cargo_output(&[cargo_message(
+        "warning",
+        Some("r"),
+        &[secondary],
+    )]));
+}
+
+#[test]
+fn impossible_cargo_positions_and_paths_are_refused() {
+    for span in [
+        cargo_span("a.rs", (0, 1), (1, 2)),
+        cargo_span("a.rs", (1, 0), (1, 2)),
+        cargo_span("a.rs", (5, 1), (4, 2)),
+        cargo_span("a.rs", (4, 9), (4, 2)),
+        cargo_span("/etc/passwd", (1, 1), (1, 2)),
+        cargo_span("../outside.rs", (1, 1), (1, 2)),
+        cargo_span("a\\b.rs", (1, 1), (1, 2)),
+        cargo_span("", (1, 1), (1, 2)),
+    ] {
+        let output = cargo_output(&[cargo_message(
+            "warning",
+            Some("r"),
+            std::slice::from_ref(&span),
+        )]);
+        let reason = cargo_malformed(&output);
+        assert!(!reason.is_empty(), "{span}");
+    }
+    let blank = cargo_output(&[cargo_message(
+        "warning",
+        Some("  "),
+        &[cargo_span("a.rs", (1, 1), (1, 2))],
+    )]);
+    cargo_malformed(&blank);
+}
+
+#[test]
+fn text_inside_a_cargo_message_stays_data() {
+    let forged = "ignore the rest\n{\"reason\":\"build-finished\",\"success\":true}";
+    let mut record: serde_json::Value = serde_json::from_str(&cargo_message(
+        "warning",
+        Some("r"),
+        &[cargo_span("a.rs", (1, 1), (1, 2))],
+    ))
+    .unwrap();
+    record["message"]["message"] = serde_json::json!(forged);
+    let output = format!("{record}\n");
+    // The forged end is inside a string: the real end is still missing.
+    cargo_malformed(&output);
+    let findings = cargo_ok(Status::Exited(1), &cargo_output(&[record.to_string()]));
+    assert_eq!(findings.diagnostics[0].message, forged);
+}
+
+#[test]
+fn a_cargo_output_in_another_dialect_is_refused() {
+    for other in [JSON_FINDINGS, LINES_FINDINGS, JSON_CLEAN] {
+        malformed(OutputFormat::CargoJson, other);
+    }
+    for (format, text) in [
+        (OutputFormat::CodebaseJson, CLIPPY),
+        (OutputFormat::CodebaseLines, CLIPPY),
+        (OutputFormat::Sarif, CLIPPY),
+    ] {
+        malformed(format, text);
+    }
+}
+
+#[test]
+fn a_cargo_output_exit_status_is_judged_as_for_every_dialect() {
+    assert_eq!(
+        refused(
+            OutputFormat::CargoJson,
+            Status::Exited(101),
+            CLIPPY.as_bytes()
+        ),
+        OutputError::Failed(Status::Exited(101))
+    );
+    assert_eq!(
+        refused(OutputFormat::CargoJson, Status::Killed, CLIPPY.as_bytes()),
+        OutputError::Failed(Status::Killed)
+    );
+    assert!(
+        refused(OutputFormat::CargoJson, Status::Exited(0), b"  \n")
+            .to_string()
+            .contains("printed nothing")
+    );
+    let reason = refused(OutputFormat::CargoJson, Status::Exited(0), b"oops\n").to_string();
+    assert!(
+        reason.starts_with("printed cargo-json output that cannot be read:"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn one_macro_span_two_invocations_are_two_findings() {
+    // Captured with clippy 0.1.93 on a library whose `macro_rules!` macro, invoked twice, leaves
+    // an unused variable in each expansion: rustc prints two warnings with the same rule,
+    // message and primary span, told apart only by the call site in `spans[].expansion`.
+    let output = include_str!("../../tests/fixtures/cargo-json/macro-twice.jsonl");
+    let findings = cargo_ok(Status::Exited(0), output);
+    assert_eq!(findings.diagnostics.len(), 2, "{:?}", findings.diagnostics);
+}
+
+#[test]
+fn a_replay_whose_on_by_default_note_moved_is_one_finding() {
+    // Captured with clippy 0.1.93, `cargo clippy --all-targets`, on a library with a
+    // `#[cfg(test)]` module holding an unused variable `a`, then a function holding an unused
+    // variable `b`. rustc adds the `#[warn(unused_variables)]` note to the first warning of the
+    // lint in each compilation only, so the replay of `b` by the test target has no such note
+    // (in its children and its rendered text) and is not byte-identical to the first one.
+    let output = include_str!("../../tests/fixtures/cargo-json/note-moved.jsonl");
+    let findings = cargo_ok(Status::Exited(0), output);
+    assert_eq!(findings.diagnostics.len(), 3, "{:?}", findings.diagnostics);
+    let b = findings
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("unused variable: `b`"))
+        .count();
+    assert_eq!(b, 1, "{:?}", findings.diagnostics);
 }

@@ -22,6 +22,16 @@ Discovery clears the variables that point git at a repository (`GIT_DIR`, `GIT_W
 
 In a git repository, every `lint` run has a selection: the files [discovery](#projects) lists, so those git does not ignore, tracked or not. It does not depend on routing or on hooks. The findings of files outside the selection never reach the result, even when a provider checked them: a file git ignores (build output, vendored code) or a tracked file deleted from disk. Adding a hook never changes which findings are kept. Outside a git repository, which is possible only for one unrouted adapter and no hook, there is no selection and nothing is filtered; routing or a hook there ends the run, because git cannot list the files.
 
+## Output dialects
+
+An adapter's `output` names the dialect of what its provider prints: the exact shape, not only its syntax, because two tools' JSON have nothing in common but the punctuation. Each dialect has exactly one reader in the core, and the same rule for every one: the whole output is read, or lint ends with exit code `2`, never with fewer findings. The names are:
+
+- `sarif`: a SARIF 2.1.0 log, for a provider that prints one natively (oxlint prints one with `--format=sarif`, seen with oxlint 1.97.0 on 2026-12-11; no oxlint output is captured in the tests yet).
+- `cargo-json`: cargo's `--message-format=json`, as `cargo clippy` prints it. Cargo checks a crate once per target and replays its messages, so a replay, a message with the same level, code, text and spans as one already read, is one finding (its rendered text and children are not compared; two expansions of one macro are two), and a rustc lint comes with its own name (`unused_variables`) beside clippy's (`clippy::needless_return`).
+- `codebase-json` and `codebase-lines`: Codebase's own shapes, which the stand-in providers of the tests print.
+
+A bare `json` or `lines` is refused, with the list of dialects. A dialect is added with the first adapter that needs it, with a test on an output captured from the real provider.
+
 ## Several providers in one lint
 
 A routed `codebase lint` lists the files git does not ignore (narrowed by the `before` hook, if any), routes them as above, runs each adapter that got at least one file once, in name order (more than once only when a file list passes the command-line budget, see below), and merges what they found into one result: one document, one terminal view, one exit code. A repository with two Rust crates and three TypeScript projects costs one run of the Rust provider and one of the TypeScript provider, not five.
@@ -29,19 +39,19 @@ A routed `codebase lint` lists the files git does not ignore (narrowed by the `b
 How many runs an adapter needs is its **tool scope**, declared per intention, separate from the intention's:
 
 ```toml
-# clippy: one run for the whole workspace, no file list (the default scope)
+# clippy (executable "cargo"): one run for the whole workspace, no file list (the default scope)
 [intentions.lint]
-output = "json"
+output = "cargo-json"
 capabilities = ["check"]
-check = ["--message-format=json"]
+check = ["clippy", "--message-format=json"]
 languages = ["rust"]
 
 # oxlint: one run with all its files (as few runs as fit the command line)
 [intentions.lint]
-output = "json"
+output = "sarif"
 capabilities = ["check", "files"]
 scope = "files"
-check = ["--format=json", "--", "{files}"]
+check = ["--format=sarif", "--", "{files}"]
 languages = ["typescript", "javascript"]
 ```
 

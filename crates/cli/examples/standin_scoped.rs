@@ -1,5 +1,5 @@
 //! A stand-in provider of lint with a tool scope, the fixture of the tests of several providers
-//! in one run. It prints the `lines` format, and is not a linter.
+//! in one run. It prints the `codebase-lines` dialect, and is not a linter.
 //!
 //! `--check --workspace` checks every `.rs` file under the folder it runs in and takes no file
 //! list, as `cargo clippy --workspace` does: one warning per file. `--check --files -- <file>...`

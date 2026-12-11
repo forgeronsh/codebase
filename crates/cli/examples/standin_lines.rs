@@ -1,5 +1,5 @@
 //! A stand-in provider of lint that prints one line per finding, then a `checked` line: the
-//! fixture of the lint tests for the adapter output `lines`. See `support/standin.rs`.
+//! fixture of the lint tests for the adapter output `codebase-lines`. See `support/standin.rs`.
 
 #[path = "support/standin.rs"]
 mod standin;

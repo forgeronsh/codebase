@@ -4,7 +4,7 @@ provider = "clippy"
 executable = "clippy"
 
 [intentions.lint]
-output = "json"
+output = "cargo-json"
 capabilities = ["check"]
 check = ["--check"]
 languages = ["rust"]

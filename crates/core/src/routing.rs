@@ -29,7 +29,7 @@
 //! let adapter = |name: &str, language: &str| {
 //!     Adapter::parse(&format!(
 //!         "name = \"{name}\"\nprovider = \"{name}\"\nexecutable = \"{name}\"\n\n\
-//!          [intentions.lint]\noutput = \"json\"\ncapabilities = [\"check\"]\n\
+//!          [intentions.lint]\noutput = \"codebase-json\"\ncapabilities = [\"check\"]\n\
 //!          check = [\"--check\"]\nlanguages = [\"{language}\"]\n"
 //!     ))
 //! };

@@ -12,12 +12,16 @@
 //! executable = "oxlint"
 //!
 //! [intentions.lint]
-//! output = "json"
+//! output = "sarif"
 //! capabilities = ["check", "fix", "files", "position", "rule"]
-//! check = ["--format=json"]
+//! check = ["--format=sarif"]
 //! fix = ["--fix"]
 //! languages = ["typescript", "javascript"]
 //! ```
+//!
+//! `output` names the dialect of what the provider prints: the exact shape, not only its syntax
+//! ([`OutputFormat`]). Each dialect has one reader in [`crate::output`], so a provider whose
+//! JSON is not one of the dialects is read only once a dialect and its reader are added for it.
 //!
 //! `languages` is what the adapter covers for the intention, in the vocabulary of
 //! [`FileType`]; routing sends a file to an adapter only if it declares the file's language
@@ -33,10 +37,10 @@
 //!
 //! ```toml
 //! [intentions.lint]
-//! output = "json"
+//! output = "sarif"
 //! capabilities = ["check", "files"]
 //! scope = "files"
-//! check = ["--format=json", "--", "{files}"]
+//! check = ["--format=sarif", "--", "{files}"]
 //! languages = ["typescript"]
 //! ```
 //!
@@ -48,10 +52,10 @@
 //!
 //! let adapter = Adapter::parse(
 //!     "name = \"oxlint\"\nprovider = \"oxlint\"\nexecutable = \"oxlint\"\n\n\
-//!      [intentions.lint]\noutput = \"json\"\ncapabilities = [\"check\"]\ncheck = [\"--format=json\"]\n",
+//!      [intentions.lint]\noutput = \"sarif\"\ncapabilities = [\"check\"]\ncheck = [\"--format=sarif\"]\n",
 //! )?;
 //! let lint = adapter.require("lint", &[Capability::Check])?;
-//! assert_eq!(lint.check_args(), Some(&["--format=json".to_owned()][..]));
+//! assert_eq!(lint.check_args(), Some(&["--format=sarif".to_owned()][..]));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -63,10 +67,10 @@
 //!
 //! let adapter = Adapter::parse(
 //!     "name = \"oxlint\"\nprovider = \"oxlint\"\nexecutable = \"oxlint\"\n\n\
-//!      [intentions.lint]\noutput = \"json\"\ncapabilities = [\"check\"]\ncheck = [\"--format=json\"]\n",
+//!      [intentions.lint]\noutput = \"sarif\"\ncapabilities = [\"check\"]\ncheck = [\"--format=sarif\"]\n",
 //! )?;
 //! let lint = adapter.intention("lint").ok_or("not served")?;
-//! assert_eq!(lint.check_args(), Some(&["--format=json".to_owned()][..]));
+//! assert_eq!(lint.check_args(), Some(&["--format=sarif".to_owned()][..]));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -200,15 +204,19 @@ impl fmt::Display for Capability {
     }
 }
 
-/// The format of what the provider prints.
+/// The dialect of what the provider prints: the exact shape of its output, which fixes the one
+/// reader that makes sense of it. A syntax alone (`json`) is not a dialect: two providers' JSON
+/// share nothing but its punctuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputFormat {
-    /// A JSON document.
-    Json,
+    /// Codebase's own JSON document, which the stand-in providers of the tests print.
+    CodebaseJson,
+    /// Codebase's own tab-separated records, one finding per line.
+    CodebaseLines,
     /// A SARIF 2.1.0 log.
     Sarif,
-    /// Lines of text, one finding per line.
-    Lines,
+    /// Cargo's `--message-format=json`, as `cargo clippy` prints it: one JSON message per line.
+    CargoJson,
 }
 
 impl OutputFormat {
@@ -216,16 +224,22 @@ impl OutputFormat {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Json => "json",
+            Self::CodebaseJson => "codebase-json",
+            Self::CodebaseLines => "codebase-lines",
             Self::Sarif => "sarif",
-            Self::Lines => "lines",
+            Self::CargoJson => "cargo-json",
         }
     }
 }
 
 impl OutputFormat {
-    /// Every output format, in the order of the TOML vocabulary.
-    pub const ALL: [Self; 3] = [Self::Json, Self::Sarif, Self::Lines];
+    /// Every dialect, in the order of the TOML vocabulary.
+    pub const ALL: [Self; 4] = [
+        Self::CodebaseJson,
+        Self::CodebaseLines,
+        Self::Sarif,
+        Self::CargoJson,
+    ];
 
     fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|format| format.as_str() == name)
@@ -384,14 +398,20 @@ impl Adapter {
             }
             let path = intention_path(&name);
             let output = OutputFormat::from_name(&written.output).ok_or_else(|| {
-                invalid(
-                    &format!("{path}.output"),
-                    &format!(
-                        "has the unknown format `{}`: use one of {}",
-                        written.output,
-                        quoted(OutputFormat::ALL.iter().map(|format| format.as_str()))
-                    ),
-                )
+                let dialects = quoted(OutputFormat::ALL.iter().map(|format| format.as_str()));
+                let problem = if matches!(written.output.as_str(), "json" | "lines") {
+                    format!(
+                        "has the format `{}`, which names a syntax and not the shape a provider \
+                         prints: use one of the dialects {dialects}",
+                        written.output
+                    )
+                } else {
+                    format!(
+                        "has the unknown dialect `{}`: use one of {dialects}",
+                        written.output
+                    )
+                };
+                invalid(&format!("{path}.output"), &problem)
             })?;
             let mut capabilities = BTreeSet::new();
             for capability in &written.capabilities {

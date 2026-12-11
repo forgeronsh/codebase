@@ -4,6 +4,6 @@ provider = "standin-json"
 executable = "standin_json"
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check", "position", "rule"]
 check = ["--check"]

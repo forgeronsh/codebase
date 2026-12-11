@@ -4,6 +4,6 @@ provider = "standin-lines"
 executable = "standin_lines"
 
 [intentions.lint]
-output = "lines"
+output = "codebase-lines"
 capabilities = ["check", "position", "rule"]
 check = ["--check"]

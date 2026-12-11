@@ -8,10 +8,10 @@ An adapter declares the languages it covers for each intention it serves; withou
 
 ```toml
 [intentions.lint]
-output = "json"
+output = "sarif"
 capabilities = ["check", "position", "rule"]
-check = ["--reporter=json"]
-languages = ["typescript", "javascript", "json"]
+check = ["--format=sarif"]
+languages = ["typescript", "javascript"]
 ```
 
 The configuration gives, per intention, a default adapter per language and exceptions per folder:
