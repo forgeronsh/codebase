@@ -76,6 +76,7 @@ mod input {
 
     #[test]
     fn the_input_reaches_the_process_and_stdin_is_closed_after_it() {
+        let _serial = crate::testing::serial();
         let finished =
             run_with_input(Command::new("cat"), Some(b"hello".to_vec()), LIMITS).unwrap();
         assert_eq!(finished.stdout, b"hello");
@@ -83,6 +84,7 @@ mod input {
 
     #[test]
     fn input_larger_than_a_pipe_reaches_a_process_that_reads_it_all() {
+        let _serial = crate::testing::serial();
         let input = vec![b'x'; 1024 * 1024];
         let finished = run_with_input(Command::new("cat"), Some(input.clone()), LIMITS).unwrap();
         assert_eq!(finished.stdout, input);
@@ -90,6 +92,7 @@ mod input {
 
     #[test]
     fn a_process_that_never_reads_its_input_does_not_block_the_run() {
+        let _serial = crate::testing::serial();
         let mut command = Command::new("true");
         command.arg("ignored");
         let finished = run_with_input(command, Some(vec![b'x'; 4 * 1024 * 1024]), LIMITS).unwrap();
@@ -98,6 +101,7 @@ mod input {
 
     #[test]
     fn a_process_that_sleeps_without_reading_is_stopped_at_the_timeout() {
+        let _serial = crate::testing::serial();
         let mut command = Command::new("sleep");
         command.arg("30");
         let limits = Limits {
@@ -142,6 +146,7 @@ mod orphans {
 
     #[test]
     fn a_job_that_left_the_group_is_stopped_and_reaped_before_the_run_returns() {
+        let _serial = crate::testing::serial();
         let finished = run(leaving_a_job(), LIMITS).unwrap();
         let pid = String::from_utf8(finished.stdout).unwrap();
         let pid = pid.trim();
@@ -152,6 +157,7 @@ mod orphans {
 
     #[test]
     fn the_stop_does_not_reach_the_child_of_another_run() {
+        let _serial = crate::testing::serial();
         // Another run's direct child is a child of this process too, and is no orphan.
         let slow = std::thread::spawn(|| {
             let mut command = Command::new("sh");
