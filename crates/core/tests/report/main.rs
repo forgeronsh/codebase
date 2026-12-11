@@ -738,13 +738,19 @@ fn every_view_groups_the_skipped_files_by_reason_after_the_uncovered_ones() {
         let with = checked(&report, mode, style);
         let lines: Vec<&str> = with.stdout.lines().collect();
         let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
-        let (uncovered, not_utf8, link) = (
+        // The reasons come by name: `link` before `not_utf8`.
+        let (uncovered, link, not_utf8) = (
             at("no provider for dockerfile: 1 file").unwrap(),
-            at("skipped, not_utf8: 1 file").unwrap(),
             at("skipped, link: 2 files").unwrap(),
+            at("skipped, not_utf8: 1 file").unwrap(),
         );
-        assert!(uncovered < not_utf8 && not_utf8 < link, "{lines:#?}");
-        assert_eq!(with.stderr, "");
+        assert!(uncovered < link && link < not_utf8, "{lines:#?}");
+        let without = checked(
+            &fixture().uncovered("Dockerfile", "dockerfile"),
+            mode,
+            style,
+        );
+        assert_eq!(with.stderr, without.stderr);
     }
 }
 
@@ -756,5 +762,8 @@ fn a_clean_result_with_skipped_files_still_says_so() {
     let quiet = checked(&clean, Mode::Quiet, PLAIN);
     assert_eq!(quiet.stdout, "skipped, link: 1 file\n");
     let normal = checked(&clean, Mode::Normal, PLAIN);
-    assert!(normal.stdout.contains("skipped, link: 1 file"), "{normal:?}");
+    assert!(
+        normal.stdout.contains("skipped, link: 1 file"),
+        "{normal:?}"
+    );
 }

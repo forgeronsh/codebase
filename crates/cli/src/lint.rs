@@ -9,7 +9,9 @@
 //! file-scoped one with all its files in one invocation. A provider's findings count only on
 //! the files routed to it, whatever it printed. The files no adapter covers go into the
 //! result's list of uncovered files, by type; a file whose name has no known type is listed
-//! with the type `unknown`.
+//! with the type `unknown`. The files discovery leaves out (a link, a path that is not UTF-8, a
+//! path with a part that is not a plain name) go into the result's list of skipped files, with
+//! the reason (decision CB-70); they are not uncovered.
 //!
 //! A routed provider that gives no result (it cannot be found or started, did not end normally,
 //! passed the timeout or the output limit of `[limits]`, or printed what cannot be read in full)
@@ -129,10 +131,11 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
     let limits = loaded.codebase.config().limits();
     let hooks = Hooks::find(&loaded.root, INTENTION)?;
     // Listing the files runs git: only a routed run or a run with a hook needs the selection.
-    let mut selection = if hooks.any() || matches!(plan, Plan::Routed) {
-        Some(repository::files(&loaded.root)?)
+    let (mut selection, skipped) = if hooks.any() || matches!(plan, Plan::Routed) {
+        let listing = repository::list(&loaded.root)?;
+        (Some(listing.files), listing.skipped)
     } else {
-        None
+        (None, Vec::new())
     };
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(INTENTION, files)
@@ -154,6 +157,8 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
         provided.diagnostics = hook::within(provided.diagnostics, selected);
     }
     let mut report = provided.into_report();
+    // What discovery left out is the result's to say, whatever a hook does to the findings.
+    report.skipped = skipped;
     if let (Some(after), Some(selected)) = (&hooks.after, &selected) {
         let document = to_json(&report).map_err(|error| LintError::Json(error.to_string()))?;
         let answer = after.run(&loaded.root, document, limits)?;

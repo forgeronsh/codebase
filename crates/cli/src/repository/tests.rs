@@ -454,9 +454,13 @@ mod links {
         fs::remove_dir_all(repo.path().join("tools")).unwrap();
         symlink(outside().path(), repo.path().join("tools")).unwrap();
         let listing = list(repo.path()).unwrap();
+        // Git lists the link itself, untracked, and the tracked path under it.
         assert_eq!(
             listing.skipped,
-            [skipped("tools/Cargo.toml", skip::LINK)]
+            [
+                skipped("tools", skip::LINK),
+                skipped("tools/Cargo.toml", skip::LINK),
+            ]
         );
     }
 }

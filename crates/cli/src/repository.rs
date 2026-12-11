@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use codebase_core::adapter::{Adapter, AdapterError};
-use codebase_core::diagnostics::report::skip;
 use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, AssembleError, CONFIG_FILE, Codebase, Config, FOLDER,
 };
+use codebase_core::diagnostics::report::{Skipped, skip};
 use codebase_core::project::{self, Project};
 
 /// The variables with which git finds a repository. A git hook that runs codebase may set
@@ -198,16 +198,6 @@ pub struct Listing {
     pub skipped: Vec<Skipped>,
 }
 
-/// A file that discovery left out, and why.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Skipped {
-    /// The path, relative to the root with `/`. A path that is not valid UTF-8 is written with
-    /// each invalid byte replaced by U+FFFD.
-    pub path: String,
-    /// One of the constants of [`codebase_core::diagnostics::report::skip`].
-    pub reason: &'static str,
-}
-
 /// The files under `root` that git does not ignore, tracked or not, relative to `root` with `/`
 /// between folders, in the order of their paths. See [`list`] for what is left out.
 ///
@@ -340,13 +330,13 @@ fn inspect(root: &Path, path: &str, folders: &mut BTreeMap<String, Verdict>) -> 
                 Ok(_) | Err(_) => Verdict::Gone,
             };
         }
-        let verdict = *folders
-            .entry(relative.clone())
-            .or_insert_with(|| match std::fs::symlink_metadata(&on_disk) {
+        let verdict = *folders.entry(relative.clone()).or_insert_with(|| {
+            match std::fs::symlink_metadata(&on_disk) {
                 Ok(meta) if meta.is_dir() => Verdict::Plain,
                 Ok(meta) if meta.is_symlink() => Verdict::Skip(skip::LINK),
                 Ok(_) | Err(_) => Verdict::Gone,
-            });
+            }
+        });
         if !matches!(verdict, Verdict::Plain) {
             return verdict;
         }
