@@ -79,6 +79,10 @@ struct Document<'a> {
     /// providers found: the `diagnostics` are the findings of those that ran, and the files of
     /// the failed provider were not checked by it.
     failed: Vec<FailedJson<'a>>,
+    /// The files discovery left out, by path: information that changes neither `ok` nor `exit`.
+    /// Added within v1 (CB-62, CB-66); its empty value is an empty list, which means discovery
+    /// left nothing out, as in a document written before the key existed.
+    skipped: Vec<SkippedJson<'a>>,
     /// The providers that ran in several batches because their file list passed the command-line
     /// budget, by adapter name (CB-65). Added within v1; its empty value is an empty list, which
     /// means every provider ran once, as in a document written before the key existed. It changes
@@ -92,6 +96,15 @@ struct Document<'a> {
 struct UncoveredJson<'a> {
     path: &'a str,
     file_type: &'a str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SkippedJson<'a> {
+    /// Relative to the root, with `/`; each invalid byte of a path that is not UTF-8 is written
+    /// as U+FFFD.
+    path: &'a str,
+    /// Why: `link`, `not_utf8` or `invalid_part`.
+    reason: &'static str,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -230,6 +243,14 @@ impl<'a> Document<'a> {
                     command: &failed.command,
                     reason: failed.reason,
                     message: &failed.message,
+                })
+                .collect(),
+            skipped: report
+                .skipped_ordered()
+                .into_iter()
+                .map(|file| SkippedJson {
+                    path: &file.path,
+                    reason: file.reason,
                 })
                 .collect(),
             batched: report

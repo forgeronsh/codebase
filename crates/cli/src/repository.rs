@@ -17,6 +17,7 @@ use codebase_core::adapter::{Adapter, AdapterError};
 use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, AssembleError, CONFIG_FILE, Codebase, Config, FOLDER,
 };
+use codebase_core::diagnostics::report::{Skipped, skip};
 use codebase_core::project::{self, Project};
 
 /// The variables with which git finds a repository. A git hook that runs codebase may set
@@ -188,17 +189,38 @@ pub fn load(start: &Path) -> Result<Loaded, LoadError> {
     Ok(Loaded { root, codebase })
 }
 
+/// What discovery found: the files it keeps, and the files it left out with the reason.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Listing {
+    /// The files, relative to the root with `/` between folders, in the order of their paths.
+    pub files: Vec<String>,
+    /// The files that discovery left out on purpose, by path then reason (CB-62).
+    pub skipped: Vec<Skipped>,
+}
+
 /// The files under `root` that git does not ignore, tracked or not, relative to `root` with `/`
-/// between folders, in the order of their paths.
-///
-/// A file whose path goes through a link (the file itself, or one of its folders) is left out:
-/// reading it could leave the repository. So is a path that is not UTF-8, which no manifest
-/// discovery reads, and a path git lists that is no longer a file on disk.
+/// between folders, in the order of their paths. See [`list`] for what is left out.
 ///
 /// # Errors
 ///
 /// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
 pub fn files(root: &Path) -> Result<Vec<String>, LoadError> {
+    list(root).map(|listing| listing.files)
+}
+
+/// The files under `root` that git does not ignore, and those it left out.
+///
+/// A file whose path goes through a link (the file itself, or one of its folders) is left out,
+/// reason `link`: reading it could leave the repository. So is a path that is not UTF-8, which
+/// no manifest discovery reads (`not_utf8`), and a path with a part that is more than a name on
+/// some platform (`invalid_part`). Each of these is reported in [`Listing::skipped`]. A path git
+/// lists that is no longer a file on disk (deleted, or a folder such as a submodule) is neither
+/// kept nor reported: there is no file to account for.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn list(root: &Path) -> Result<Listing, LoadError> {
     let git_error = |message: String| LoadError::Git {
         root: root.to_owned(),
         message,
@@ -226,23 +248,65 @@ pub fn files(root: &Path) -> Result<Vec<String>, LoadError> {
         ));
     }
     // A path git lists more than once (an unmerged file, one per stage) is kept once.
-    let listed: BTreeSet<&str> = output
+    let listed: BTreeSet<&[u8]> = output
         .stdout
         .split(|byte| *byte == 0)
-        .filter_map(|path| std::str::from_utf8(path).ok())
         .filter(|path| !path.is_empty())
         .collect();
-    let mut links = BTreeMap::new();
-    Ok(listed
-        .into_iter()
-        .filter(|path| is_plain_file(root, path, &mut links))
-        .map(str::to_owned)
-        .collect())
+    let mut folders = BTreeMap::new();
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    for bytes in listed {
+        let Ok(path) = std::str::from_utf8(bytes) else {
+            skipped.push(Skipped {
+                path: lossy(bytes),
+                reason: skip::NOT_UTF8,
+            });
+            continue;
+        };
+        match inspect(root, path, &mut folders) {
+            Verdict::Plain => files.push(path.to_owned()),
+            Verdict::Skip(reason) => skipped.push(Skipped {
+                path: path.to_owned(),
+                reason,
+            }),
+            Verdict::Gone => {}
+        }
+    }
+    skipped.sort();
+    Ok(Listing { files, skipped })
+}
+
+/// `bytes` as text, each invalid byte replaced by U+FFFD (`String::from_utf8_lossy` replaces a
+/// whole invalid sequence by one, so a reader could not tell how many bytes were wrong).
+fn lossy(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    let mut rest = bytes;
+    while let Err(error) = std::str::from_utf8(rest) {
+        let (valid, after) = rest.split_at(error.valid_up_to());
+        text.push_str(&String::from_utf8_lossy(valid));
+        let bad = error.error_len().unwrap_or(after.len());
+        text.extend(std::iter::repeat_n('\u{FFFD}', bad));
+        rest = after.get(bad..).unwrap_or_default();
+    }
+    text.push_str(&String::from_utf8_lossy(rest));
+    text
+}
+
+/// What discovery decides about one listed path.
+#[derive(Clone, Copy)]
+enum Verdict {
+    /// A regular file reached through no link.
+    Plain,
+    /// Left out, and reported with this reason.
+    Skip(&'static str),
+    /// Not a file on disk: nothing to keep and nothing to report.
+    Gone,
 }
 
 /// Whether `path` is a regular file reached from `root` through no link. `folders` remembers
 /// the answer for each folder already looked at.
-fn is_plain_file(root: &Path, path: &str, folders: &mut BTreeMap<String, bool>) -> bool {
+fn inspect(root: &Path, path: &str, folders: &mut BTreeMap<String, Verdict>) -> Verdict {
     let mut parts = path.split('/').peekable();
     let mut relative = String::new();
     let mut on_disk = root.to_owned();
@@ -251,7 +315,7 @@ fn is_plain_file(root: &Path, path: &str, folders: &mut BTreeMap<String, bool>) 
         // is a name that is more than a name on some platform: on Windows `\` separates and
         // `C:` or a stream name leaves the folder, so `push` could climb out of the root.
         if !is_plain_name(part) {
-            return false;
+            return Verdict::Skip(skip::INVALID_PART);
         }
         if !relative.is_empty() {
             relative.push('/');
@@ -260,16 +324,24 @@ fn is_plain_file(root: &Path, path: &str, folders: &mut BTreeMap<String, bool>) 
         on_disk.push(part);
         let last = parts.peek().is_none();
         if last {
-            return std::fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file());
+            return match std::fs::symlink_metadata(&on_disk) {
+                Ok(meta) if meta.is_file() => Verdict::Plain,
+                Ok(meta) if meta.is_symlink() => Verdict::Skip(skip::LINK),
+                Ok(_) | Err(_) => Verdict::Gone,
+            };
         }
-        let plain = *folders
-            .entry(relative.clone())
-            .or_insert_with(|| std::fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_dir()));
-        if !plain {
-            return false;
+        let verdict = *folders.entry(relative.clone()).or_insert_with(|| {
+            match std::fs::symlink_metadata(&on_disk) {
+                Ok(meta) if meta.is_dir() => Verdict::Plain,
+                Ok(meta) if meta.is_symlink() => Verdict::Skip(skip::LINK),
+                Ok(_) | Err(_) => Verdict::Gone,
+            }
+        });
+        if !matches!(verdict, Verdict::Plain) {
+            return verdict;
         }
     }
-    false
+    Verdict::Gone
 }
 
 /// Whether a part of a listed path is a plain name, the same on every platform: not empty, not

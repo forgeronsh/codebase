@@ -48,7 +48,7 @@ An agent reads stdout whenever the exit code is 0, 1 or 2 with a document, and c
 
 ## Hooks
 
-A hook is an executable of `.codebase/hooks/` that runs around an intention. Only `lint` has hooks so far: `.codebase/hooks/lint.before` and `.codebase/hooks/lint.after`, one of each at most. On Windows the file carries `.exe` (`lint.before.exe`); a script needs a small launcher. A hook runs directly, never through a shell, with no argument, in the repository's root, and exchanges JSON: what it receives is on its stdin, its answer on its stdout. It runs under the same [limits](#limits-of-a-run) as a provider, and its whole process group is stopped at the timeout (on Unix).
+A hook is an executable of `.codebase/hooks/` that runs around an intention. Only `lint` has hooks so far: `.codebase/hooks/lint.before` and `.codebase/hooks/lint.after`, one of each at most. On Windows the file carries `.exe` (`lint.before.exe`); a script needs a small launcher. A hook runs directly, never through a shell, with no argument, in the repository's root, and exchanges JSON: what it receives is on its stdin, its answer on its stdout. It runs under the same [limits](#limits-of-a-run) as a provider, and what it started is stopped when the run ends, as [Limits of a run](#limits-of-a-run) says per system.
 
 When the repository has a hook, or the intention is routed (see [Several providers in one lint](#several-providers-in-one-lint)), the run has a selection: the files [discovery](#projects) lists, so those git does not ignore. Without either, nothing is listed and nothing is filtered. The hooks check against the selection, not against the routes: an `after` hook may add a finding on any file of the selection, even one that is uncovered or routed to another provider.
 
@@ -71,7 +71,13 @@ timeout_seconds = 300 # default 300 (5 minutes), from 1 to 86400
 output_mib = 32       # default 32 MiB of stdout, from 1 to 4096
 ```
 
-Past the timeout, the provider is stopped; on Unix it runs in a process group of its own, and the whole group is stopped, so that a process it started cannot keep the run waiting or outlive it. On Windows only the provider itself is stopped, and lint still returns at the timeout. Past the output limit, Codebase stops reading and stops the provider: it never holds more than the limit. Either way, lint ends with exit code `2`. A limit that is not an integer in its range is refused with its line.
+Past the timeout, the provider is stopped. What else is stopped, at the timeout and at the end of every run, depends on the system:
+
+- **Linux**: the provider runs in a process group of its own, and the whole group is stopped. A process that left the group (`setsid`, a shell with job control) is stopped too: Codebase is a child subreaper, so such a process becomes a child of Codebase when its parent ends, and at the end of each run Codebase stops and reaps every child it has that the run did not start itself as the provider or hook. It looks ten times at most, since stopping one process can orphan the ones it started, and waits half a second at most for each to go, so that a process that starts others as fast as they are stopped cannot hold the run back.
+- **macOS and other Unix systems**: the provider runs in a process group of its own, and the whole group is stopped. A process that left the group keeps running.
+- **Windows**: only the provider itself is stopped; what it started keeps running.
+
+On every system, a process a provider or a hook leaves running and holding its output open does not keep lint waiting: lint still returns at the timeout. A hook must not leave work behind: on Linux it is stopped when the run ends. Past the output limit, Codebase stops reading and stops the provider: it never holds more than the limit. Either way, lint ends with exit code `2`. A limit that is not an integer in its range is refused with its line.
 
 ## Routing: a provider per file type
 
@@ -173,6 +179,8 @@ An operating system refuses a command line past its limit, and a file-scoped pro
 A provider's output is not trusted: a finding counts only when its file is one of those routed to the provider that reported it. A finding on a file routed to another provider, on a file no provider covers, or on a file outside the selection is dropped. A finding with no file is kept.
 
 The files no provider covers are listed. The JSON document has `uncovered`, one entry per file with its `path` and its `file_type`, ordered by path; the terminal view groups them by type (`no provider for markdown: 1 file`). A file whose name has no known type is listed with the type `unknown`. They change neither `ok` nor the exit code.
+
+The files that discovery leaves out are listed too, since they are not uncovered (no provider was asked about them). The JSON document has `skipped`, one entry per file with its `path` and its `reason`, ordered by path; the terminal view groups them by reason (`skipped, link: 2 files`). The reasons are `link` (the path goes through a link, which could leave the repository), `not_utf8` (the path is not valid UTF-8, and is written with each invalid byte replaced by the Unicode replacement character) and `invalid_part` (a part of the path holds `\`, `:` or NUL, which a Linux file may be named with). `skipped` is a key added within v1 (decision CB-70): its empty value is an empty list, meaning that discovery left nothing out. It changes neither `ok` nor the exit code. A finding that a provider prints twice, identical, is kept twice, as the provider printed it.
 
 If one provider gives no result, the run goes on with the next one and the failure is recorded (decision CB-64). A provider gives no result when it cannot be found (`not_found`) or started (`start`), runs past the timeout (`timeout`), prints more than the output limit (`output_limit`), ends with an exit code other than 0 or 1 or is stopped by a signal (`exit_code`), or prints what cannot be read in full (`unreadable`). Providers run one after the other, in name order.
 

@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU32;
 
-use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason};
+use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason, skip};
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 
 fn n(value: u32) -> NonZeroU32 {
@@ -114,10 +114,21 @@ pub fn fixture_with_uncovered() -> Report {
         .uncovered("README.md", "markdown")
 }
 
+/// The fixture, with three files that discovery left out, for two reasons, given out of order:
+/// the views group them by reason and sort them.
+pub fn fixture_with_skipped() -> Report {
+    fixture()
+        .skipped("vendor/link.rs", skip::LINK)
+        .skipped("a/\u{FFFD}.txt", skip::NOT_UTF8)
+        .skipped("docs/linked.md", skip::LINK)
+}
+
 /// The fixture with uncovered files and two providers that gave no result, given out of order:
 /// the views sort them by adapter.
 pub fn fixture_with_failed() -> Report {
     fixture_with_uncovered()
+        .skipped("b:c.txt", skip::INVALID_PART)
+        .skipped("a/link.md", skip::LINK)
         .failed(FailedProvider {
             adapter: "ts-files".to_owned(),
             command: "oxlint --format=json -- a.ts".to_owned(),
