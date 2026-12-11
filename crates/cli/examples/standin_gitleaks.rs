@@ -10,7 +10,7 @@
 //!   working tree; `STANDIN_MODE=working-tree` makes it a scanner
 //!   that reads the working tree anyway, to see what Codebase does with a report that names a
 //!   file that is not staged. With `--log-opts=<revisions>` it reads the lines each commit of
-//!   `git rev-list <revisions>` adds (`git show -U0`), and a leak names its commit, as gitleaks'
+//!   `git rev-list <revisions>` adds (`git log -p -U0 -n 1`, run as gitleaks runs it), and a leak names its commit, as gitleaks'
 //!   does. As `git log -p` does, it shows a merge commit no diff, unless `--remerge-diff` is among
 //!   the revisions: then it shows what the merge changed against git's own automatic merge, and,
 //!   as gitleaks does with it, it names a file that holds a conflict `b/<path>`; `STANDIN_MODE=all-commits` makes it a scanner that reads every commit anyway, to see
@@ -223,16 +223,19 @@ fn commits(revisions: &str, everything: bool) -> Vec<Source> {
         if merge && !remerge {
             continue;
         }
+        // As gitleaks runs it: `git log -p -U0`, with the configuration and the environment it
+        // is given, and no option of its own for the colour or an external diff.
         let diff = git(
             ".",
             &[
                 "-c",
                 "core.quotepath=off",
-                "show",
+                "log",
+                "-p",
                 "-U0",
+                "-n",
+                "1",
                 "--format=",
-                "--no-color",
-                "--no-ext-diff",
                 if merge {
                     "--remerge-diff"
                 } else {
@@ -344,12 +347,19 @@ fn staged(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What git prints on stdout. What it prints on stderr is printed on the stand-in's, as gitleaks
+/// logs it as an error, and the scan goes on as gitleaks' does.
 fn git(source: &str, args: &[&str]) -> String {
     Command::new("git")
         .current_dir(source)
         .args(args)
         .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .map(|output| {
+            if !output.stderr.is_empty() {
+                eprint!("ERR [git] {}", String::from_utf8_lossy(&output.stderr));
+            }
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        })
         .unwrap_or_default()
 }
 

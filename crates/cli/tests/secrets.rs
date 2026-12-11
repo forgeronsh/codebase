@@ -320,7 +320,14 @@ fn nothing_holds_the_value_or_its_hash_even_when_the_scanner_prints_it_unredacte
             repo.stage_secret("src/app.txt");
             let before = repo.files();
             let run = repo.run_with(args, env);
-            assert_eq!(run.code, Some(1), "{env:?} {args:?}: {run:?}");
+            // A scanner that prints on stderr gives no result: gitleaks run to print errors only
+            // prints nothing there when its scan ends.
+            let chatty = env.contains(&("STANDIN_MODE", "chatty"));
+            assert_eq!(
+                run.code,
+                Some(if chatty { 2 } else { 1 }),
+                "{env:?} {args:?}: {run:?}"
+            );
             assert_clean("stdout", &run.stdout, &repo.value);
             assert_clean("stderr", &run.stderr, &repo.value);
             // The files of the run: nothing was added or changed in the repository, nothing is
@@ -1048,7 +1055,12 @@ fn no_output_of_a_range_or_the_history_holds_the_value_or_its_hash() {
                 }
                 let files = repo.files();
                 let run = repo.run_with(&args, env);
-                assert_eq!(run.code, Some(1), "{env:?} {args:?}: {run:?}");
+                let chatty = env.contains(&("STANDIN_MODE", "chatty"));
+                assert_eq!(
+                    run.code,
+                    Some(if chatty { 2 } else { 1 }),
+                    "{env:?} {args:?}: {run:?}"
+                );
                 assert_clean("stdout", &run.stdout, &repo.value);
                 assert_clean("stderr", &run.stderr, &repo.value);
                 assert_eq!(
@@ -1546,6 +1558,177 @@ fn the_file_of_a_resolved_conflict_keeps_its_name_when_a_b_folder_holds_the_same
         assert!(run.stdout.contains(" f.txt:2"), "{args:?}: {}", run.stdout);
         assert!(!run.stdout.contains("b/f.txt"), "{args:?}: {}", run.stdout);
     }
+}
+
+/// A history of three commits whose second adds the planted value and whose third removes it.
+/// Returns the ids, oldest first.
+fn added_then_removed(repo: &Repo) -> [String; 3] {
+    let base = repo.commit_clean("a.txt", "base");
+    let added = repo.commit_adding("s.txt", "adds a secret");
+    fs::remove_file(repo.root.join("s.txt")).unwrap();
+    let removed = repo.commit("removes it");
+    [base, added, removed]
+}
+
+/// Asserts that `--history` and the range `base..HEAD` both report the secret of `commit`.
+fn assert_commit_reported(repo: &Repo, base: &str, commit: &str, env: &[(&str, &str)], what: &str) {
+    let range = format!("{base}..HEAD");
+    for args in [&["--history"][..], &["--range", &range][..]] {
+        let run = repo.run_with(args, env);
+        assert_eq!(run.code, Some(1), "{what} {args:?}: {run:?}");
+        assert!(
+            run.stdout.contains(commit),
+            "{what} {args:?}: {}",
+            run.stdout
+        );
+        assert_clean("stdout", &run.stdout, &repo.value);
+        assert_clean("stderr", &run.stderr, &repo.value);
+    }
+}
+
+#[test]
+fn a_git_configuration_that_changes_the_patch_hides_nothing() {
+    for (key, value) in [
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("log.showSignature", "true"),
+        ("diff.orderFile", "does-not-exist"),
+    ] {
+        let repo = Repo::new("config-patch");
+        let [base, added, _] = added_then_removed(&repo);
+        git_must(&repo.root, &["config", key, value]);
+        assert_commit_reported(&repo, &base, &added, &[], key);
+    }
+}
+
+#[test]
+fn settings_of_the_caller_s_environment_hide_nothing() {
+    let repo = Repo::new("config-environment");
+    let [base, added, _] = added_then_removed(&repo);
+    let given: [&[(&str, &str)]; 2] = [
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "color.ui"),
+            ("GIT_CONFIG_VALUE_0", "always"),
+        ],
+        &[("GIT_CONFIG_PARAMETERS", "'color.ui'='always'")],
+    ];
+    for env in given {
+        assert_commit_reported(&repo, &base, &added, env, &format!("{env:?}"));
+    }
+}
+
+#[test]
+fn a_secret_of_the_root_commit_is_reported_whatever_log_show_root_says() {
+    let repo = Repo::new("config-root");
+    let root = repo.commit_adding("s.txt", "a root commit with a secret");
+    git_must(&repo.root, &["config", "log.showRoot", "false"]);
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains(&root), "{}", run.stdout);
+}
+
+#[test]
+fn a_committed_gitattributes_that_hides_the_diff_hides_nothing() {
+    for attributes in ["* -diff\n", "* binary\n", "*.txt diff=hidden\n"] {
+        let repo = Repo::new("attributes");
+        let [base, added, _] = added_then_removed(&repo);
+        git_must(&repo.root, &["config", "diff.hidden.textconv", "true"]);
+        repo.write(".gitattributes", attributes);
+        repo.commit("attributes");
+        assert_commit_reported(&repo, &base, &added, &[], attributes);
+    }
+}
+
+#[test]
+fn attributes_of_the_clone_itself_are_refused_in_every_scope() {
+    let repo = Repo::new("info-attributes");
+    let [base, ..] = added_then_removed(&repo);
+    repo.stage_secret("staged.txt");
+    let info = repo.root.join(".git").join("info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("attributes"), "# a comment\n\n").unwrap();
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(1), "comments only: {run:?}");
+    fs::write(info.join("attributes"), "* -diff\n").unwrap();
+    let range = format!("{base}..HEAD");
+    for args in [
+        &["--history"][..],
+        &["--range", &range][..],
+        &["--staged"][..],
+    ] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("attributes"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn a_replace_ref_or_a_graft_hides_no_commit() {
+    let repo = Repo::new("replace");
+    let [base, added, removed] = added_then_removed(&repo);
+    // A commit with the tree and the parent of the one before: the secret's commit, replaced by
+    // it, adds nothing.
+    let tree = git_out(&repo.root, &["rev-parse", &format!("{base}^{{tree}}")]);
+    let stand_in = git_out(
+        &repo.root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-m",
+            "stands in",
+        ],
+    );
+    git_must(&repo.root, &["replace", &added, &stand_in]);
+    assert_commit_reported(&repo, &base, &added, &[], "replace");
+    git_must(&repo.root, &["replace", "-d", &added]);
+    // A graft that gives the last commit the base as its parent: the secret's commit is out of
+    // the history git walks.
+    fs::write(
+        repo.root.join(".git").join("info").join("grafts"),
+        format!("{removed} {base}\n"),
+    )
+    .unwrap();
+    assert_commit_reported(&repo, &base, &added, &[], "graft");
+}
+
+#[test]
+fn a_partial_clone_that_cannot_fetch_an_object_gives_no_result() {
+    let repo = Repo::new("partial-source");
+    added_then_removed(&repo);
+    git_must(&repo.root, &["config", "uploadpack.allowFilter", "true"]);
+    let clone = repo.root.parent().unwrap().join("partial");
+    git_must(
+        &repo.root,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--filter=blob:none",
+            &format!("file://{}", repo.root.display()),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let gone = repo.root.parent().unwrap().join("partial-source-gone");
+    fs::rename(&repo.root, &gone).unwrap();
+    let mut command = repo.command(&["--history"]);
+    command.current_dir(&clone);
+    let run = Run::from(command.output().unwrap());
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("printed an error"), "{}", run.stderr);
+    fs::rename(&gone, &repo.root).unwrap();
 }
 
 /// A clone of `repo` that holds `depth` commits, and the folder it is in.
