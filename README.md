@@ -36,7 +36,7 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 ## Check the format
 
-`codebase format --check` routes the repository's files to the adapter that `.codebase/` names for `format` (by file type, as for [lint](docs/routing.md)), runs it, and reports each file the provider would change, without changing any. The first adapter is rustfmt for Rust files, which reads the edition and the style from the repository's `rustfmt.toml`:
+`codebase format --check` routes the repository's files to the adapter that `.codebase/` names for `format` (by file type, as for [lint](docs/routing.md)), runs it, and reports each file the provider would change, without changing any. The first adapter is rustfmt for Rust files, which reads the edition and the style from the repository's `rustfmt.toml`. Given files, rustfmt does not read the edition of `Cargo.toml` as `cargo fmt` does: without `edition` in `rustfmt.toml` (or `--edition` among the adapter's arguments) it formats at edition 2015, and its verdict can differ from `cargo fmt --check`:
 
 ```toml
 # .codebase/config.toml
