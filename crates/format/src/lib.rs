@@ -1,33 +1,46 @@
-//! `codebase format --check`: runs the providers of the repository's format adapters on the
-//! files that `.codebase/` routes to them, and reports each file a provider would change.
+//! `codebase format`: runs the providers of the repository's format adapters on the files that
+//! `.codebase/` routes to them.
 //!
-//! It is the run of `codebase lint` on the `format` intention: the same selection, routing,
-//! batches, limits, hooks, result and exit codes (0 when no file would change, 1 when one would,
-//! 2 when Codebase could not give the full result), all in [`codebase_runtime::diagnose`]. A
-//! format finding is a file, with the line of its first change; the provider's own severity is
-//! not read, and the reader of its output gives the finding the severity that fails a check
-//! (CB-35). Formatting the files is not part of this command yet, so `--check` is required:
-//! without it nothing runs, rather than a command that looks like it formats.
+//! `--check` reports each file a provider would change and changes none. It is the run of
+//! `codebase lint` on the `format` intention: the same selection, routing, batches, limits,
+//! hooks, result and exit codes (0 when no file would change, 1 when one would, 2 when Codebase
+//! could not give the full result), all in [`codebase_runtime::diagnose`]. A format finding is a
+//! file, with the line of its first change; the provider's own severity is not read, and the
+//! reader of its output gives the finding the severity that fails a check (CB-35).
+//!
+//! `--fix` has each provider rewrite the files routed to it, then checks again and reports what
+//! is still not formatted, so that the exit code says whether the repository is now formatted.
+//! It writes only files of the selection (see [`codebase_runtime::diagnose::fix`]). A mode is
+//! required, and only one: without one, or with both, nothing runs, rather than a command that
+//! may format when it was asked to look.
 
 use codebase_runtime::diagnose::{self, DiagnoseError, Diagnosed, Kind};
 
 /// `codebase format --check`.
-const FORMAT: Kind = Kind {
+const CHECK: Kind = Kind {
     intention: "format",
     command: "codebase format --check",
 };
 
+/// `codebase format --fix`.
+const FIX: Kind = Kind {
+    intention: "format",
+    command: "codebase format --fix",
+};
+
 /// The intention's name, for a message.
-pub const INTENTION: &str = FORMAT.intention;
+pub const INTENTION: &str = CHECK.intention;
 
 /// Why `codebase format` gives no result.
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {
     #[error(
-        "only `codebase format --check` exists: it reports the files the provider would change \
-         and changes none"
+        "`codebase format` needs a mode: `--check` reports the files the provider would change \
+         and changes none, `--fix` formats them"
     )]
-    CheckRequired,
+    ModeRequired,
+    #[error("`--check` and `--fix` cannot be given together: `--check` changes no file")]
+    ModesTogether,
     #[error(transparent)]
     Run(#[from] DiagnoseError),
 }
@@ -36,15 +49,19 @@ pub enum FormatError {
 /// names.
 ///
 /// # Errors
-/// `--check` is missing, or why there is no result to give.
+/// The mode is missing or given twice, or why there is no result to give.
 pub fn run(args: &[String], version: &str) -> Result<Diagnosed, FormatError> {
-    if !args.iter().any(|arg| arg == "--check") {
-        return Err(FormatError::CheckRequired);
-    }
+    let has = |mode: &str| args.iter().any(|arg| arg == mode);
+    let (check, fix) = (has("--check"), has("--fix"));
     let rest: Vec<String> = args
         .iter()
-        .filter(|arg| arg.as_str() != "--check")
+        .filter(|arg| !matches!(arg.as_str(), "--check" | "--fix"))
         .cloned()
         .collect();
-    Ok(diagnose::run(FORMAT, &rest, version)?)
+    match (check, fix) {
+        (false, false) => Err(FormatError::ModeRequired),
+        (true, true) => Err(FormatError::ModesTogether),
+        (true, false) => Ok(diagnose::run(CHECK, &rest, version)?),
+        (false, true) => Ok(diagnose::fix(FIX, &rest, version)?),
+    }
 }

@@ -21,6 +21,9 @@
 //! report (decision CB-64). A run whose only adapter is not routed has no other provider to
 //! report: its failure gives no result, as an error.
 //!
+//! `codebase format --fix` is the same run behind a step that writes (see [`fix`]): the providers
+//! are asked to fix the selected files, then the check runs again and is the result.
+//!
 //! `codebase format --check` is this run on the `format` intention, as `codebase lint` is on `lint`:
 //! the intention crates give the [`Kind`] and what is their own.
 //!
@@ -108,6 +111,25 @@ pub enum DiagnoseError {
     /// ends with it.
     #[error("adapter `{}`: `{}` {}", .0.adapter, .0.command, .0.message)]
     Provider(FailedProvider),
+    #[error(
+        "adapter `{adapter}` cannot fix only the selected files: its scope for `{intention}` is \
+         `workspace`, so its fix would rewrite files the selection leaves out; give it \
+         `scope = \"files\"` in {}",
+        adapter_file(adapter).display()
+    )]
+    FixNotLimited { adapter: String, intention: String },
+    #[error(
+        "adapter `{adapter}`: the `fix` of a file-scoped adapter must end with `--`, since the \
+         files follow it and a file named like an option must not be read as one: add it to {}",
+        adapter_file(adapter).display()
+    )]
+    FixArguments { adapter: String },
+    #[error(
+        "adapter `{adapter}`: its fix would also change `{file}`, which is not in the selection \
+         (a file the selection leaves out, declared by a selected file): nothing was written; \
+         format that file on its own, or put it in the selection"
+    )]
+    FixOutside { adapter: String, file: String },
     #[error(transparent)]
     Hook(#[from] HookError),
     #[error("the result cannot be written as JSON: {0}")]
@@ -121,12 +143,41 @@ pub struct Diagnosed {
     pub json: bool,
 }
 
+/// What a run does before it reads the providers' findings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Nothing: the providers check.
+    Check,
+    /// The providers first fix the selected files, then check them again.
+    Fix,
+}
+
 /// Runs the command `kind` with its arguments (`--json` only: a command takes its own options
 /// out first). `version` is the version of codebase that the result names.
 ///
 /// # Errors
 /// Why there is no result to give.
 pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
+    run_mode(kind, args, version, Mode::Check)
+}
+
+/// Like [`run`], but the providers first fix the files routed to them, and the result is the
+/// check that follows: what is still not right after the fix, so that the exit code says
+/// whether the repository is now clean. Nothing outside the selection is written: see [`fix`].
+///
+/// # Errors
+/// Why there is no result to give, which includes an adapter that cannot fix only the selected
+/// files; in that case nothing was written.
+pub fn fix(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
+    run_mode(kind, args, version, Mode::Fix)
+}
+
+fn run_mode(
+    kind: Kind,
+    args: &[String],
+    version: &str,
+    mode: Mode,
+) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
     for arg in args {
@@ -149,7 +200,7 @@ pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, Diag
     // or a run with a hook cannot do without it, and fails when git cannot list the files. A run
     // of one unrouted adapter and no hook has no use for it outside a repository: there is no
     // selection, and nothing is filtered.
-    let needs_selection = hooks.any() || matches!(plan, Plan::Routed);
+    let needs_selection = hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix;
     let (mut selection, skipped) = match repository::list(&loaded.root) {
         Ok(listing) => (Some(listing.files), listing.skipped),
         Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
@@ -161,6 +212,24 @@ pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, Diag
         let answer = before.run(&loaded.root, request, limits)?;
         *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
     }
+    let fix_failed = match (mode, &plan) {
+        (Mode::Check, _) => Vec::new(),
+        // The one adapter of an unrouted run has the scope `workspace`: it gets no file list.
+        (Mode::Fix, Plan::Single(adapter)) => {
+            return Err(DiagnoseError::FixNotLimited {
+                adapter: adapter.name().to_owned(),
+                intention: intention.to_owned(),
+            });
+        }
+        (Mode::Fix, Plan::Routed) => fixes::run(
+            &loaded.root,
+            &loaded.codebase,
+            intention,
+            selection.as_deref().unwrap_or_default(),
+            limits,
+            batches::budget(),
+        )?,
+    };
     let mut provided = match plan {
         Plan::Single(adapter) => check(
             &loaded.root,
@@ -179,6 +248,7 @@ pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, Diag
             batches::budget(),
         )?,
     };
+    provided.failed.splice(0..0, fix_failed);
     let selected: Option<BTreeSet<String>> = selection.map(|files| files.into_iter().collect());
     if let Some(selected) = &selected {
         provided.diagnostics = hook::within(provided.diagnostics, selected);
@@ -197,6 +267,8 @@ pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, Diag
     let report = with_sources(report, &loaded.root);
     Ok(Diagnosed { report, json })
 }
+
+mod fixes;
 
 /// How the intention runs.
 enum Plan<'a> {
@@ -419,36 +491,39 @@ fn identity(diagnostic: &Diagnostic) -> String {
     key
 }
 
-/// Runs the provider once with the `check` arguments for `files` within the limits and reads
-/// what it printed.
-fn check_once(
+/// A provider run that gave no result, as the error of the run.
+fn provider_failure(
+    adapter: &Adapter,
+    command: &str,
+    reason: &'static str,
+    message: String,
+) -> DiagnoseError {
+    DiagnoseError::Provider(FailedProvider {
+        adapter: adapter.name().to_owned(),
+        command: command.to_owned(),
+        reason,
+        message,
+    })
+}
+
+/// Runs the provider of `adapter` with `args` at the root, within the limits, or says why it gave
+/// no result: it cannot be found or started, passed the timeout or the output limit.
+fn start(
     root: &Path,
     adapter: &Adapter,
-    intention: &str,
-    files: &[String],
+    args: &[String],
+    command: &str,
     limits: Limits,
-) -> Result<Provided, DiagnoseError> {
-    let granted = adapter.require(intention, &[Capability::Check])?;
-    // `require` granted `check`, so its arguments are there; an empty list would be refused
-    // by the adapter's parser.
-    let args = granted.check_args_for(files).unwrap_or_default();
-    let command = command_line(adapter.executable(), &args);
-    let started = Instant::now();
+) -> Result<runner::Finished, DiagnoseError> {
     let mut provider = Command::new(adapter.executable());
-    provider.args(&args).current_dir(root);
+    provider.args(args).current_dir(root);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
     };
-    let failure = |reason: &'static str, message: String| {
-        DiagnoseError::Provider(FailedProvider {
-            adapter: adapter.name().to_owned(),
-            command: command.clone(),
-            reason,
-            message,
-        })
-    };
-    let output = runner::run(provider, bounds).map_err(|error| match error {
+    let failure =
+        |reason: &'static str, message: String| provider_failure(adapter, command, reason, message);
+    runner::run(provider, bounds).map_err(|error| match error {
         RunError::Start(source) if source.kind() == std::io::ErrorKind::NotFound => failure(
             reason::NOT_FOUND,
             format!(
@@ -489,7 +564,28 @@ fn check_once(
         RunError::Io(source) => {
             failure(reason::UNREADABLE, format!("cannot be followed: {source}"))
         }
-    })?;
+    })
+}
+
+/// Runs the provider once with the `check` arguments for `files` within the limits and reads
+/// what it printed.
+fn check_once(
+    root: &Path,
+    adapter: &Adapter,
+    intention: &str,
+    files: &[String],
+    limits: Limits,
+) -> Result<Provided, DiagnoseError> {
+    let granted = adapter.require(intention, &[Capability::Check])?;
+    // `require` granted `check`, so its arguments are there; an empty list would be refused
+    // by the adapter's parser.
+    let args = granted.check_args_for(files).unwrap_or_default();
+    let command = command_line(adapter.executable(), &args);
+    let started = Instant::now();
+    let failure = |reason: &'static str, message: String| {
+        provider_failure(adapter, &command, reason, message)
+    };
+    let output = start(root, adapter, &args, &command, limits)?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let status = output.code.map_or(Status::Killed, Status::Exited);
     // A provider may print paths in full (rustfmt does, links resolved): the reader judges them

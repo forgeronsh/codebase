@@ -406,3 +406,42 @@ fn a_file_rustfmt_cannot_parse_gives_exit_2_after_a_fix() {
     // error is its own business, not asserted.
     assert_eq!(repo.read("src/broken.rs"), "fn broken( {\n");
 }
+
+#[test]
+fn a_fix_that_leaves_a_file_unformatted_gives_exit_1_from_the_check_that_follows() {
+    // `rustfmt --version` ends with code 0 and writes nothing: the fix did not do its work, and
+    // the exit code is the check's, not the fix's.
+    let repo = Repo::new("fix-does-nothing");
+    adapter_with(&repo, |text| {
+        text.replace("fix = [\"--\"]", "fix = [\"--version\", \"--\"]")
+    });
+    let run = repo.codebase(&["format", "--fix", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["failed"].as_array().unwrap().len(), 0, "{run:?}");
+    let diagnostics = document["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{run:?}");
+    assert_eq!(diagnostics[0]["location"]["path"], "src/unformatted.rs");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn a_fix_that_does_not_end_normally_is_a_failed_provider_and_gives_exit_2() {
+    // `rustfmt --check` ends with code 1 on the unformatted file and writes nothing.
+    let repo = Repo::new("fix-fails");
+    adapter_with(&repo, |text| {
+        text.replace("fix = [\"--\"]", "fix = [\"--check\", \"--\"]")
+    });
+    let run = repo.codebase(&["format", "--fix", "--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let document = run.document();
+    let failed = document["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{run:?}");
+    assert_eq!(failed[0]["adapter"], "rustfmt");
+    assert_eq!(failed[0]["reason"], "exit_code");
+    assert!(
+        failed[0]["command"].as_str().unwrap().contains("--check"),
+        "{run:?}"
+    );
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
