@@ -29,7 +29,7 @@
 //!
 //! The folder is `codebase-staged` in git's own directory (the one of the working tree, which has
 //! its own index), and holds `worktree/<file>`, the unstaged copies at the paths they have in the
-//! repository, so that `cp -R worktree/. .` puts all of them back by hand.
+//! repository, so that `cp -R worktree/. .` puts all of them back by hand (a copy is removed once its file is put back, so that the command never undoes a file already done).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -219,6 +219,11 @@ impl Aside {
                 conflicts.push(file.clone());
             }
             self.pending.retain(|pending| *pending != file);
+            // Restored: its set-aside copy is removed, so that the recovery by hand after a kill
+            // in the rest of this loop (`cp -R worktree/. .`) never puts the pre-run bytes over
+            // what is already merged. A copy that cannot be removed stays: a recovery that
+            // overwrites a merge is better than one that has lost the file.
+            drop(fs::remove_file(self.copy(WORKTREE, &file)));
         }
         let fully: Vec<String> = changed
             .iter()
@@ -454,7 +459,33 @@ fn copy(from: &Path, to: &Path) -> Result<(), StagedError> {
     {
         // Not flushed: the copy is made all the same.
     }
+    sync_folders(to);
     Ok(())
+}
+
+/// Flushes the folders that hold a copy inside `codebase-staged`, from its own up to the folder
+/// itself and the one that holds it: without it a power loss can leave the file out of the
+/// folder, after the working-tree file has been replaced. Best effort, as the file's own flush:
+/// a folder cannot be opened to be flushed on Windows, and that is no reason to refuse the copy.
+fn sync_folders(to: &Path) {
+    if !to.components().any(|part| part.as_os_str() == FOLDER) {
+        return;
+    }
+    for folder in to.ancestors().skip(1) {
+        if let Ok(opened) = fs::File::open(folder) {
+            // Nothing more can be done for a folder that refuses to flush.
+            drop(opened.sync_all());
+        }
+        if folder.file_name().is_some_and(|name| name == FOLDER) {
+            // The folder that holds it is flushed with the next step up, then the walk ends.
+            if let Some(parent) = folder.parent()
+                && let Ok(opened) = fs::File::open(parent)
+            {
+                drop(opened.sync_all());
+            }
+            break;
+        }
+    }
 }
 
 fn copy_permissions(from: &Path, to: &Path) -> Result<(), StagedError> {
