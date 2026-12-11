@@ -55,6 +55,22 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// Runs git in `root`, away from any repository the test itself runs in.
+fn git(root: &Path, args: &[&str]) {
+    let mut git = Command::new("git");
+    git.args(args).current_dir(root);
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
+        git.env_remove(name);
+    }
+    assert!(git.status().unwrap().success(), "git {args:?}");
+}
+
 /// A copy of the fixture repository `fixture`, its `.codebase/` the adapters of `provider`.
 struct Repo {
     root: PathBuf,
@@ -62,7 +78,18 @@ struct Repo {
 }
 
 impl Repo {
+    /// A real git repository, as `git init` makes it: the run has a selection.
     fn new(test: &str, fixture: &str, provider: &'static str) -> Self {
+        Self::make(test, fixture, provider, true)
+    }
+
+    /// A folder with an empty `.git`, which git does not take for a repository: the files cannot
+    /// be listed, and the run has no selection.
+    fn outside_git(test: &str, fixture: &str, provider: &'static str) -> Self {
+        Self::make(test, fixture, provider, false)
+    }
+
+    fn make(test: &str, fixture: &str, provider: &'static str, real: bool) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("lint")
             .join(format!("{test}-{fixture}-{provider}"));
@@ -75,7 +102,11 @@ impl Repo {
             &root.join(".codebase"),
         );
         // A repository of its own: the search for `.codebase` stops here.
-        fs::create_dir(root.join(".git")).unwrap();
+        if real {
+            git(&root, &["init", "-q"]);
+        } else {
+            fs::create_dir(root.join(".git")).unwrap();
+        }
         Self { root, provider }
     }
 
@@ -258,6 +289,38 @@ fn the_result_is_what_the_provider_found() {
         "the excerpt comes from the file: {}",
         view.stdout
     );
+}
+
+#[test]
+fn a_finding_on_a_file_git_ignores_is_dropped_and_outside_git_nothing_is_dropped() {
+    for provider in PROVIDERS {
+        let found = |repo: &Repo| -> Vec<String> {
+            fs::write(repo.root.join(".gitignore"), "build.txt\n").unwrap();
+            fs::write(repo.root.join("build.txt"), "// FIXME generated\n").unwrap();
+            let run = repo.lint(&["--json"]);
+            serde_json::from_str::<serde_json::Value>(&run.stdout).unwrap()["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["location"]["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let in_git = found(&Repo::new("ignored", "findings", provider));
+        assert!(
+            !in_git.contains(&"build.txt".to_owned()),
+            "{provider}: {in_git:?}"
+        );
+        assert!(
+            in_git.contains(&"src/app.txt".to_owned()),
+            "{provider}: {in_git:?}"
+        );
+        // Without a repository there is no selection and nothing is filtered.
+        let outside = found(&Repo::outside_git("ignored", "findings", provider));
+        assert!(
+            outside.contains(&"build.txt".to_owned()),
+            "{provider}: {outside:?}"
+        );
+    }
 }
 
 /// A path under the root that is a link to a file outside it: the provider follows the link and

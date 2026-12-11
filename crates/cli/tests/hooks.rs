@@ -210,6 +210,31 @@ fn hooks_that_change_nothing_leave_the_result_as_it_is() {
     assert_eq!(run.document(), bare.document());
 }
 
+/// A repository where the provider reports a finding on a file git ignores, as a build output.
+fn with_an_ignored_file(test: &str) -> Repo {
+    let repo = Repo::new(test, "findings");
+    fs::write(repo.root.join(".gitignore"), "build.txt\n").unwrap();
+    fs::write(repo.root.join("build.txt"), "// FIXME generated\n").unwrap();
+    repo
+}
+
+#[test]
+fn a_finding_on_a_file_git_ignores_never_reaches_the_result_with_or_without_a_hook() {
+    let bare = with_an_ignored_file("ignored-bare").lint();
+    assert_eq!(bare.code, Some(1), "{bare:?}");
+    assert!(
+        !paths(&bare.document()).contains(&"build.txt".to_owned()),
+        "{bare:?}"
+    );
+    // Adding a hook that changes nothing does not change which findings are kept.
+    let mut repo = with_an_ignored_file("ignored-hooked");
+    repo.hook("before", "pass");
+    repo.hook("after", "pass");
+    let hooked = repo.lint();
+    assert_eq!(hooked.code, bare.code, "{hooked:?}");
+    assert_eq!(hooked.document(), bare.document());
+}
+
 #[test]
 fn an_after_hook_that_downgrades_a_rule_makes_lint_pass() {
     let bare = Repo::new("downgrade-bare", "findings").lint().document();
