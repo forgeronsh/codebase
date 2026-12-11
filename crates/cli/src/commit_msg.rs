@@ -1,5 +1,7 @@
 //! `codebase commit-msg FILE`: commitlint's verdict on the commit message in FILE, as git's
-//! commit-msg hook gives it, mapped into Codebase's result by `codebase-conventional`.
+//! commit-msg hook gives it, mapped into Codebase's result by `codebase-conventional`; and
+//! `codebase commit-msg --range BASE..HEAD`: the same, for the message of every commit of a
+//! range, as CI needs on a pull request.
 //!
 //! This is an adapter, not a checker (decision CB-178): it runs commitlint and tells what
 //! commitlint says. Codebase gives commitlint its own configuration and a formatter that prints
@@ -15,6 +17,17 @@
 //! message. The invariant: a message whose verdict cannot be obtained or read is never accepted.
 //! With a verdict, stdout is empty and the rules are on stderr; with none, stdout is empty and
 //! the reason is on stderr.
+//!
+//! A range is checked with one commitlint run per commit, oldest first, each given the message of
+//! the commit as `FILE` would be (decision of CB-87): the verdict of a run is then about one
+//! message, whose commit is known, and the rule of the file form holds for each. commitlint's own
+//! `--from` and `--to` would start Node once, but its report names no commit, so a finding would
+//! be matched to a commit by position, and a report that lost one message would shift every name
+//! after it. Merge commits are not listed (`git rev-list --no-merges`). The range gives 1 when any
+//! commit is refused, else 2 when any has no verdict, else 0, and names every commit that has
+//! something to say by its short hash. A failure that every run would share (commitlint cannot be
+//! found or started, a limit passed) stops the range at that commit, and says so: no commit is
+//! accepted unchecked.
 
 use std::fs::{self, DirBuilder, File};
 use std::io;
@@ -23,7 +36,8 @@ use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use codebase_conventional::{
-    CONFIG, CONFIG_FILE, EXECUTABLE, FORMATTER, FORMATTER_FILE, NoVerdict, arguments, verdict,
+    CONFIG, CONFIG_FILE, Checked, EXECUTABLE, FORMATTER, FORMATTER_FILE, NoVerdict, RangeOutcome,
+    Verdict, arguments, range_outcome, range_report, verdict,
 };
 use codebase_core::config::{CONFIG_FILE as CODEBASE_CONFIG, Config, FOLDER, Limits};
 use codebase_core::output::Status;
@@ -41,18 +55,25 @@ const NO_VERDICT: u8 = 2;
 /// The most bytes of a message the command reads: a message is text a person wrote.
 const MESSAGE_LIMIT: usize = 1024 * 1024;
 
-const USAGE: &str = "usage: codebase commit-msg FILE";
+const USAGE: &str = "usage: codebase commit-msg FILE, or codebase commit-msg --range BASE..HEAD";
 
 /// Runs the command with the arguments after its name.
 pub fn run(args: &[String]) -> ExitCode {
-    let [file] = args else {
-        eprintln!("codebase: {USAGE}");
-        return ExitCode::from(NO_VERDICT);
-    };
-    if file.starts_with('-') {
-        eprintln!("codebase: unknown option `{file}`: {USAGE}");
-        return ExitCode::from(NO_VERDICT);
+    match args {
+        [option, range] if option == "--range" => run_range(range),
+        [file] if !file.starts_with('-') => run_file(file),
+        [option] if option.starts_with('-') && option != "--range" => {
+            eprintln!("codebase: unknown option `{option}`: {USAGE}");
+            ExitCode::from(NO_VERDICT)
+        }
+        _ => {
+            eprintln!("codebase: {USAGE}");
+            ExitCode::from(NO_VERDICT)
+        }
     }
+}
+
+fn run_file(file: &str) -> ExitCode {
     match check(Path::new(file)) {
         Ok(verdict) => {
             eprint!("{}", verdict.report());
@@ -69,22 +90,172 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
+fn run_range(range: &str) -> ExitCode {
+    match check_range(range) {
+        Ok(Some(checked)) => {
+            eprint!("{}", range_report(&checked));
+            match range_outcome(&checked) {
+                RangeOutcome::Accepted => ExitCode::SUCCESS,
+                RangeOutcome::Refused => ExitCode::from(REFUSED),
+                RangeOutcome::NoVerdict => ExitCode::from(NO_VERDICT),
+            }
+        }
+        Ok(None) => {
+            eprintln!("codebase: no commit to check in {range}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("codebase: no verdict on the commits of {range}: {reason}");
+            ExitCode::from(NO_VERDICT)
+        }
+    }
+}
+
 /// commitlint's verdict on the message in `file`, or why there is none.
-fn check(file: &Path) -> Result<codebase_conventional::Verdict, String> {
+fn check(file: &Path) -> Result<Verdict, String> {
     let cwd = std::env::current_dir()
         .map_err(|error| format!("the current folder cannot be read: {error}"))?;
     let limits = limits(&cwd)?;
     let message = std::path::absolute(file)
         .map_err(|error| format!("{} cannot be read: {error}", file.display()))?;
-    read_message(&message)?;
-    let program = find_commitlint(&cwd);
-    let supplied = Supplied::write()
-        .map_err(|error| format!("the configuration for commitlint cannot be written: {error}"))?;
-    let mut command = Command::new(&program);
+    read_message(&message, &message.display().to_string())?;
+    let tool = Tool::new(cwd, limits)?;
+    tool.verdict(&message).map_err(Failure::into_reason)
+}
+
+/// The commits of `range` with commitlint's verdict on each message, oldest first; `None` when
+/// the range holds no commit to check. A range that cannot be listed is an error.
+fn check_range(range: &str) -> Result<Option<Vec<Checked>>, String> {
+    let (before, after) = range
+        .split_once("..")
+        .ok_or_else(|| format!("{range:?} is not a range: {USAGE}"))?;
+    if before.is_empty() || after.trim_start_matches('.').is_empty() {
+        return Err(format!("{range:?} is not a range: {USAGE}"));
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("the current folder cannot be read: {error}"))?;
+    let limits = limits(&cwd)?;
+    let commits = list_commits(&cwd, range, limits)?;
+    if commits.is_empty() {
+        return Ok(None);
+    }
+    let tool = Tool::new(cwd, limits)?;
+    let message = tool.supplied.folder.join("message");
+    let mut checked = Vec::with_capacity(commits.len());
+    for (position, commit) in commits.iter().enumerate() {
+        let (name, result) = match commit_message(&tool, commit, &message) {
+            Ok(name) => {
+                let result = tool.verdict(&message);
+                (name, result)
+            }
+            Err((name, reason)) => (name, Err(Failure::Message(reason))),
+        };
+        match result {
+            Ok(verdict) => checked.push(Checked {
+                commit: name,
+                result: Ok(verdict),
+            }),
+            Err(Failure::Message(reason)) => checked.push(Checked {
+                commit: name,
+                result: Err(reason),
+            }),
+            Err(Failure::Tool(reason)) => {
+                let left = commits.len() - position - 1;
+                checked.push(Checked {
+                    commit: name,
+                    result: Err(format!(
+                        "{reason}; the range stops here, {left} later {} not checked",
+                        if left == 1 {
+                            "commit is"
+                        } else {
+                            "commits are"
+                        }
+                    )),
+                });
+                break;
+            }
+        }
+    }
+    Ok(Some(checked))
+}
+
+/// The full hashes of the commits of `range` that are not merges, oldest first.
+fn list_commits(cwd: &Path, range: &str, limits: Limits) -> Result<Vec<String>, String> {
+    let mut command = Command::new("git");
     command
-        .args(arguments(&supplied.config, &supplied.formatter, &message))
-        .current_dir(&cwd);
-    let finished = runner::run(
+        .args(["rev-list", "--no-merges", "--reverse", "--end-of-options"])
+        .arg(range)
+        .current_dir(cwd);
+    let finished = git(command, limits, "git rev-list")?;
+    if finished.code != Some(0) {
+        return Err(format!(
+            "git cannot list {range}{}",
+            stderr_excerpt(&finished.stderr)
+        ));
+    }
+    let text = String::from_utf8(finished.stdout)
+        .map_err(|_| "git rev-list printed what is not text".to_owned())?;
+    text.lines()
+        .map(|line| {
+            if (40..=64).contains(&line.len()) && line.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                Ok(line.to_owned())
+            } else {
+                Err(format!("git rev-list printed `{line}`, which is no commit"))
+            }
+        })
+        .collect()
+}
+
+/// Writes the message of `commit` to `file`, after checking it is text commitlint can be given.
+/// Gives the commit's short hash, which names it in the report, or, when git cannot say it, the
+/// full hash with the reason.
+fn commit_message(tool: &Tool, commit: &str, file: &Path) -> Result<String, (String, String)> {
+    let fail = |reason: String| (commit.to_owned(), reason);
+    let mut command = Command::new("git");
+    command
+        .args([
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "--pretty=format:%h%n%B",
+            "--end-of-options",
+        ])
+        .arg(commit)
+        .current_dir(&tool.cwd);
+    let finished = git(command, tool.limits, "git log").map_err(&fail)?;
+    if finished.code != Some(0) {
+        return Err(fail(format!(
+            "git cannot read the commit{}",
+            stderr_excerpt(&finished.stderr)
+        )));
+    }
+    let split = finished.stdout.iter().position(|byte| *byte == b'\n');
+    let (head, body) = finished
+        .stdout
+        .split_at(split.map_or(finished.stdout.len(), |at| at + 1));
+    let short = std::str::from_utf8(head)
+        .ok()
+        .map(str::trim_end)
+        .filter(|short| {
+            (4..=64).contains(&short.len()) && short.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| fail("git printed no short hash for the commit".to_owned()))?
+        .to_owned();
+    let name = |reason: String| (short.clone(), reason);
+    fs::write(file, body).map_err(|error| {
+        name(format!(
+            "the message cannot be written for commitlint: {error}"
+        ))
+    })?;
+    read_message(file, "the message of the commit").map_err(name)?;
+    Ok(short)
+}
+
+/// Runs git, within the limits of a run.
+fn git(command: Command, limits: Limits, what: &str) -> Result<runner::Finished, String> {
+    runner::run(
         command,
         runner::Limits {
             timeout: limits.timeout(),
@@ -92,70 +263,133 @@ fn check(file: &Path) -> Result<codebase_conventional::Verdict, String> {
         },
     )
     .map_err(|error| match error {
-        RunError::Start(source) if source.kind() == io::ErrorKind::NotFound => format!(
-            "`{}` cannot be found: install commitlint in the repository (`package.json`, with \
-             @commitlint/config-conventional) or put it on the PATH",
-            program.display()
-        ),
-        RunError::Start(source) => {
-            format!("`{}` cannot be started: {source}", program.display())
+        RunError::Start(source) if source.kind() == io::ErrorKind::NotFound => {
+            "git cannot be found: a range is listed by git".to_owned()
         }
-        RunError::TimedOut { exited } => format!(
-            "commitlint {}; it was stopped: raise `limits.timeout_seconds` in {}/{CODEBASE_CONFIG} \
-             if it needs longer",
-            if exited {
-                format!(
-                    "exited, but a process it started kept its output open past the timeout of \
-                     {} s",
-                    limits.timeout_seconds()
-                )
-            } else {
-                format!(
-                    "did not end within the timeout of {} s",
-                    limits.timeout_seconds()
-                )
-            },
-            FOLDER
-        ),
-        RunError::OutputLimit => format!(
-            "commitlint printed more than the output limit of {} MiB on stdout; it was stopped: \
-             raise `limits.output_mib` in {FOLDER}/{CODEBASE_CONFIG}",
-            limits.output_mib()
-        ),
-        RunError::Io(source) => format!("commitlint cannot be followed: {source}"),
-    })?;
-    let status = finished.code.map_or(Status::Killed, Status::Exited);
-    verdict(status, &finished.stdout).map_err(|error| {
-        let excerpt = match error {
-            // commitlint says why on stderr when it cannot do its work.
-            NoVerdict::Output(_) => stderr_excerpt(&finished.stderr),
-            NoVerdict::NothingLinted | NoVerdict::TooMany(_) => String::new(),
-        };
-        format!("{error}{excerpt}")
+        error @ (RunError::Start(_)
+        | RunError::TimedOut { .. }
+        | RunError::OutputLimit
+        | RunError::Io(_)) => format!("{what}: {error}"),
     })
+}
+
+/// Why a message has no verdict: of that message alone, or of the run of commitlint, which every
+/// message would share.
+enum Failure {
+    Message(String),
+    Tool(String),
+}
+
+impl Failure {
+    fn into_reason(self) -> String {
+        match self {
+            Self::Message(reason) | Self::Tool(reason) => reason,
+        }
+    }
+}
+
+/// commitlint as this run uses it: where it is, the files it is given, where it runs, within
+/// what limits.
+struct Tool {
+    program: PathBuf,
+    supplied: Supplied,
+    cwd: PathBuf,
+    limits: Limits,
+}
+
+impl Tool {
+    fn new(cwd: PathBuf, limits: Limits) -> Result<Self, String> {
+        let program = find_commitlint(&cwd);
+        let supplied = Supplied::write().map_err(|error| {
+            format!("the configuration for commitlint cannot be written: {error}")
+        })?;
+        Ok(Self {
+            program,
+            supplied,
+            cwd,
+            limits,
+        })
+    }
+
+    /// commitlint's verdict on the message in `message`, an absolute path.
+    fn verdict(&self, message: &Path) -> Result<Verdict, Failure> {
+        let program = &self.program;
+        let limits = self.limits;
+        let mut command = Command::new(program);
+        command
+            .args(arguments(
+                &self.supplied.config,
+                &self.supplied.formatter,
+                message,
+            ))
+            .current_dir(&self.cwd);
+        let finished = runner::run(
+            command,
+            runner::Limits {
+                timeout: limits.timeout(),
+                output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
+            },
+        )
+        .map_err(|error| {
+            Failure::Tool(match error {
+                RunError::Start(source) if source.kind() == io::ErrorKind::NotFound => format!(
+                    "`{}` cannot be found: install commitlint in the repository (`package.json`, \
+                     with @commitlint/config-conventional) or put it on the PATH",
+                    program.display()
+                ),
+                RunError::Start(source) => {
+                    format!("`{}` cannot be started: {source}", program.display())
+                }
+                RunError::TimedOut { exited } => format!(
+                    "commitlint {}; it was stopped: raise `limits.timeout_seconds` in \
+                     {FOLDER}/{CODEBASE_CONFIG} if it needs longer",
+                    if exited {
+                        format!(
+                            "exited, but a process it started kept its output open past the \
+                             timeout of {} s",
+                            limits.timeout_seconds()
+                        )
+                    } else {
+                        format!(
+                            "did not end within the timeout of {} s",
+                            limits.timeout_seconds()
+                        )
+                    }
+                ),
+                RunError::OutputLimit => format!(
+                    "commitlint printed more than the output limit of {} MiB on stdout; it was \
+                     stopped: raise `limits.output_mib` in {FOLDER}/{CODEBASE_CONFIG}",
+                    limits.output_mib()
+                ),
+                RunError::Io(source) => format!("commitlint cannot be followed: {source}"),
+            })
+        })?;
+        let status = finished.code.map_or(Status::Killed, Status::Exited);
+        verdict(status, &finished.stdout).map_err(|error| {
+            let excerpt = match error {
+                // commitlint says why on stderr when it cannot do its work.
+                NoVerdict::Output(_) => stderr_excerpt(&finished.stderr),
+                NoVerdict::NothingLinted | NoVerdict::TooMany(_) => String::new(),
+            };
+            Failure::Message(format!("{error}{excerpt}"))
+        })
+    }
 }
 
 /// Reads the message, only to know that it is text commitlint can be given: commitlint reads the
 /// file itself, so that it applies git's rules for comments to it.
-fn read_message(path: &Path) -> Result<(), String> {
-    let cannot =
-        |error: &dyn std::fmt::Display| format!("{} cannot be read: {error}", path.display());
+fn read_message(path: &Path, name: &str) -> Result<(), String> {
+    let cannot = |error: &dyn std::fmt::Display| format!("{name} cannot be read: {error}");
     let file = File::open(path).map_err(|error| cannot(&error))?;
     let read = runner::read_bounded(file, MESSAGE_LIMIT).map_err(|error| cannot(&error))?;
     if read.over {
         return Err(format!(
-            "{} is larger than {} KiB: it is not a commit message",
-            path.display(),
+            "{name} is larger than {} KiB: it is not a commit message",
             MESSAGE_LIMIT / 1024
         ));
     }
-    std::str::from_utf8(&read.bytes).map_err(|error| {
-        format!(
-            "{} is not UTF-8 (at byte {})",
-            path.display(),
-            error.valid_up_to()
-        )
-    })?;
+    std::str::from_utf8(&read.bytes)
+        .map_err(|error| format!("{name} is not UTF-8 (at byte {})", error.valid_up_to()))?;
     Ok(())
 }
 

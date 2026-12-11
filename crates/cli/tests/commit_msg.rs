@@ -689,7 +689,7 @@ fn merge_commits_in_the_range_are_skipped() {
     let (repo, base) = repo_with_base("range-merge");
     repo.git(&["checkout", "-q", "-b", "side"]);
     repo.commit("feat: on the side");
-    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["checkout", "-q", "-"]);
     repo.commit("fix: on main");
     // A message commitlint would refuse, which no run may see.
     repo.git(&["merge", "-q", "--no-ff", "-m", "bad merge message", "side"]);
@@ -763,21 +763,22 @@ fn a_refused_commit_and_one_without_a_verdict_exit_1_and_both_are_named() {
 }
 
 #[test]
-fn a_commit_message_that_is_not_utf_8_is_no_verdict_and_commitlint_never_sees_it() {
-    let (repo, base) = repo_with_base("range-not-utf8");
+fn a_commit_message_in_another_encoding_reaches_commitlint_as_utf_8() {
+    let (repo, base) = repo_with_base("range-latin1");
     let file = repo.root.join("message.txt");
     fs::write(&file, b"feat: a\xe9b\n").unwrap();
-    repo.git(&["commit", "--allow-empty", "-q", "-F", "message.txt"]);
-    let hash = repo.git(&["rev-parse", "--short", "HEAD"]);
+    repo.git(&[
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "--allow-empty",
+        "-q",
+        "-F",
+        "message.txt",
+    ]);
     let run = repo.range(&format!("{base}..HEAD"));
-    assert_eq!(run.code, NO_RESULT, "{}", run.stderr);
-    assert!(
-        run.stderr.contains(&format!("no verdict on commit {hash}")),
-        "{}",
-        run.stderr
-    );
-    assert!(run.stderr.contains("not UTF-8"), "{}", run.stderr);
-    assert_eq!(repo.calls(), 0);
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert_eq!(repo.seen("seen.messages"), "---\nfeat: a\u{e9}b\n\n");
 }
 
 #[test]
