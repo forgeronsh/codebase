@@ -1274,7 +1274,7 @@ mod tests {
             batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
         let budget = fixed + batches::fixed_cost("", &files[..1]);
         let provided = check(&root, &adapter, "format", &files, Limits::default(), budget)
-            .unwrap_or_else(|_| panic!("rustfmt failed"));
+            .unwrap_or_else(|error| panic!("rustfmt failed: {error}"));
         assert_eq!(provided.batched, vec![("rustfmt".to_owned(), 2)]);
         assert_eq!(found(&provided), vec!["src/sub/m.rs".to_owned()]);
     }
