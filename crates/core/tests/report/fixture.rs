@@ -3,9 +3,11 @@
 //! and excerpts whose line numbers take one, two and three digits; and the same result with files
 //! that no provider covered, of two types.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason, skip};
+use codebase_core::diagnostics::rule_map::{RuleMap, ToolRules};
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 
 fn n(value: u32) -> NonZeroU32 {
@@ -143,4 +145,30 @@ pub fn fixture_with_failed() -> Report {
             reason: reason::NOT_FOUND,
             message: "cannot be found: install `jsonlint` or put it on the PATH".to_owned(),
         })
+}
+
+/// A map for the fixture's tools, as it would be written for them: biome at the version of the
+/// fixture, oxlint at another.
+const TOOLS: &[ToolRules] = &[
+    ToolRules {
+        provider: "biome",
+        versions: &["2.6.10"],
+        rules: &[("noUnusedVariables", "no-unused-vars")],
+    },
+    ToolRules {
+        provider: "oxlint",
+        versions: &["1.97.0"],
+        rules: &[("eqeqeq", "eqeqeq")],
+    },
+];
+
+/// The fixture with the rule map applied: one finding has a central rule, a biome rule is
+/// unknown to the map, oxlint ran at a version the map was not written for, and ruff is not in
+/// the map at all.
+pub fn fixture_with_central_rules() -> Report {
+    let versions = BTreeMap::from([
+        ("biome".to_owned(), Some("2.6.10".to_owned())),
+        ("oxlint".to_owned(), Some("1.98.0".to_owned())),
+    ]);
+    fixture().central_rules(&RuleMap::new(TOOLS), &versions)
 }

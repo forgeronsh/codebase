@@ -4,6 +4,8 @@
 name = "clippy"
 provider = "clippy"
 executable = "cargo"
+# How cargo prints the version of clippy, which the rule map is written for.
+version = ["clippy", "--version"]
 
 [intentions.lint]
 output = "cargo-json"

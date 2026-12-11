@@ -3,12 +3,13 @@
 //! their facets;
 //! `codebase lint` runs the lint provider; `codebase format --check` runs the format provider
 //! and reports the files it would change, and `codebase format --fix` formats them and checks
-//! again; `codebase [name]` greets.
+//! again, both on the files changed since a base with `--changed`; `codebase [name]` greets.
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
 use codebase_core::diagnostics::json::to_json;
+use codebase_core::diagnostics::sarif::report_to_sarif;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::project::Project;
 use codebase_runtime::diagnose::{DiagnoseError, Diagnosed};
@@ -49,11 +50,19 @@ fn finish<E: ToString>(intention: &str, result: Result<Diagnosed, E>) -> ExitCod
     }
 }
 
-/// Prints the result as JSON or for a person, and returns its exit code.
+/// Prints the result as SARIF, as JSON or for a person, and returns its exit code.
 fn print(diagnosed: Diagnosed) -> Result<u8, String> {
-    let Diagnosed { report, json } = diagnosed;
+    let Diagnosed {
+        report,
+        json,
+        sarif,
+    } = diagnosed;
     let code = report.exit_code();
-    if json {
+    if sarif {
+        let log = report_to_sarif(&report)
+            .map_err(|error| format!("the result cannot be written as SARIF: {error}"))?;
+        println!("{log}");
+    } else if json {
         let document =
             to_json(&report).map_err(|error| DiagnoseError::Json(error.to_string()).to_string())?;
         println!("{document}");

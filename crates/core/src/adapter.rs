@@ -88,6 +88,7 @@ pub struct Adapter {
     name: String,
     provider: String,
     executable: String,
+    version: Option<Vec<String>>,
     intentions: BTreeMap<String, Intention>,
 }
 
@@ -335,6 +336,8 @@ struct Document {
     name: String,
     provider: String,
     executable: String,
+    #[serde(default)]
+    version: Option<Vec<String>>,
     intentions: BTreeMap<String, IntentionDocument>,
 }
 
@@ -387,6 +390,24 @@ impl Adapter {
         ] {
             if value.trim().is_empty() {
                 return Err(invalid(field, "is blank: give it a value"));
+            }
+        }
+        if let Some(version) = &document.version {
+            if version.is_empty() {
+                return Err(invalid(
+                    "version",
+                    "is empty: give the arguments with which the executable prints the \
+                     provider's version, or remove the field",
+                ));
+            }
+            if let Some(position) = version.iter().position(|arg| arg.trim().is_empty()) {
+                return Err(invalid(
+                    "version",
+                    &format!(
+                        "has a blank argument at position {}: remove it or give it a value",
+                        position + 1
+                    ),
+                ));
             }
         }
         if document.intentions.is_empty() {
@@ -516,6 +537,7 @@ impl Adapter {
             name: document.name,
             provider: document.provider,
             executable: document.executable,
+            version: document.version,
             intentions,
         })
     }
@@ -536,6 +558,14 @@ impl Adapter {
     #[must_use]
     pub fn executable(&self) -> &str {
         &self.executable
+    }
+
+    /// The arguments with which the executable prints the provider's version (`["clippy",
+    /// "--version"]` for `cargo`), when the adapter declares them. The rule map is written for
+    /// versions of a tool: without them no central rule name can be given.
+    #[must_use]
+    pub fn version_args(&self) -> Option<&[String]> {
+        self.version.as_deref()
     }
 
     /// The intentions the adapter serves, in name order.

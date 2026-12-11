@@ -70,8 +70,14 @@ struct Run {
 /// `codebase lint --json` in `root`. The variables cargo sets for this test that would steer
 /// the fixture's own build elsewhere are cleared, so that it builds in its own `target`.
 fn lint(root: &Path) -> Run {
+    lint_with(root, &["--json"])
+}
+
+/// `codebase lint` with `flags` in `root`, in the same environment as [`lint`].
+fn lint_with(root: &Path, flags: &[&str]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_codebase"))
-        .args(["lint", "--json"])
+        .arg("lint")
+        .args(flags)
         .current_dir(root)
         .env("NO_COLOR", "1")
         .env_remove("CARGO_TARGET_DIR")
@@ -192,4 +198,259 @@ fn a_type_error_gives_exit_2_and_no_clean_result() {
         run.stderr.contains("E0308") || run.stdout.contains("E0308"),
         "{run:?}"
     );
+}
+
+/// Declares, in the fixture's adapter, the command that prints the provider's version (the
+/// arguments given to its executable), or none.
+fn declare_version(root: &Path, version: Option<&[&str]>) {
+    let path = root.join(".codebase/adapters/clippy.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.starts_with("version ="))
+        .map(str::to_owned)
+        .collect();
+    if let Some(args) = version {
+        let quoted: Vec<String> = args.iter().map(|arg| format!("\"{arg}\"")).collect();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("executable ="))
+            .unwrap();
+        lines.insert(at + 1, format!("version = [{}]", quoted.join(", ")));
+    }
+    fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+/// The central rule of the finding whose native rule is `rule`.
+fn central_of(document: &Value, rule: &str) -> Value {
+    document["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["rule"] == rule)
+        .unwrap_or_else(|| panic!("no {rule}: {document}"))["central_rule"]
+        .clone()
+}
+
+#[test]
+fn the_unused_variable_has_the_central_rule_no_unused_vars_beside_its_native_id() {
+    let root = repo("central");
+    declare_version(&root, Some(&["clippy", "--version"]));
+    let run = lint(&root);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = document(&run);
+    let unused = document["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["rule"] == "unused_variables")
+        .unwrap();
+    assert_eq!(unused["central_rule"], "no-unused-vars", "{run:?}");
+    assert_eq!(unused["rule"], "unused_variables");
+    assert_eq!(document["rule_map"]["not_covered"], serde_json::json!([]));
+}
+
+#[test]
+fn a_native_rule_the_map_does_not_know_has_no_central_name_and_the_document_says_so() {
+    let root = repo("unknown-rule");
+    declare_version(&root, Some(&["clippy", "--version"]));
+    let document = document(&lint(&root));
+    assert_eq!(
+        central_of(&document, "clippy::bool_comparison"),
+        Value::Null
+    );
+    assert_eq!(central_of(&document, "clippy::ptr_arg"), Value::Null);
+    assert_eq!(
+        document["rule_map"]["unknown_rules"],
+        serde_json::json!([
+            {"provider": "clippy", "rule": "clippy::bool_comparison"},
+            {"provider": "clippy", "rule": "clippy::ptr_arg"},
+        ])
+    );
+}
+
+#[test]
+fn a_tool_version_the_map_does_not_cover_gives_no_central_names_and_the_document_says_so() {
+    let root = repo("version-not-covered");
+    // `cargo --version` prints cargo's own version, which is not one the map was written for.
+    declare_version(&root, Some(&["--version"]));
+    let run = lint(&root);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = document(&run);
+    for finding in document["diagnostics"].as_array().unwrap() {
+        assert_eq!(finding["central_rule"], Value::Null, "{finding}");
+    }
+    let not_covered = document["rule_map"]["not_covered"].as_array().unwrap();
+    assert_eq!(not_covered.len(), 1, "{run:?}");
+    assert_eq!(not_covered[0]["provider"], "clippy");
+    assert_eq!(not_covered[0]["reason"], "version_not_covered");
+    let version = not_covered[0]["tool_version"].as_str().unwrap();
+    assert!(version.starts_with("1."), "{version}");
+    // Nothing is said of unknown rules when the whole tool is not covered.
+    assert_eq!(document["rule_map"]["unknown_rules"], serde_json::json!([]));
+}
+
+#[test]
+fn an_adapter_that_declares_no_version_command_gives_no_central_names_and_says_so() {
+    let root = repo("version-undeclared");
+    declare_version(&root, None);
+    let document = document(&lint(&root));
+    for finding in document["diagnostics"].as_array().unwrap() {
+        assert_eq!(finding["central_rule"], Value::Null, "{finding}");
+    }
+    let not_covered = document["rule_map"]["not_covered"].as_array().unwrap();
+    assert_eq!(not_covered.len(), 1, "{document}");
+    assert_eq!(not_covered[0]["reason"], "version_unknown");
+    assert_eq!(not_covered[0]["tool_version"], Value::Null);
+}
+
+#[test]
+fn a_version_command_that_fails_is_a_version_unknown_not_a_failed_lint() {
+    let root = repo("version-fails");
+    declare_version(&root, Some(&["no-such-subcommand-of-cargo"]));
+    let run = lint(&root);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = document(&run);
+    assert_eq!(document["failed"], serde_json::json!([]), "{run:?}");
+    let not_covered = document["rule_map"]["not_covered"].as_array().unwrap();
+    assert_eq!(not_covered[0]["reason"], "version_unknown", "{run:?}");
+}
+
+// The SARIF 2.1.0 schema (draft-04) that crates/core/tests validates against.
+const SARIF_SCHEMA: &str = include_str!("../../core/tests/fixtures/sarif-schema-2.1.0.json");
+
+/// What the vendored schema says is wrong with the document; empty when it is valid SARIF.
+fn sarif_errors(document: &Value) -> Vec<String> {
+    let schema: Value = serde_json::from_str(SARIF_SCHEMA).unwrap();
+    let validator = jsonschema::draft4::options()
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap();
+    validator
+        .iter_errors(document)
+        .map(|error| format!("{} at {}", error, error.instance_path()))
+        .collect()
+}
+
+/// The log `codebase lint --sarif` printed, which must be valid SARIF 2.1.0.
+fn sarif(run: &Run) -> Value {
+    let log: Value = serde_json::from_str(&run.stdout)
+        .unwrap_or_else(|error| panic!("not JSON ({error}): {run:?}"));
+    let errors = sarif_errors(&log);
+    assert!(errors.is_empty(), "not SARIF 2.1.0: {errors:?}\n{run:?}");
+    log
+}
+
+/// Each result of the log as (rule, path, line, column), every run in order.
+fn sarif_findings(log: &Value) -> Vec<(String, String, u64, u64)> {
+    let mut found = Vec::new();
+    for run in log["runs"].as_array().unwrap() {
+        for result in run["results"].as_array().unwrap() {
+            let region = &result["locations"][0]["physicalLocation"];
+            found.push((
+                result["ruleId"].as_str().unwrap().to_owned(),
+                region["artifactLocation"]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                region["region"]["startLine"].as_u64().unwrap(),
+                region["region"]["startColumn"].as_u64().unwrap(),
+            ));
+        }
+    }
+    found
+}
+
+#[test]
+fn sarif_is_a_valid_log_of_clippy_s_findings_with_their_central_rule_names() {
+    let root = repo("sarif");
+    let run = lint_with(&root, &["--sarif"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let log = sarif(&run);
+    let found = sarif_findings(&log);
+    let wanted: Vec<_> = expected()
+        .into_iter()
+        .map(|(rule, _, path, line, column)| (rule, path, line, column))
+        .collect();
+    assert_eq!(found, wanted, "{run:?}");
+    // The central rule sits in the result's property bag beside the native `ruleId`, and only
+    // the finding the map knows has one.
+    let results = log["runs"][0]["results"].as_array().unwrap();
+    let central: Vec<_> = results
+        .iter()
+        .map(|result| {
+            (
+                result["ruleId"].as_str().unwrap(),
+                result["properties"]["centralRule"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        central,
+        [
+            ("unused_variables", Some("no-unused-vars")),
+            ("clippy::bool_comparison", None),
+            ("clippy::ptr_arg", None),
+        ],
+        "{run:?}"
+    );
+}
+
+#[test]
+fn the_sarif_log_and_the_json_document_of_a_run_hold_the_same_findings() {
+    let root = repo("sarif-json");
+    let as_json = lint(&root);
+    let as_sarif = lint_with(&root, &["--sarif"]);
+    let from_json: Vec<_> = findings(&document(&as_json))
+        .into_iter()
+        .map(|(rule, _, path, line, column)| (rule, path, line, column))
+        .collect();
+    assert_eq!(sarif_findings(&sarif(&as_sarif)), from_json, "{as_sarif:?}");
+    assert_eq!(as_json.code, as_sarif.code);
+}
+
+#[test]
+fn sarif_and_json_together_are_refused_with_exit_2_and_a_usage_message() {
+    let root = repo("sarif-and-json");
+    for flags in [["--sarif", "--json"], ["--json", "--sarif"]] {
+        let run = lint_with(&root, &flags);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert_eq!(run.stdout, "", "{run:?}");
+        assert!(
+            run.stderr.contains("--sarif") && run.stderr.contains("--json"),
+            "{run:?}"
+        );
+    }
+}
+
+#[test]
+fn a_provider_that_failed_is_a_run_that_did_not_succeed_in_the_sarif_log() {
+    let root = repo("sarif-failed");
+    let lib = root.join("src/lib.rs");
+    let mut text = fs::read_to_string(&lib).unwrap();
+    text.push_str("\npub fn typed() -> u32 {\n    \"text\"\n}\n");
+    fs::write(&lib, text).unwrap();
+    let run = lint_with(&root, &["--sarif"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let log = sarif(&run);
+    let runs = log["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{run:?}");
+    assert_eq!(runs[0]["tool"]["driver"]["name"], "clippy");
+    let invocation = &runs[0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], false, "{run:?}");
+    let message = invocation["toolExecutionNotifications"][0]["message"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("E0308"), "{message}");
+    assert_eq!(runs[0]["results"].as_array().unwrap().len(), 0, "{run:?}");
+}
+
+#[test]
+fn a_run_that_succeeded_says_so_in_the_sarif_log() {
+    let root = repo("sarif-succeeded");
+    let run = lint_with(&root, &["--sarif"]);
+    let log = sarif(&run);
+    for run in log["runs"].as_array().unwrap() {
+        assert_eq!(run["invocations"][0]["executionSuccessful"], true);
+    }
 }
