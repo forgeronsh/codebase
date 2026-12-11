@@ -9,7 +9,7 @@
 //! repository.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -247,8 +247,10 @@ fn is_plain_file(root: &Path, path: &str, folders: &mut BTreeMap<String, bool>) 
     let mut relative = String::new();
     let mut on_disk = root.to_owned();
     while let Some(part) = parts.next() {
-        // git lists no `..` nor `.`; anything that could climb is refused all the same.
-        if part.is_empty() || part == "." || part == ".." {
+        // git lists no `..` nor `.`; anything that could climb is refused all the same, and so
+        // is a name that is more than a name on some platform: on Windows `\` separates and
+        // `C:` or a stream name leaves the folder, so `push` could climb out of the root.
+        if !is_plain_name(part) {
             return false;
         }
         if !relative.is_empty() {
@@ -268,6 +270,12 @@ fn is_plain_file(root: &Path, path: &str, folders: &mut BTreeMap<String, bool>) 
         }
     }
     false
+}
+
+/// Whether a part of a listed path is a plain name, the same on every platform: not empty, not
+/// `.` or `..`, and holding no `\`, `:` or NUL.
+fn is_plain_name(part: &str) -> bool {
+    !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', ':', '\0'])
 }
 
 /// The projects of the repository at `root`, from its `files` as [`files`] lists them.
@@ -292,11 +300,30 @@ pub fn projects(root: &Path, files: &[String]) -> Result<Vec<Project>, LoadError
     })
 }
 
+/// The most a manifest may hold: a real one is a few kilobytes, and a repository is not trusted
+/// to keep a huge or endless file out of a path discovery reads.
+const MAX_MANIFEST_BYTES: u64 = 1 << 20;
+
+/// A manifest's text, refused when it is larger than [`MAX_MANIFEST_BYTES`].
 fn read(path: &Path) -> Result<String, LoadError> {
-    std::fs::read_to_string(path).map_err(|source| LoadError::Read {
+    let failed = |source| LoadError::Read {
         path: path.to_owned(),
         source,
-    })
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(failed)?;
+    if u64::try_from(bytes.len()).is_ok_and(|length| length > MAX_MANIFEST_BYTES) {
+        return Err(LoadError::Invalid {
+            path: path.to_owned(),
+            line: None,
+            message: format!("is larger than {MAX_MANIFEST_BYTES} bytes: it is not a manifest"),
+        });
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        .map_err(failed)
 }
 
 #[cfg(test)]

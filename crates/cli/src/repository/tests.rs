@@ -316,6 +316,38 @@ fn a_malformed_manifest_is_an_error_naming_its_file() {
     );
 }
 
+#[test]
+fn a_manifest_over_the_size_limit_is_an_error_naming_its_file() {
+    let repo = polyglot();
+    let big = format!("{{ \"name\": \"{}\" }}", "x".repeat(1 << 20));
+    let path = repo.write(&["packages/ui/package.json"], &big);
+    let listed = files(repo.path()).unwrap();
+    let error = projects(repo.path(), &listed).unwrap_err();
+    let shown = error.to_string();
+    assert!(
+        shown.starts_with(&path.display().to_string()),
+        "{shown} does not start with {}",
+        path.display()
+    );
+    assert!(shown.contains("larger than"), "{shown}");
+}
+
+/// A name that is a separator or a drive on Windows is not read as one name anywhere.
+#[test]
+fn a_part_of_a_listed_path_that_is_not_a_plain_name_is_not_listed() {
+    let repo = polyglot();
+    for part in ["back\\slash", "C:", "C:evil", "stream:name"] {
+        repo.write(&[part, "Cargo.toml"], "[package]\nname = \"x\"\n");
+        repo.write(&["plain", part], "x");
+    }
+    repo.write(&["plain", "Cargo.toml"], "[package]\nname = \"plain\"\n");
+    let listed = files(repo.path()).unwrap();
+    assert!(listed.iter().any(|f| f == "plain/Cargo.toml"), "{listed:?}");
+    for path in &listed {
+        assert!(!path.contains(['\\', ':']), "{path} is listed: {listed:?}");
+    }
+}
+
 #[cfg(unix)]
 mod links {
     use std::fs;
