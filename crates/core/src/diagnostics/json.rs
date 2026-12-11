@@ -175,6 +175,9 @@ struct Summary {
     infos: u32,
     files_with_findings: u32,
     files_checked: u32,
+    /// True when the run does not count files (a scan of commits, a provider that checks the
+    /// whole workspace and says no count): `files_checked` is then 0 and says nothing.
+    files_unknown: bool,
     fixable: Fixable,
     duration_ms: u64,
     providers: Vec<Provider>,
@@ -257,6 +260,7 @@ impl<'a> Document<'a> {
                 infos: summary.infos,
                 files_with_findings: summary.files_with_findings,
                 files_checked: report.files_checked,
+                files_unknown: report.files_unknown,
                 fixable: Fixable {
                     safe: summary.fixable_safe,
                     unsafe_: summary.fixable_unsafe,
