@@ -1,16 +1,13 @@
 #!/usr/bin/env sh
 # Lint, format check and type check: CI runs it in the `lint` job, `scripts/check` locally.
-# In CI ($GITHUB_ACTIONS=true), each tool prints in GitHub's format where it can, so that
-# findings become annotations on the diff.
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo fmt --all --check
-if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-  cargo clippy --workspace --all-targets --locked --message-format short -- -D warnings
-else
-  cargo clippy --workspace --all-targets --locked -- -D warnings
-fi
+# Codebase checks itself the way it asks other repositories to (CB-94): `.codebase/` routes
+# `format` to rustfmt and `lint` to clippy, with `-D warnings` and every target, as this script
+# did when it called them directly. The binary is the one of this workspace.
+cargo run --quiet --locked -p codebase-cli -- format --check
+cargo run --quiet --locked -p codebase-cli -- lint
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check advisories licenses bans sources
 else
