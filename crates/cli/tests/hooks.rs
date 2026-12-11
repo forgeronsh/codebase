@@ -464,3 +464,51 @@ fn a_hook_that_is_a_dangling_link_gives_no_result_instead_of_no_hook() {
     let run = repo.lint();
     run.assert_no_result(&hook_file("after"));
 }
+
+/// Makes the hook of `phase` a link to `target`; the file must not be there.
+#[cfg(unix)]
+fn link_hook(repo: &Repo, phase: &str, target: &Path) {
+    let file = repo.root.join(".codebase/hooks").join(hook_name(phase));
+    std::os::unix::fs::symlink(target, &file).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_that_is_a_link_leaving_the_root_is_refused_and_not_run() {
+    for phase in ["before", "after"] {
+        let mut repo = Repo::new(&format!("hook-link-out-{phase}"), "findings");
+        repo.hook(phase, "pass");
+        let outside = repo.record.join("outside_hook");
+        fs::copy(
+            examples().join(format!("standin_hook{}", std::env::consts::EXE_SUFFIX)),
+            &outside,
+        )
+        .unwrap();
+        fs::remove_file(repo.root.join(".codebase/hooks").join(hook_name(phase))).unwrap();
+        link_hook(&repo, phase, &outside);
+        let run = repo.lint();
+        run.assert_no_result(&hook_file(phase));
+        assert!(run.stderr.contains("leaves the root"), "{run:?}");
+        assert!(
+            !repo.record.join(format!("{phase}.json")).exists(),
+            "the hook ran"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_that_is_a_link_staying_under_the_root_is_run() {
+    let mut repo = Repo::new("hook-link-in", "findings");
+    repo.hook("before", "pass");
+    let inside = repo.root.join(".codebase/vendor_hook");
+    fs::rename(
+        repo.root.join(".codebase/hooks").join(hook_name("before")),
+        &inside,
+    )
+    .unwrap();
+    link_hook(&repo, "before", &inside);
+    let run = repo.lint();
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(repo.record.join("before.json").exists(), "{run:?}");
+}
