@@ -95,6 +95,24 @@ fn locations(start: &Path) -> Locations {
         .collect()
 }
 
+/// Where the repository is, for the scanner. It runs git in the git directory `source` (so that no
+/// `.gitleaksignore` of the work tree is read), with the pathspec `.`: once git knows a work tree,
+/// that pathspec is the git directory's place in it and holds no staged file, and the diff is
+/// empty. So the work tree git is told is the git directory itself, which makes `.` the whole
+/// index, whatever the caller's `GIT_WORK_TREE`, `core.worktree` or `git --work-tree` say (an
+/// environment variable wins over the configuration). The git directory is named too, and the
+/// index and the other variables stay as the caller gave them, absolute.
+fn scanner_places<'a>(
+    places: &'a Locations,
+    source: &'a Path,
+) -> impl Iterator<Item = (&'a str, &'a Path)> {
+    places
+        .iter()
+        .filter(|(name, _)| !matches!(*name, "GIT_DIR" | "GIT_WORK_TREE"))
+        .map(|(name, path)| (*name, path.as_path()))
+        .chain([("GIT_DIR", source), ("GIT_WORK_TREE", source)])
+}
+
 /// Runs `codebase secrets` with the arguments after `secrets`.
 pub fn run(args: &[String]) -> ExitCode {
     match secrets(args) {
@@ -261,7 +279,7 @@ fn scan(
     let mut provider = Command::new(scan.executable());
     provider
         .args(scan.args())
-        .envs(places.iter().map(|(name, path)| (name, path)))
+        .envs(scanner_places(places, &source))
         .current_dir(root);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
