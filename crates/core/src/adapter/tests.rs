@@ -129,6 +129,7 @@ fn every_dialect_is_accepted_by_its_name() {
         ("codebase-lines", OutputFormat::CodebaseLines),
         ("sarif", OutputFormat::Sarif),
         ("cargo-json", OutputFormat::CargoJson),
+        ("gitleaks-json", OutputFormat::GitleaksJson),
     ] {
         let source = OXLINT.replace(
             "output = \"codebase-json\"",
