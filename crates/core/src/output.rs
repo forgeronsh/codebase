@@ -27,10 +27,13 @@
 //!   located by the first primary span (a finding with a rule and no span has no location) and
 //!   named by the code the message carries, as it is printed: `clippy::needless_return` for
 //!   clippy, `unused_variables` for a rustc lint, which comes without the `clippy::` prefix.
-//!   Cargo checks a crate once per target and replays its messages each time, so a message
-//!   printed again identically is one finding; two messages that differ anywhere (two expansions
-//!   of one macro differ in their call site) are two findings, even when they reduce to the
-//!   same diagnostic. Only the first primary span places a finding: the others are not read.
+//!   Cargo checks a crate once per target and replays its messages each time. A replay is a
+//!   message with the same level, code, text and spans, expansions included, as one already
+//!   read: it is one finding. Its `rendered` text and its `children` are not compared, because
+//!   rustc attaches the note "on by default" to the first warning of a lint in each
+//!   compilation, so a replay can come without it. Two messages that differ in a span (two
+//!   expansions of one macro differ in their call site) are two findings, even when they
+//!   reduce to the same diagnostic. Only the first primary span places a finding: the others are not read.
 //!   A message with no rule and no span (a count of warnings) is not a finding; one with a span
 //!   and no rule is refused, and so is a level other than `warning`, `error`, `note`, `help` and
 //!   `failure-note`. Other `reason`s are no finding. It gives no number of files checked.
@@ -399,10 +402,18 @@ fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
                 let message = record
                     .message
                     .ok_or_else(|| at("a `compiler-message` record has no `message`".to_owned()))?;
-                // A replay prints the same message again, byte for byte; two findings that
-                // reduce to the same diagnostic (a macro invoked twice) differ in the rest of
-                // the message, such as the call site, and stay two.
-                let replay_key = message.to_string();
+                // A replay is the same finding printed again for another target. It is told
+                // by its level, code, text and spans (with their expansion, which tells two
+                // expansions of one macro apart) and not by `rendered` or `children`: rustc
+                // puts the note "on by default" on the first warning of a lint in each
+                // compilation, so a replay may come without it.
+                let replay_key = serde_json::json!([
+                    message.get("level"),
+                    message.get("code"),
+                    message.get("message"),
+                    message.get("spans"),
+                ])
+                .to_string();
                 let message: CargoMessage = serde_json::from_value(message)
                     .map_err(|error| at(format!("the `message` cannot be read: {error}")))?;
                 if let Some(diagnostic) = cargo_finding(provider, message).map_err(at)?
