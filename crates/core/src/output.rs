@@ -5,7 +5,8 @@
 //! or after the document, a record out of the grammar, a path that leaves the root or a position
 //! that cannot exist is an error, never fewer findings and never a clean result. A provider ends
 //! normally when it exits with 0 (nothing found) or 1 (findings); exiting with 1 while printing
-//! no finding is a contradiction, and refused too.
+//! no finding is a contradiction, and refused too. One dialect knows one more code: `cargo-json`
+//! reads cargo's 101 as a finished run on the conditions its entry gives (CB-203).
 //!
 //! The adapter's `output` names the dialect of what the provider prints, the exact shape and not
 //! only its syntax, and each dialect has exactly one reader here. A dialect is added with the
@@ -27,6 +28,31 @@
 //!   located by the first primary span (a finding with a rule and no span has no location) and
 //!   named by the code the message carries, as it is printed: `clippy::needless_return` for
 //!   clippy, `unused_variables` for a rustc lint, which comes without the `clippy::` prefix.
+//!   cargo writes a path with the separator of the system: on Windows, `src\lib.rs` is read as
+//!   `src/lib.rs`, as rustfmt's paths are; elsewhere a `\` is refused.
+//!   An error with a compiler error code (`E` followed by digits, such as `E0308`) or with no
+//!   code is a build that failed, never a finding: the output is refused, whatever the exit code.
+//!   The one codeless error read as no finding is rustc's summary `aborting due to ...`, which
+//!   carries no span; a `failure-note` (`For more information about this error ...`) is no
+//!   finding either. These are the only messages skipped; cargo's `could not compile` line goes
+//!   to stderr, which is not read.
+//!   Exit 101 is cargo's code both for denied lints (`-D warnings`) and for a build that failed.
+//!   On 101 the output is read only if it ends with a `build-finished` that says `success:
+//!   false` and holds at least one error, every error being a lint finding by the rule above;
+//!   anything else (a successful build, no error) is refused. On 0 and 1 the `build-finished`
+//!   must say `success: true`. A 101 run read this way is not the whole workspace: once a
+//!   crate fails on its denied lints, cargo starts no other crate, so the crates not compiled by
+//!   then (its dependents always, others depending on cargo's job order) are missing from the
+//!   output with their failures (a type error, a build script that fails), and the run fails
+//!   with the denied lints alone, never as a clean result (question CB-210).
+//!   A suggestion clippy or rustc makes is the finding's fix: the first `children` entry whose
+//!   spans carry a `suggested_replacement` gives one edit per such span, its text the
+//!   replacement, and its description the entry's message; when two of these edits overlap (rustc
+//!   prints alternatives, such as the imports it could add, as the spans of one child at one
+//!   place), they are choices and give no fix. The fix is safe only when every one
+//!   of its spans is `MachineApplicable`; `MaybeIncorrect`, `HasPlaceholders`, `Unspecified`, a
+//!   value this reader does not know, or none, make it unsafe. An edit's path and region are
+//!   checked as a finding's (an empty region inserts).
 //!   Cargo checks a crate once per target and replays its messages each time. A replay is a
 //!   message with the same level, code, text and spans, expansions included, as one already
 //!   read: it is one finding. Its `rendered` text and its `children` are not compared, because
@@ -67,7 +93,7 @@ use serde::Deserialize;
 
 use crate::adapter::OutputFormat;
 use crate::diagnostics::sarif::from_sarif;
-use crate::diagnostics::{Diagnostic, Fix, Location, Region, Severity};
+use crate::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 
 /// How the provider's process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,9 +175,9 @@ pub fn read(
     stdout: &[u8],
     asked: &Asked<'_>,
 ) -> Result<Findings, OutputError> {
-    match status {
-        Status::Exited(0 | 1) => {}
-        Status::Exited(_) | Status::Killed => return Err(OutputError::Failed(status)),
+    match (status, format) {
+        (Status::Exited(0 | 1), _) | (Status::Exited(CARGO_FAILED), OutputFormat::CargoJson) => {}
+        (Status::Exited(_) | Status::Killed, _) => return Err(OutputError::Failed(status)),
     }
     let text = std::str::from_utf8(stdout).map_err(|error| OutputError::NotUtf8 {
         offset: error.valid_up_to(),
@@ -168,7 +194,7 @@ pub fn read(
         OutputFormat::CodebaseJson => read_json(provider, text).map_err(malformed)?,
         OutputFormat::CodebaseLines => read_lines(provider, text).map_err(malformed)?,
         OutputFormat::Sarif => read_sarif(provider, text).map_err(malformed)?,
-        OutputFormat::CargoJson => read_cargo(provider, text).map_err(malformed)?,
+        OutputFormat::CargoJson => read_cargo(provider, text, status).map_err(malformed)?,
         OutputFormat::RustfmtDiff => read_rustfmt(provider, text, asked).map_err(malformed)?,
     };
     if status == Status::Exited(1) && findings.diagnostics.is_empty() {
@@ -391,7 +417,36 @@ struct CargoMessage {
     message: String,
     code: Option<CargoCode>,
     spans: Vec<CargoSpan>,
+    #[serde(default)]
+    children: Vec<CargoChild>,
 }
+
+/// A note or a help under a message: only its suggestions are read.
+#[derive(Deserialize)]
+struct CargoChild {
+    message: String,
+    #[serde(default)]
+    spans: Vec<CargoSuggestion>,
+}
+
+#[derive(Deserialize)]
+struct CargoSuggestion {
+    file_name: String,
+    line_start: u32,
+    line_end: u32,
+    column_start: u32,
+    column_end: u32,
+    #[serde(default)]
+    suggested_replacement: Option<String>,
+    #[serde(default)]
+    suggestion_applicability: Option<String>,
+}
+
+/// The code cargo exits with when a compilation failed, denied lints included.
+const CARGO_FAILED: i32 = 101;
+
+/// The one codeless error rustc prints that is not a failure of its own: the count after the errors.
+const CARGO_ABORTING: &str = "aborting due to ";
 
 #[derive(Deserialize)]
 struct CargoCode {
@@ -408,7 +463,8 @@ struct CargoSpan {
     column_end: u32,
 }
 
-fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
+fn read_cargo(provider: &str, text: &str, status: Status) -> Result<Findings, String> {
+    let denied = status == Status::Exited(CARGO_FAILED);
     let Some(body) = text.strip_suffix('\n') else {
         return Err("the output does not end with a new line, so it may be cut short".to_owned());
     };
@@ -426,10 +482,17 @@ fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
         let record: CargoRecord =
             serde_json::from_str(line).map_err(|error| at(error.to_string()))?;
         match record.reason.as_str() {
-            "build-finished" => match record.success {
-                Some(true) => finished = true,
-                Some(false) => return Err(at("the build did not succeed".to_owned())),
-                None => return Err(at("the `build-finished` record has no `success`".to_owned())),
+            "build-finished" => match (record.success, denied) {
+                (Some(true), false) | (Some(false), true) => finished = true,
+                (Some(false), false) => return Err(at("the build did not succeed".to_owned())),
+                (Some(true), true) => {
+                    return Err(at(format!(
+                        "cargo exited with {CARGO_FAILED} but says the build succeeded"
+                    )));
+                }
+                (None, _) => {
+                    return Err(at("the `build-finished` record has no `success`".to_owned()));
+                }
             },
             "compiler-message" => {
                 let message = record
@@ -464,6 +527,18 @@ fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
             "no `build-finished` record ends the output, so it may be cut short".to_owned(),
         );
     }
+    // Every error was checked to be a lint finding as it was read: on 101 there must be one,
+    // or nothing explains why cargo failed.
+    if denied
+        && !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        return Err(format!(
+            "cargo exited with {CARGO_FAILED} and printed no lint error, so the build failed for \
+             a reason the output does not hold"
+        ));
+    }
     Ok(Findings {
         diagnostics,
         files_checked: 0,
@@ -481,17 +556,32 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
     };
     let Some(code) = message.code else {
         // A count of warnings, or "aborting due to": no rule, no place. A message with a place
-        // and no rule is a finding that cannot be named, which is not skipped.
-        return if message.spans.is_empty() {
-            Ok(None)
-        } else {
+        // and no rule is a finding that cannot be named, which is not skipped, and an error with
+        // neither is a failure of the build (a syntax error has a place, a failed link has not).
+        return if !message.spans.is_empty() {
             Err(format!("`{}` has a span but no rule code", message.message))
+        } else if severity == Severity::Error && !message.message.starts_with(CARGO_ABORTING) {
+            Err(format!(
+                "the error `{}` has no rule code, so the build failed",
+                message.message
+            ))
+        } else {
+            Ok(None)
         };
     };
     if code.code.trim().is_empty() {
         return Err("the rule is blank".to_owned());
     }
-    let diagnostic = Diagnostic::new(provider, &code.code, severity, &message.message);
+    if severity == Severity::Error && is_compiler_error(&code.code) {
+        return Err(format!(
+            "the compiler error {} (`{}`) means the build failed, which is no lint result",
+            code.code, message.message
+        ));
+    }
+    let mut diagnostic = Diagnostic::new(provider, &code.code, severity, &message.message);
+    if let Some(fix) = cargo_fix(&message.children)? {
+        diagnostic = diagnostic.with_fix(fix);
+    }
     if message.spans.is_empty() {
         return Ok(Some(diagnostic));
     }
@@ -500,7 +590,7 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
         .iter()
         .find(|span| span.is_primary)
         .ok_or("the message has spans but none is primary, so it has no place")?;
-    check_path(&span.file_name)?;
+    let path = cargo_path(&span.file_name)?;
     let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
     let column =
         NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
@@ -518,8 +608,122 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
         region.to(end_line, end_column)
     };
     check_region(region, false)?;
-    Ok(Some(
-        diagnostic.at(Location::file(&span.file_name).region(region)),
+    Ok(Some(diagnostic.at(Location::file(path).region(region))))
+}
+
+/// A path as cargo printed it, with `/` separators and checked. On Windows a `\` is read as `/`,
+/// but a path that starts with `\\` (`\\server\share`, `\\?\UNC\...`) names another
+/// machine and is refused before the separators are read.
+fn cargo_path(printed: &str) -> Result<String, String> {
+    if printed.starts_with("\\\\") {
+        return Err(format!(
+            "the path `{printed}` is absolute: paths are relative to the root"
+        ));
+    }
+    let path = portable(printed);
+    check_path(&path)?;
+    Ok(path)
+}
+
+/// Whether a code is one of rustc's error codes, `E` followed by digits, and not a lint's name.
+fn is_compiler_error(code: &str) -> bool {
+    code.strip_prefix('E')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The fix of the first child that suggests one: an edit per span with a replacement, safe only
+/// when every span is `MachineApplicable`.
+fn cargo_fix(children: &[CargoChild]) -> Result<Option<Fix>, String> {
+    let Some(child) = children.iter().find(|child| {
+        child
+            .spans
+            .iter()
+            .any(|span| span.suggested_replacement.is_some())
+    }) else {
+        return Ok(None);
+    };
+    let suggestions: Vec<&CargoSuggestion> = child
+        .spans
+        .iter()
+        .filter(|span| span.suggested_replacement.is_some())
+        .collect();
+    let safety = if suggestions
+        .iter()
+        .all(|span| span.suggestion_applicability.as_deref() == Some("MachineApplicable"))
+    {
+        Safety::Safe
+    } else {
+        Safety::Unsafe
+    };
+    let edits = suggestions
+        .into_iter()
+        .map(|span| cargo_edit(span).map_err(|reason| format!("a fix: {reason}")))
+        .collect::<Result<Vec<Edit>, String>>()?;
+    // rustc prints alternatives ("consider importing one of these") as the spans of one child,
+    // at the same place: they are choices, not one fix, and applying them together is wrong.
+    if overlapping(&edits) {
+        return Ok(None);
+    }
+    let mut fix: Option<Fix> = None;
+    for edit in edits {
+        fix = Some(match fix {
+            None => Fix::new(safety, edit),
+            Some(fix) => fix.with_edit(edit),
+        });
+    }
+    Ok(fix.map(|fix| fix.described(&child.message)))
+}
+
+/// Whether two edits of one file touch the same text: their ranges intersect, or both insert at
+/// the same point, or one inserts inside the other's range.
+fn overlapping(edits: &[Edit]) -> bool {
+    let range = |edit: &Edit| {
+        let region = edit.region;
+        let start = (region.start_line, region.start_column);
+        let end = (
+            region.end_line.unwrap_or(region.start_line),
+            region.end_column,
+        );
+        (start, end)
+    };
+    edits.iter().enumerate().any(|(index, edit)| {
+        edits.iter().skip(index + 1).any(|other| {
+            if edit.path != other.path {
+                return false;
+            }
+            let (start, end) = range(edit);
+            let (other_start, other_end) = range(other);
+            let empty = start == end;
+            let other_empty = other_start == other_end;
+            // Ranges are half-open: two that only touch, one ending where the other starts,
+            // do not overlap, unless one of them is an insertion at that very point.
+            (start < other_end && other_start < end)
+                || (empty && other_empty && start == other_start)
+                || (empty && other_start < start && start < other_end)
+                || (other_empty && start < other_start && other_start < end)
+        })
+    })
+}
+
+fn cargo_edit(span: &CargoSuggestion) -> Result<Edit, String> {
+    let path = cargo_path(&span.file_name)?;
+    let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
+    let column =
+        NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
+    let end_line =
+        NonZeroU32::new(span.line_end).ok_or("line 0 does not exist: lines start at 1")?;
+    let end_column =
+        NonZeroU32::new(span.column_end).ok_or("column 0 does not exist: columns start at 1")?;
+    let region = if end_line == line {
+        Region::line(line).columns(column, end_column)
+    } else {
+        Region::line(line).column(column).to(end_line, end_column)
+    };
+    check_region(region, true)?;
+    Ok(Edit::new(
+        path,
+        region,
+        span.suggested_replacement.as_deref().unwrap_or_default(),
     ))
 }
 
