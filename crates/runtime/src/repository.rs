@@ -18,6 +18,7 @@ use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, AssembleError, CONFIG_FILE, Codebase, Config, FOLDER,
 };
 use codebase_core::diagnostics::report::{Skipped, skip};
+use codebase_core::ignore::{IGNORE_FILE, Ignore};
 use codebase_core::project::{self, Project};
 
 /// The variables with which git finds a repository. A git hook that runs codebase may set
@@ -30,7 +31,7 @@ pub const GIT_LOCATION: [&str; 5] = [
     "GIT_OBJECT_DIRECTORY",
 ];
 
-/// What `git ls-files` is run with so that it starts no program the repository chose, as the
+/// What every git command of this module is run with so that it starts no program the repository chose, as the
 /// documentation of git 2.43 lists them: the fsmonitor hook, the one program a listing starts
 /// from the repository's config, and the pager, which a listing to a pipe never starts but
 /// `--no-pager` rules out whatever the stream. A `-c` on the command line wins over every
@@ -99,6 +100,28 @@ pub enum LoadError {
         root: PathBuf,
         /// git's error, or why git did not run.
         message: String,
+    },
+    /// The base of `--changed` is not a commit git knows.
+    #[error(
+        "the base `{base}` is not a commit git knows in {}: name a branch, a tag or a commit \
+         that exists with `--base REF`",
+        .root.display()
+    )]
+    UnknownBase {
+        /// The repository's root.
+        root: PathBuf,
+        /// The base, as the caller wrote it or as the default branch was found.
+        base: String,
+    },
+    /// `--changed` has no base: the repository has no default branch git can name.
+    #[error(
+        "the default branch of {} cannot be found (no `origin/HEAD`, `main` or `master`): name \
+         the base to compare with `--base REF`",
+        .root.display()
+    )]
+    NoDefaultBranch {
+        /// The repository's root.
+        root: PathBuf,
     },
     /// An adapter is refused.
     #[error("{}: {source}", .path.display())]
@@ -189,6 +212,89 @@ pub fn load(start: &Path) -> Result<Loaded, LoadError> {
     Ok(Loaded { root, codebase })
 }
 
+/// What `.codebase/ignore.toml` leaves out of `intention`, as the paths of `files` that match
+/// its patterns: nothing when the file is missing or no pattern applies.
+///
+/// git does the matching, with the syntax of a `.gitignore` at the root: only the patterns of
+/// the file are given to it (`--exclude`, not `--exclude-standard`), so what the repository's
+/// own `.gitignore` says does not enter here.
+///
+/// # Errors
+///
+/// [`LoadError::Read`] or [`LoadError::Invalid`] (with the line) for the file, and
+/// [`LoadError::Git`] when git cannot be run or fails.
+pub fn left_out(
+    root: &Path,
+    intention: &str,
+    files: &[String],
+) -> Result<BTreeSet<String>, LoadError> {
+    let path = root.join(FOLDER).join(IGNORE_FILE);
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let ignore = Ignore::parse(&read(&path)?).map_err(|error| LoadError::Invalid {
+        path: path.clone(),
+        line: error.line(),
+        message: error.message().to_owned(),
+    })?;
+    let patterns = ignore.patterns(intention);
+    if patterns.is_empty() || files.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut args = vec![
+        "ls-files".to_owned(),
+        "-z".to_owned(),
+        "--cached".to_owned(),
+        "--others".to_owned(),
+        "--ignored".to_owned(),
+    ];
+    args.extend(
+        patterns
+            .iter()
+            .map(|pattern| format!("--exclude={pattern}")),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = git_success(root, &args)?;
+    let matched: BTreeSet<&[u8]> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .collect();
+    Ok(files
+        .iter()
+        .filter(|file| matched.contains(file.as_bytes()))
+        .cloned()
+        .collect())
+}
+
+/// Runs git with `args` at `root`, as [`GIT_NO_PROGRAM`] and [`GIT_LOCATION`] say, and gives
+/// what it printed whatever its status.
+fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, LoadError> {
+    let mut git = Command::new("git");
+    git.args(GIT_NO_PROGRAM).args(args).current_dir(root);
+    for name in GIT_LOCATION {
+        git.env_remove(name);
+    }
+    git.output().map_err(|error| LoadError::Git {
+        root: root.to_owned(),
+        message: format!("git cannot be run: {error}"),
+    })
+}
+
+/// Like [`git_output`], but a status other than success is [`LoadError::Git`] with git's first
+/// line of error.
+fn git_success(root: &Path, args: &[&str]) -> Result<std::process::Output, LoadError> {
+    let output = git_output(root, args)?;
+    if output.status.success() {
+        return Ok(output);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(LoadError::Git {
+        root: root.to_owned(),
+        message: stderr.lines().next().unwrap_or("git failed").to_owned(),
+    })
+}
+
 /// What discovery found: the files it keeps, and the files it left out with the reason.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Listing {
@@ -221,32 +327,16 @@ pub fn files(root: &Path) -> Result<Vec<String>, LoadError> {
 ///
 /// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
 pub fn list(root: &Path) -> Result<Listing, LoadError> {
-    let git_error = |message: String| LoadError::Git {
-        root: root.to_owned(),
-        message,
-    };
-    let mut git = Command::new("git");
-    git.args(GIT_NO_PROGRAM)
-        .args([
+    let output = git_success(
+        root,
+        &[
             "ls-files",
             "-z",
             "--cached",
             "--others",
             "--exclude-standard",
-        ])
-        .current_dir(root);
-    for name in GIT_LOCATION {
-        git.env_remove(name);
-    }
-    let output = git
-        .output()
-        .map_err(|error| git_error(format!("git cannot be run: {error}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(git_error(
-            stderr.lines().next().unwrap_or("git failed").to_owned(),
-        ));
-    }
+        ],
+    )?;
     // A path git lists more than once (an unmerged file, one per stage) is kept once.
     let listed: BTreeSet<&[u8]> = output
         .stdout
@@ -275,6 +365,251 @@ pub fn list(root: &Path) -> Result<Listing, LoadError> {
     }
     skipped.sort();
     Ok(Listing { files, skipped })
+}
+
+/// A git command that runs in `root`, finds that repository whatever the caller's environment
+/// says, and starts no program the repository chose (pitfall P3): every git call of the runtime
+/// is made from this one, the ones that write the index and the working tree included.
+pub(crate) fn git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.args(GIT_NO_PROGRAM).current_dir(root);
+    for name in GIT_LOCATION {
+        git.env_remove(name);
+    }
+    git
+}
+
+/// A git command of the staged scope: [`git`], on the index that git gave the hook this run is
+/// part of. `git commit -a` and `git commit -- <path>` run the pre-commit hook with
+/// `GIT_INDEX_FILE` on a temporary index that holds what the commit will contain, and that is the
+/// index a staged run must read and write: the repository's own holds something else. The path
+/// may be relative to the folder the hook runs in, so it is made absolute here, where that
+/// folder is still the current one.
+pub(crate) fn git_index(root: &Path) -> Command {
+    let mut git = git(root);
+    if let Some(index) = std::env::var_os("GIT_INDEX_FILE").filter(|index| !index.is_empty()) {
+        let index = PathBuf::from(index);
+        let index = if index.is_absolute() {
+            index
+        } else {
+            std::env::current_dir().map_or(index.clone(), |current| current.join(&index))
+        };
+        git.env("GIT_INDEX_FILE", index);
+    }
+    git
+}
+
+/// The regular files git has in its index that differ from the last commit (added, copied,
+/// modified, type changed), relative to `root` with `/` between folders; the files of the index that the
+/// commit already has, and the files it would delete, are not in it. A path that is not UTF-8
+/// has each invalid byte replaced, as [`list`] reports it.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn staged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
+    let mut git = git_index(root);
+    git.args([
+        "diff",
+        "--cached",
+        "--raw",
+        "-z",
+        "--relative",
+        "--no-renames",
+        "--no-ext-diff",
+        "--diff-filter=ACMRT",
+    ]);
+    let output = run(root, git)?;
+    // `:<old mode> <new mode> <old id> <new id> <status>` NUL path NUL, per file. Only an entry
+    // that is a regular file in the index is a staged file: a staged link or submodule has no
+    // content to run on, and whatever the working tree holds at its path is not what is staged.
+    let mut records = output.split(|byte| *byte == 0);
+    let mut found = BTreeSet::new();
+    while let (Some(header), Some(path)) = (records.next(), records.next()) {
+        let regular = header
+            .split(|byte| *byte == b' ')
+            .nth(1)
+            .is_some_and(|mode| mode == b"100644" || mode == b"100755");
+        if regular {
+            found.insert(lossy(path));
+        }
+    }
+    Ok(found)
+}
+
+/// The files whose working-tree copy differs from what git has in its index, relative to `root`
+/// with `/` between folders. A file that is staged and in this list has changes that are not
+/// staged.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn unstaged(root: &Path) -> Result<BTreeSet<String>, LoadError> {
+    let mut git = git_index(root);
+    git.args([
+        "diff",
+        "--name-only",
+        "-z",
+        "--relative",
+        "--no-renames",
+        "--no-ext-diff",
+    ]);
+    Ok(paths(&run(root, git)?))
+}
+
+/// What a git command printed on stdout.
+fn run(root: &Path, mut git: Command) -> Result<Vec<u8>, LoadError> {
+    let git_error = |message: String| LoadError::Git {
+        root: root.to_owned(),
+        message,
+    };
+    let output = git
+        .output()
+        .map_err(|error| git_error(format!("git cannot be run: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(git_error(
+            stderr.lines().next().unwrap_or("git failed").to_owned(),
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// The paths of a `-z` output.
+fn paths(output: &[u8]) -> BTreeSet<String> {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(lossy)
+        .collect()
+}
+
+/// What [`list`] gives, narrowed to the files that are staged: the staged scope of a run. The
+/// files left out are those of the staged files only.
+///
+/// # Errors
+///
+/// [`LoadError::Git`] when git cannot be run, or fails, for instance outside a repository.
+pub fn list_staged(root: &Path) -> Result<Listing, LoadError> {
+    let staged = staged(root)?;
+    let Listing { files, skipped } = list(root)?;
+    Ok(Listing {
+        files: files
+            .into_iter()
+            .filter(|path| staged.contains(path))
+            .collect(),
+        skipped: skipped
+            .into_iter()
+            .filter(|skipped| staged.contains(&skipped.path))
+            .collect(),
+    })
+}
+
+/// The commit `reference` names, as its full hash, or `None` when git knows no such commit.
+/// The reference is resolved with `--end-of-options`, so that a name that reads as an option is
+/// a name git does not know, never an option.
+fn commit_of(root: &Path, reference: &str) -> Result<Option<String>, LoadError> {
+    let spec = format!("{reference}^{{commit}}");
+    let output = git_output(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ],
+    )?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+    ))
+}
+
+/// The default branch of the repository: the one `origin/HEAD` points at, else `main` or
+/// `master`, local or on `origin`.
+fn default_branch(root: &Path) -> Result<Option<String>, LoadError> {
+    let pointed = git_output(
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )?;
+    if pointed.status.success() {
+        let name = String::from_utf8_lossy(&pointed.stdout).trim().to_owned();
+        if !name.is_empty() && commit_of(root, &name)?.is_some() {
+            return Ok(Some(name));
+        }
+    }
+    for name in ["main", "master", "origin/main", "origin/master"] {
+        if commit_of(root, name)?.is_some() {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// The files under `root` that changed since a base, relative to `root` with `/` between
+/// folders: those that differ from the merge base of `HEAD` and the base (committed, staged or
+/// not), and the new files git does not ignore. A file the change deleted is named too: it is
+/// for the caller to keep only those that [`list`] finds on disk.
+///
+/// The base is `base` when given, else the default branch (see [`default_branch`]).
+///
+/// # Errors
+///
+/// [`LoadError::UnknownBase`] when the base is not a commit git knows, [`LoadError::NoDefaultBranch`]
+/// when none is given and none is found, and [`LoadError::Git`] when git fails, for instance
+/// when `HEAD` has no commit yet.
+pub fn changed(root: &Path, base: Option<&str>) -> Result<BTreeSet<String>, LoadError> {
+    let (reference, resolved) = match base {
+        Some(reference) => (reference.to_owned(), commit_of(root, reference)?),
+        None => {
+            let name = default_branch(root)?.ok_or_else(|| LoadError::NoDefaultBranch {
+                root: root.to_owned(),
+            })?;
+            let resolved = commit_of(root, &name)?;
+            (name, resolved)
+        }
+    };
+    let resolved = resolved.ok_or_else(|| LoadError::UnknownBase {
+        root: root.to_owned(),
+        base: reference,
+    })?;
+    let merge_base = git_success(root, &["merge-base", "HEAD", &resolved])?;
+    let merge_base = String::from_utf8_lossy(&merge_base.stdout)
+        .trim()
+        .to_owned();
+    // `--relative` gives paths from `root` and only those under it; without renames a moved file
+    // is its old path, deleted, and its new one. Nothing here starts a diff or a text program.
+    let tracked = git_success(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--relative",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            &merge_base,
+            "--",
+        ],
+    )?;
+    let untracked = git_success(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    Ok(tracked
+        .stdout
+        .split(|byte| *byte == 0)
+        .chain(untracked.stdout.split(|byte| *byte == 0))
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// `bytes` as text, each invalid byte replaced by U+FFFD (`String::from_utf8_lossy` replaces a

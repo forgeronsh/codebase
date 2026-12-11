@@ -921,6 +921,7 @@ fn run_scanner(
             Path::new(FOLDER).join(CONFIG_FILE).display()
         )),
         RunError::Io(source) => failure(format!("cannot be followed: {source}")),
+        RunError::Interrupted => failure("was stopped: Codebase was interrupted".to_owned()),
     })?;
     // What the scanner said on stderr is dropped, not shown: it may hold what it read.
     let status = output.code.map_or(Status::Killed, Status::Exited);

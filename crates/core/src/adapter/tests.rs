@@ -643,6 +643,22 @@ fn a_file_scope_needs_the_placeholder_once_after_the_end_of_options() {
 }
 
 #[test]
+fn the_fix_of_a_file_scoped_adapter_ends_with_the_end_of_options() {
+    let fixing = FILE_LINTER.replace("[\"check\", \"files\"]", "[\"check\", \"fix\", \"files\"]");
+    // The routed files follow the `fix` arguments: `--` last, so that no file is read as an option.
+    let good = fixing.replace("languages", "fix = [\"--fix\", \"--\"]\nlanguages");
+    assert!(Adapter::parse(&good).is_ok());
+    let bare = fixing.replace("languages", "fix = [\"--fix\"]\nlanguages");
+    let message = parse_err(&bare);
+    assert!(message.contains("intentions.lint.fix"), "{message}");
+    assert!(message.contains("`--`"), "{message}");
+    let inside = fixing.replace("languages", "fix = [\"--\", \"--fix\"]\nlanguages");
+    assert!(parse_err(&inside).contains("intentions.lint.fix"));
+    // A workspace-scoped adapter has no files after its `fix`: no such rule.
+    assert!(Adapter::parse(&OXLINT.replace("[\"--fix\"]", "[\"--fix\", \"--strict\"]")).is_ok());
+}
+
+#[test]
 fn a_file_scope_without_check_arguments_is_refused() {
     let source = FILE_LINTER
         .replace("[\"check\", \"files\"]", "[\"files\"]")
@@ -658,4 +674,87 @@ fn only_a_file_scoped_check_may_hold_the_placeholder() {
     assert!(message.contains("scope"), "{message}");
     let fix = OXLINT.replace("[\"--fix\"]", "[\"--fix\", \"--\", \"{files}\"]");
     assert!(parse_err(&fix).contains("intentions.lint.fix"));
+}
+
+#[test]
+fn an_adapter_may_declare_how_its_executable_prints_the_version() {
+    let with = OXLINT.replace(
+        "executable = \"oxlint\"",
+        "executable = \"oxlint\"\nversion = [\"--version\"]",
+    );
+    let adapter = Adapter::parse(&with).unwrap();
+    assert_eq!(
+        adapter.version_args(),
+        Some(["--version".to_owned()].as_slice())
+    );
+    assert_eq!(Adapter::parse(OXLINT).unwrap().version_args(), None);
+}
+
+#[test]
+fn an_empty_or_blank_version_is_refused_and_named() {
+    let empty = OXLINT.replace(
+        "executable = \"oxlint\"",
+        "executable = \"oxlint\"\nversion = []",
+    );
+    let message = parse_err(&empty);
+    assert!(
+        message.contains("version") && message.contains("empty"),
+        "{message}"
+    );
+    let blank = OXLINT.replace(
+        "executable = \"oxlint\"",
+        "executable = \"oxlint\"\nversion = [\"-V\", \" \"]",
+    );
+    let message = parse_err(&blank);
+    assert!(
+        message.contains("version") && message.contains("position 2"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_unsafe_level_is_arguments_added_to_fix() {
+    let adapter = Adapter::parse(&OXLINT.replace(
+        "fix = [\"--fix\"]",
+        "fix = [\"--fix\"]\nunsafe-fix = [\"--fix-dangerously\"]",
+    ))
+    .unwrap();
+    let granted = adapter.require("lint", &[Capability::Fix]).unwrap();
+    assert_eq!(granted.fix_args(), Some(&["--fix".to_owned()][..]));
+    assert_eq!(
+        granted.unsafe_fix_args(),
+        Some(&["--fix-dangerously".to_owned()][..])
+    );
+}
+
+#[test]
+fn a_tool_with_no_unsafe_level_declares_none() {
+    let adapter = Adapter::parse(OXLINT).unwrap();
+    let granted = adapter.require("lint", &[Capability::Fix]).unwrap();
+    assert_eq!(granted.unsafe_fix_args(), None);
+}
+
+#[test]
+fn an_unsafe_level_without_fix_or_empty_or_blank_is_refused_with_its_field() {
+    for (source, wanted) in [
+        (
+            ESLINT_SARIF.to_owned() + "unsafe-fix = [\"--unsafe\"]\n",
+            "no `fix`",
+        ),
+        (
+            OXLINT.replace("fix = [\"--fix\"]", "fix = [\"--fix\"]\nunsafe-fix = []"),
+            "is empty",
+        ),
+        (
+            OXLINT.replace(
+                "fix = [\"--fix\"]",
+                "fix = [\"--fix\"]\nunsafe-fix = [\" \"]",
+            ),
+            "blank argument",
+        ),
+    ] {
+        let message = parse_err(&source);
+        assert!(message.contains("intentions.lint.unsafe-fix"), "{message}");
+        assert!(message.contains(wanted), "{message}");
+    }
 }

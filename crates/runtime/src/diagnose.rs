@@ -24,6 +24,12 @@
 //! `codebase format --fix` is the same run behind a step that writes (see [`fix`]): the providers
 //! are asked to fix the selected files, then the check runs again and is the result.
 //!
+//! A run has a [`Scope`]: the whole selection, or only the files staged in git, on their staged
+//! content (see [`crate::staged`]). The staged scope sets the unstaged part of staged files aside
+//! before anything reads a file, and puts it back at the end or on any error, so every provider
+//! and hook of the run sees the staged content; a provider that cannot be limited to files is
+//! refused there.
+//!
 //! `codebase format --check` is this run on the `format` intention, as `codebase lint` is on `lint`:
 //! the intention crates give the [`Kind`] and what is their own.
 //!
@@ -44,19 +50,20 @@
 //! unrouted adapter with no hook has no selection and nothing is filtered; routing or a hook
 //! there fails, because git cannot list the files.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use codebase_core::adapter::{Adapter, Capability, RequestError, Scope};
+use codebase_core::adapter::{Adapter, Capability, OutputFormat, RequestError, Scope as Tool};
 use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, Codebase, FOLDER, Limits,
 };
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
-use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
+use codebase_core::diagnostics::report::{FailedProvider, Report, Skipped, reason, skip};
+use codebase_core::diagnostics::rule_map::RuleMap;
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, Asked, OutputError, Status};
@@ -64,8 +71,10 @@ use codebase_core::routing::{RouteError, route};
 
 use crate::batches;
 use crate::hooks::{HookError, Hooks};
+use crate::interrupt;
 use crate::repository::{self, LoadError};
 use crate::runner::{self, RunError};
+use crate::staged::{Aside, StagedError};
 use crate::stderr::stderr_excerpt;
 
 /// A command that returns diagnostics: the intention whose adapters it runs, and how it is typed.
@@ -75,7 +84,26 @@ pub struct Kind {
     pub intention: &'static str,
     /// The command line, for a message.
     pub command: &'static str,
+    /// Whether the findings get the central rule of the rule map, beside the provider's own.
+    pub central_rules: bool,
+    /// Whether the command can print its result as a SARIF log (`--sarif`).
+    pub sarif: bool,
+    /// Whether the command takes `--changed` and `--base REF`, which keep the files changed
+    /// since a base.
+    pub changed: bool,
+    /// Whether a fix can be asked to apply the tool's unsafe fixes too (`--unsafe-fixes`).
+    pub unsafe_fixes: bool,
+    /// Whether a fix may use a tool that takes no file list (a workspace tool): what it changes
+    /// outside the selection is put back and reported.
+    pub workspace_fix: bool,
+    /// The most passes a fix makes: it is repeated while a pass changes files.
+    pub max_passes: u32,
 }
+
+/// The most passes a fix makes: it is repeated while a pass changes files, so that a tool whose
+/// first pass uncovers what a second removes ends clean, and a tool that never settles does not
+/// run for ever.
+pub const MAX_FIX_PASSES: u32 = 5;
 
 /// The type given to an uncovered file whose name has no known type.
 const UNKNOWN_TYPE: &str = "unknown";
@@ -85,6 +113,28 @@ const UNKNOWN_TYPE: &str = "unknown";
 pub enum DiagnoseError {
     #[error("unknown option `{option}`: run `{command}`, or `{command} --json` for an agent")]
     Usage { option: String, command: String },
+    #[error(
+        "`--json` and `--sarif` are two formats of one result: run `{command} --json` or `{command} --sarif`, not both"
+    )]
+    TwoFormats { command: String },
+    #[error("`--base` needs a base to compare with: `--base REF`")]
+    BaseValue,
+    #[error("`--base REF` names the base of `--changed`: add `--changed`, or drop `--base`")]
+    BaseAlone,
+    #[error("`--unsafe-fixes` goes with `--fix`: run `{command} --fix --unsafe-fixes`")]
+    UnsafeWithoutFix { command: String },
+    #[error(
+        "adapter `{adapter}` declares no unsafe level (`unsafe-fix`), so `--unsafe-fixes` has \
+         nothing to add to its fix: nothing was written; run `--fix` for the fixes the tool \
+         applies by itself"
+    )]
+    NoUnsafeLevel { adapter: String },
+    #[error(
+        "adapter `{adapter}`: its fix also changed `{file}`, which is not in the selection: \
+         put back (or removed, if the tool created it), but the files of the selection may have been fixed; run the command \
+         again without `--fix` to see what remains"
+    )]
+    FixReached { adapter: String, file: String },
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error(transparent)]
@@ -130,6 +180,15 @@ pub enum DiagnoseError {
          format that file on its own, or put it in the selection"
     )]
     FixOutside { adapter: String, file: String },
+    #[error(
+        "adapter `{adapter}` cannot be limited to the staged files: its scope for `{intention}`          is `workspace`, so it would check what is not staged too; give it `scope = \"files\"`          in {}, or run the command without `--staged`",
+        adapter_file(adapter).display()
+    )]
+    StagedNotLimited { adapter: String, intention: String },
+    #[error(transparent)]
+    Staged(#[from] StagedError),
+    #[error("Codebase was interrupted: the run was stopped, and what it set aside was put back")]
+    Interrupted,
     #[error(transparent)]
     Hook(#[from] HookError),
     #[error("the result cannot be written as JSON: {0}")]
@@ -141,6 +200,18 @@ pub enum DiagnoseError {
 pub struct Diagnosed {
     pub report: Report,
     pub json: bool,
+    /// Whether the command was asked for a SARIF log.
+    pub sarif: bool,
+}
+
+/// The files a run is about, before the `before` hook narrows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The files git lists and does not ignore: the selection of every run.
+    Repository,
+    /// Only those among them that are staged in git's index, and run on the staged content: the
+    /// unstaged part of a staged file is set aside meanwhile (see [`crate::staged`]).
+    Staged,
 }
 
 /// What a run does before it reads the providers' findings.
@@ -152,13 +223,18 @@ enum Mode {
     Fix,
 }
 
-/// Runs the command `kind` with its arguments (`--json` only: a command takes its own options
-/// out first). `version` is the version of codebase that the result names.
+/// Runs the command `kind` on the files of `scope` with its arguments (`--json` only: a command
+/// takes its own options out first). `version` is the version of codebase that the result names.
 ///
 /// # Errors
 /// Why there is no result to give.
-pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
-    run_mode(kind, args, version, Mode::Check)
+pub fn run(
+    kind: Kind,
+    scope: Scope,
+    args: &[String],
+    version: &str,
+) -> Result<Diagnosed, DiagnoseError> {
+    run_mode(kind, scope, args, version, Mode::Check)
 }
 
 /// Like [`run`], but the providers first fix the files routed to them, and the result is the
@@ -168,21 +244,38 @@ pub fn run(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, Diag
 /// # Errors
 /// Why there is no result to give, which includes an adapter that cannot fix only the selected
 /// files; in that case nothing was written.
-pub fn fix(kind: Kind, args: &[String], version: &str) -> Result<Diagnosed, DiagnoseError> {
-    run_mode(kind, args, version, Mode::Fix)
+pub fn fix(
+    kind: Kind,
+    scope: Scope,
+    args: &[String],
+    version: &str,
+) -> Result<Diagnosed, DiagnoseError> {
+    run_mode(kind, scope, args, version, Mode::Fix)
 }
 
 fn run_mode(
     kind: Kind,
+    scope: Scope,
     args: &[String],
     version: &str,
     mode: Mode,
 ) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
-    for arg in args {
+    let mut sarif = false;
+    let mut changed = false;
+    let mut base: Option<&str> = None;
+    let mut unsafe_fixes = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--sarif" if kind.sarif => sarif = true,
+            "--unsafe-fixes" if kind.unsafe_fixes => unsafe_fixes = true,
+            "--changed" if kind.changed => changed = true,
+            "--base" if kind.changed => {
+                base = Some(rest.next().ok_or(DiagnoseError::BaseValue)?.as_str());
+            }
             other => {
                 return Err(DiagnoseError::Usage {
                     option: other.to_owned(),
@@ -190,6 +283,19 @@ fn run_mode(
                 });
             }
         }
+    }
+    if unsafe_fixes && mode != Mode::Fix {
+        return Err(DiagnoseError::UnsafeWithoutFix {
+            command: kind.command.to_owned(),
+        });
+    }
+    if json && sarif {
+        return Err(DiagnoseError::TwoFormats {
+            command: kind.command.to_owned(),
+        });
+    }
+    if base.is_some() && !changed {
+        return Err(DiagnoseError::BaseAlone);
     }
     let start = std::env::current_dir().map_err(DiagnoseError::CurrentDir)?;
     let loaded = repository::load(&start)?;
@@ -200,11 +306,51 @@ fn run_mode(
     // or a run with a hook cannot do without it, and fails when git cannot list the files. A run
     // of one unrouted adapter and no hook has no use for it outside a repository: there is no
     // selection, and nothing is filtered.
-    let needs_selection = hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix;
-    let (mut selection, skipped) = match repository::list(&loaded.root) {
+    let needs_selection =
+        hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix || changed;
+    let listed = match scope {
+        Scope::Repository => repository::list(&loaded.root),
+        Scope::Staged => repository::list_staged(&loaded.root),
+    };
+    let (mut selection, mut skipped) = match listed {
         Ok(listing) => (Some(listing.files), listing.skipped),
-        Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
+        Err(LoadError::Git { .. }) if !needs_selection && scope == Scope::Repository => {
+            (None, Vec::new())
+        }
         Err(error) => return Err(error.into()),
+    };
+    if scope == Scope::Staged {
+        limited_to_selection(&loaded.codebase, intention, &plan, selection.as_deref())?;
+    }
+    // What git lists, before a hook narrows it: the files a fix must not change are those of
+    // this list that the selection leaves out.
+    let listed: Vec<String> = selection.clone().unwrap_or_default();
+    // What `.codebase/ignore.toml` leaves out of this intention is not selected, and is said.
+    if let Some(files) = &mut selection {
+        let ignored = repository::left_out(&loaded.root, intention, files)?;
+        if !ignored.is_empty() {
+            files.retain(|file| !ignored.contains(file));
+            skipped.extend(ignored.into_iter().map(|path| Skipped {
+                path,
+                reason: skip::IGNORED,
+            }));
+            skipped.sort();
+        }
+    }
+    // `--changed` keeps the files changed since the base, among those the selection holds: a
+    // file git ignores, or one the change deleted, is not in it, and no provider gets it.
+    if changed {
+        let changed = repository::changed(&loaded.root, base)?;
+        if let Some(files) = &mut selection {
+            files.retain(|file| changed.contains(file));
+        }
+        skipped.retain(|left_out| changed.contains(&left_out.path));
+    }
+    // From here on the run sees the staged content only. Whatever ends the run before the end of
+    // this function drops `aside`, which puts the unstaged part back and stages nothing.
+    let aside = match scope {
+        Scope::Repository => None,
+        Scope::Staged => Aside::begin(&loaded.root, selection.as_deref().unwrap_or_default())?,
     };
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
@@ -212,23 +358,46 @@ fn run_mode(
         let answer = before.run(&loaded.root, request, limits)?;
         *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
     }
+    let mut fix_passes = 0;
     let fix_failed = match (mode, &plan) {
         (Mode::Check, _) => Vec::new(),
         // The one adapter of an unrouted run has the scope `workspace`: it gets no file list.
         (Mode::Fix, Plan::Single(adapter)) => {
+            // The capability first, as a routed run looks at it: an adapter that does not
+            // declare `fix` is refused for that, not for its scope.
+            adapter.require(intention, &[Capability::Check, Capability::Fix])?;
             return Err(DiagnoseError::FixNotLimited {
                 adapter: adapter.name().to_owned(),
                 intention: intention.to_owned(),
             });
         }
-        (Mode::Fix, Plan::Routed) => fixes::run(
-            &loaded.root,
-            &loaded.codebase,
-            intention,
-            selection.as_deref().unwrap_or_default(),
-            limits,
-            batches::budget(),
-        )?,
+        (Mode::Fix, Plan::Routed) => {
+            let files = selection.as_deref().unwrap_or_default();
+            let kept: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+            let left_out: Vec<String> = listed
+                .iter()
+                .filter(|file| !kept.contains(file.as_str()))
+                .cloned()
+                .collect();
+            let fixed = fixes::run(
+                &loaded.root,
+                &loaded.codebase,
+                intention,
+                fixes::Selection {
+                    files,
+                    left_out: &left_out,
+                },
+                fixes::Level {
+                    unsafe_fixes,
+                    workspace_tools: kind.workspace_fix,
+                    max_passes: kind.max_passes,
+                },
+                limits,
+                batches::budget(),
+            )?;
+            fix_passes = fixed.passes;
+            fixed.failed
+        }
     };
     let mut provided = match plan {
         Plan::Single(adapter) => check(
@@ -248,6 +417,7 @@ fn run_mode(
             batches::budget(),
         )?,
     };
+    let fix_ended_normally = fix_failed.is_empty();
     provided.failed.splice(0..0, fix_failed);
     let selected: Option<BTreeSet<String>> = selection.map(|files| files.into_iter().collect());
     if let Some(selected) = &selected {
@@ -258,17 +428,80 @@ fn run_mode(
     report.tool_version = version.to_owned();
     // What discovery left out is the result's to say, whatever a hook does to the findings.
     report.skipped = skipped;
+    report.fix_passes = fix_passes;
+    // The central rules come from the map shipped with Codebase and from nowhere else. They are
+    // given before the `after` hook so that it sees them, and again after it so that it cannot
+    // set one.
+    let versions = if kind.central_rules {
+        let providers = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.provider.clone())
+            .collect();
+        versions::read(&loaded.root, &loaded.codebase, &providers, limits)
+    } else {
+        BTreeMap::new()
+    };
+    let rule_map = RuleMap::shipped();
+    if kind.central_rules {
+        report = report.central_rules(&rule_map, &versions);
+    }
     if let (Some(after), Some(selected)) = (&hooks.after, &selected) {
         let document = to_json(&report).map_err(|error| DiagnoseError::Json(error.to_string()))?;
         let answer = after.run(&loaded.root, document, limits)?;
         let changed = hook::read_after(&answer).map_err(|error| after.refused(error))?;
         report.diagnostics = hook::within(changed, selected);
+        if kind.central_rules {
+            report = report.central_rules(&rule_map, &versions);
+        }
     }
     let report = with_sources(report, &loaded.root);
-    Ok(Diagnosed { report, json })
+    if let Some(aside) = aside {
+        // An interrupt that arrived between two provider runs is a failure of the run too.
+        if interrupt::requested() {
+            return Err(DiagnoseError::Interrupted);
+        }
+        // A fix that did not end normally is not staged: what it wrote may be half of its work.
+        aside.finish(mode == Mode::Fix && fix_ended_normally)?;
+    }
+    Ok(Diagnosed {
+        report,
+        json,
+        sarif,
+    })
+}
+
+/// Refuses a staged run whose providers cannot be limited to the files it is about: a
+/// workspace-scoped provider reads and checks everything, the unstaged and the untracked too.
+fn limited_to_selection(
+    codebase: &Codebase,
+    intention: &str,
+    plan: &Plan<'_>,
+    selection: Option<&[String]>,
+) -> Result<(), DiagnoseError> {
+    let refused = |adapter: &Adapter| DiagnoseError::StagedNotLimited {
+        adapter: adapter.name().to_owned(),
+        intention: intention.to_owned(),
+    };
+    match plan {
+        Plan::Single(adapter) => Err(refused(adapter)),
+        Plan::Routed => {
+            let routing = route(codebase, intention, selection.unwrap_or_default())?;
+            for routed in routing.routes() {
+                let adapter = codebase
+                    .adapter(routed.adapter())
+                    .ok_or_else(|| DiagnoseError::NotLoaded(routed.adapter().to_owned()))?;
+                if scope_of(adapter, intention) != Some(Tool::Files) {
+                    return Err(refused(adapter));
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 mod fixes;
+mod versions;
 
 /// How the intention runs.
 enum Plan<'a> {
@@ -285,7 +518,7 @@ fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, Diagnos
     let routes = config.defaults(intention).next().is_some()
         || config.exceptions(intention).next().is_some();
     match codebase.adapter_for(intention) {
-        Some(adapter) if !routes && scope_of(adapter, intention) == Some(Scope::Workspace) => {
+        Some(adapter) if !routes && scope_of(adapter, intention) == Some(Tool::Workspace) => {
             Ok(Plan::Single(adapter))
         }
         // Named alone, it covers only the languages it declares: with none, nothing would run
@@ -309,7 +542,7 @@ fn plan<'a>(codebase: &'a Codebase, intention: &str) -> Result<Plan<'a>, Diagnos
     }
 }
 
-fn scope_of(adapter: &Adapter, intention: &str) -> Option<Scope> {
+fn scope_of(adapter: &Adapter, intention: &str) -> Option<Tool> {
     adapter.intention(intention).map(|served| served.scope())
 }
 
@@ -317,6 +550,8 @@ fn scope_of(adapter: &Adapter, intention: &str) -> Option<Scope> {
 struct Provided {
     diagnostics: Vec<Diagnostic>,
     files_checked: u32,
+    /// Whether a workspace-scoped provider ran and gave no count of files.
+    files_unknown: bool,
     duration_ms: u64,
     /// The files no adapter covered, with their types.
     uncovered: Vec<(String, String)>,
@@ -331,6 +566,11 @@ impl Provided {
         let report = Report::new(env!("CARGO_PKG_VERSION"), self.diagnostics)
             .files_checked(self.files_checked)
             .duration_ms(self.duration_ms);
+        let report = if self.files_unknown {
+            report.files_checked_unknown()
+        } else {
+            report
+        };
         let report = self
             .uncovered
             .into_iter()
@@ -366,6 +606,7 @@ fn run_routed(
     let mut merged = Provided {
         diagnostics: Vec::new(),
         files_checked: 0,
+        files_unknown: false,
         duration_ms: 0,
         uncovered: routing
             .uncovered()
@@ -401,6 +642,7 @@ fn run_routed(
             .diagnostics
             .extend(hook::within(provided.diagnostics, &own));
         merged.files_checked = merged.files_checked.saturating_add(provided.files_checked);
+        merged.files_unknown |= provided.files_unknown;
         merged.batched.extend(provided.batched);
     }
     merged.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -420,7 +662,7 @@ fn check(
     limits: Limits,
     budget: usize,
 ) -> Result<Provided, DiagnoseError> {
-    if scope_of(adapter, intention) != Some(Scope::Files) {
+    if scope_of(adapter, intention) != Some(Tool::Files) {
         return check_once(root, adapter, intention, files, limits);
     }
     let granted = adapter.require(intention, &[Capability::Check])?;
@@ -444,6 +686,7 @@ fn check(
     let mut provided = Provided {
         diagnostics: Vec::new(),
         files_checked: 0,
+        files_unknown: false,
         duration_ms: 0,
         uncovered: Vec::new(),
         failed: Vec::new(),
@@ -453,6 +696,9 @@ fn check(
     // can report one file in several batches: it is one finding, as the id of a finding says.
     // Only a finding that an earlier batch reported is dropped; all the findings of one output
     // are kept, even two of one rule at one place, which the provider printed on purpose.
+    // A format finding is one per file, whatever line it gives: a file printed under two
+    // configurations is one (CB-191).
+    let by_file = granted.output() == OutputFormat::RustfmtDiff;
     let mut seen: HashSet<String> = HashSet::new();
     for batch in batches {
         let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
@@ -460,11 +706,12 @@ fn check(
         let new: Vec<Diagnostic> = next
             .diagnostics
             .into_iter()
-            .filter(|diagnostic| !seen.contains(&identity(diagnostic)))
+            .filter(|diagnostic| !seen.contains(&identity(diagnostic, by_file)))
             .collect();
-        seen.extend(new.iter().map(identity));
+        seen.extend(new.iter().map(|diagnostic| identity(diagnostic, by_file)));
         provided.diagnostics.extend(new);
         provided.files_checked = provided.files_checked.saturating_add(next.files_checked);
+        provided.files_unknown |= next.files_unknown;
         provided.duration_ms = provided.duration_ms.saturating_add(next.duration_ms);
     }
     if count > 1 {
@@ -477,16 +724,21 @@ fn check(
 }
 
 /// What the id of a finding in the JSON document is made of: the provider, the rule and the
-/// place. Two findings with the same identity are one.
-fn identity(diagnostic: &Diagnostic) -> String {
+/// place. Two findings with the same identity are one. A finding with no location has nothing
+/// to tell it from another of its rule but its message, which then takes part; a format finding
+/// (`by_file`) is one per file, so its line does not.
+fn identity(diagnostic: &Diagnostic, by_file: bool) -> String {
     let mut key = format!("{}\0{}", diagnostic.provider, diagnostic.rule);
     if let Some(location) = &diagnostic.location {
         key.push('\0');
         key.push_str(&location.path);
-        if let Some(region) = location.region {
+        if let (Some(region), false) = (location.region, by_file) {
             let column = region.start_column.map_or(0, NonZeroU32::get);
             key.push_str(&format!("\0{}:{column}", region.start_line));
         }
+    } else {
+        key.push('\0');
+        key.push_str(&diagnostic.message);
     }
     key
 }
@@ -564,6 +816,7 @@ fn start(
         RunError::Io(source) => {
             failure(reason::UNREADABLE, format!("cannot be followed: {source}"))
         }
+        RunError::Interrupted => DiagnoseError::Interrupted,
     })
 }
 
@@ -631,6 +884,8 @@ fn check_once(
     Ok(Provided {
         diagnostics: findings.diagnostics,
         files_checked: findings.files_checked,
+        files_unknown: findings.files_checked == 0
+            && scope_of(adapter, intention) == Some(Tool::Workspace),
         duration_ms,
         uncovered: Vec::new(),
         failed: Vec::new(),
@@ -708,22 +963,21 @@ fn adapter_file(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codebase_core::diagnostics::{Location, Region, Severity};
 
     /// `codebase lint`, as the lint crate gives it: the runtime knows no intention.
     const LINT: Kind = Kind {
         intention: "lint",
+        changed: false,
         command: "codebase lint",
+        central_rules: true,
+        sarif: true,
+        unsafe_fixes: true,
+        workspace_fix: true,
+        max_passes: MAX_FIX_PASSES,
     };
 
-    /// The runner stops and reaps every child of the process that its run did not start (it is a
-    /// subreaper), so unit tests that start providers must not overlap: one would reap the
-    /// provider of another ("No child processes"). Each takes this lock first.
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        SPAWNING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
+    use crate::testing::serial;
 
     /// The file-scoped stand-in provider, an example that `cargo test` builds.
     fn standin() -> PathBuf {
@@ -982,6 +1236,72 @@ mod tests {
             .map(|diagnostic| format!("{:?}", diagnostic.location))
             .collect();
         assert_eq!(ids.len(), 1);
+    }
+
+    #[test]
+    fn a_file_printed_in_two_batches_under_two_configurations_is_one_finding() {
+        let _serial = serial();
+        // `a.rs` declares `sub/m.rs`, which has a `rustfmt.toml` of its own: batch one prints it
+        // under the root's configuration (first change on line 1), batch two under its own
+        // (first change on line 2). One file, one finding, whichever line each batch gives.
+        let root = module_crate("module-two-configurations");
+        std::fs::write(root.join("rustfmt.toml"), "tab_spaces = 2\n").unwrap();
+        std::fs::create_dir_all(root.join("src/sub")).unwrap();
+        std::fs::write(
+            root.join("src/sub/rustfmt.toml"),
+            "tab_spaces = 4\nmax_width = 40\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/a.rs"), "#[path = \"sub/m.rs\"]\nmod m;\n").unwrap();
+        std::fs::write(
+            root.join("src/sub/m.rs"),
+            "pub fn ok() -> i32 {\n    0\n}\n\npub const LONG: [i32; 3] = [1000000, 2000000, 3000000];\n",
+        )
+        .unwrap();
+        std::fs::remove_file(root.join("src/c.rs")).unwrap();
+        let adapter = rustfmt_adapter();
+        let files = vec!["src/a.rs".to_owned(), "src/sub/m.rs".to_owned()];
+        let granted = adapter.require("format", &[Capability::Check]).unwrap();
+        let fixed =
+            batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
+        // The budget holds the longest path alone, never the two together: two batches.
+        let budget = fixed + batches::fixed_cost("", &files[1..]);
+        let provided = check(&root, &adapter, "format", &files, Limits::default(), budget)
+            .unwrap_or_else(|error| panic!("rustfmt failed: {error}"));
+        assert_eq!(provided.batched, vec![("rustfmt".to_owned(), 2)]);
+        assert_eq!(found(&provided), vec!["src/sub/m.rs".to_owned()]);
+    }
+
+    fn located(rule: &str, message: &str, path: Option<&str>, line: u32) -> Diagnostic {
+        let diagnostic = Diagnostic::new("p", rule, Severity::Warning, message);
+        match path {
+            Some(path) => diagnostic
+                .at(Location::file(path).region(Region::line(NonZeroU32::new(line).unwrap()))),
+            None => diagnostic,
+        }
+    }
+
+    #[test]
+    fn two_findings_with_no_location_and_two_messages_are_two_findings() {
+        // A finding with no location (cargo-json makes them) is told from another of its rule
+        // by its message: a later batch printing a different one adds it.
+        let first = located("cfg", "unexpected cfg `a`", None, 0);
+        let other = located("cfg", "unexpected cfg `b`", None, 0);
+        assert_ne!(identity(&first, false), identity(&other, false));
+        // The same finding printed again is still one, and a located one is still told by its place.
+        assert_eq!(identity(&first, false), identity(&first.clone(), false));
+        let at_one = located("r", "m", Some("a.rs"), 1);
+        let at_two = located("r", "other message", Some("a.rs"), 1);
+        assert_eq!(identity(&at_one, false), identity(&at_two, false));
+        assert_ne!(
+            identity(&at_one, false),
+            identity(&located("r", "m", Some("a.rs"), 2), false)
+        );
+        // A format finding is one per file: its line does not tell two apart.
+        assert_eq!(
+            identity(&located("r", "m", Some("a.rs"), 1), true),
+            identity(&located("r", "m", Some("a.rs"), 9), true)
+        );
     }
 
     #[test]

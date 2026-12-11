@@ -33,7 +33,9 @@
 //! one run (or, when the command line would pass the budget of the system, in as few batches as
 //! fit: the command, not the adapter, decides), where the adapter puts the argument `{files}` in
 //! `check`. A file-scoped adapter declares the capability `files`, holds `{files}` once as a whole argument, and puts the
-//! argument `--` right before it, so that a file named like an option is not read as one:
+//! argument `--` right before it, so that a file named like an option is not read as one. The
+//! routed files reach its `fix` the same way, appended after the arguments: `fix` has no
+//! placeholder and must end with `--`:
 //!
 //! ```toml
 //! [intentions.lint]
@@ -43,6 +45,11 @@
 //! check = ["--format=sarif", "--", "{files}"]
 //! languages = ["typescript"]
 //! ```
+//! (with the capability `fix`, `fix = ["--write", "--"]` would follow.) A formatter adapter must
+//! also keep the files its `check` reports and the files its `fix` writes the same: Codebase
+//! runs the `check` on the routed files before a `fix` and refuses when a file outside them
+//! would change, which only holds if both modes walk the same files (as rustfmt's do, through
+//! the `mod` declarations).
 //!
 //! A provider's arguments are reached only through the [`Granted`] intention that
 //! [`Adapter::require`] returns once it has checked the capabilities a request needs:
@@ -88,6 +95,7 @@ pub struct Adapter {
     name: String,
     provider: String,
     executable: String,
+    version: Option<Vec<String>>,
     intentions: BTreeMap<String, Intention>,
 }
 
@@ -99,6 +107,7 @@ pub struct Intention {
     capabilities: BTreeSet<Capability>,
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
+    unsafe_fix: Option<Vec<String>>,
     languages: BTreeSet<FileType>,
     scope: Scope,
 }
@@ -340,6 +349,8 @@ struct Document {
     name: String,
     provider: String,
     executable: String,
+    #[serde(default)]
+    version: Option<Vec<String>>,
     intentions: BTreeMap<String, IntentionDocument>,
 }
 
@@ -356,6 +367,8 @@ struct IntentionDocument {
     check: Option<Vec<String>>,
     #[serde(default)]
     fix: Option<Vec<String>>,
+    #[serde(default, rename = "unsafe-fix")]
+    unsafe_fix: Option<Vec<String>>,
     #[serde(default)]
     languages: Vec<String>,
     #[serde(default)]
@@ -392,6 +405,24 @@ impl Adapter {
         ] {
             if value.trim().is_empty() {
                 return Err(invalid(field, "is blank: give it a value"));
+            }
+        }
+        if let Some(version) = &document.version {
+            if version.is_empty() {
+                return Err(invalid(
+                    "version",
+                    "is empty: give the arguments with which the executable prints the \
+                     provider's version, or remove the field",
+                ));
+            }
+            if let Some(position) = version.iter().position(|arg| arg.trim().is_empty()) {
+                return Err(invalid(
+                    "version",
+                    &format!(
+                        "has a blank argument at position {}: remove it or give it a value",
+                        position + 1
+                    ),
+                ));
             }
         }
         if document.intentions.is_empty() {
@@ -505,6 +536,32 @@ impl Adapter {
                     ));
                 }
             }
+            // The unsafe level is arguments added to `fix`: it makes no sense without it.
+            if let Some(args) = &written.unsafe_fix {
+                let field = format!("{path}.unsafe-fix");
+                if written.fix.is_none() {
+                    return Err(invalid(
+                        &field,
+                        "is given but the intention has no `fix`: the unsafe level adds \
+                         arguments to it",
+                    ));
+                }
+                if args.is_empty() {
+                    return Err(invalid(
+                        &field,
+                        "is empty: give the arguments that add the tool's unsafe level to `fix`",
+                    ));
+                }
+                if let Some(position) = args.iter().position(|arg| arg.trim().is_empty()) {
+                    return Err(invalid(
+                        &field,
+                        &format!(
+                            "has a blank argument at position {}: remove it or give it a value",
+                            position + 1
+                        ),
+                    ));
+                }
+            }
             intentions.insert(
                 name,
                 Intention {
@@ -512,6 +569,7 @@ impl Adapter {
                     capabilities,
                     check: written.check,
                     fix: written.fix,
+                    unsafe_fix: written.unsafe_fix,
                     languages,
                     scope,
                 },
@@ -521,6 +579,7 @@ impl Adapter {
             name: document.name,
             provider: document.provider,
             executable: document.executable,
+            version: document.version,
             intentions,
         })
     }
@@ -541,6 +600,14 @@ impl Adapter {
     #[must_use]
     pub fn executable(&self) -> &str {
         &self.executable
+    }
+
+    /// The arguments with which the executable prints the provider's version (`["clippy",
+    /// "--version"]` for `cargo`), when the adapter declares them. The rule map is written for
+    /// versions of a tool: without them no central rule name can be given.
+    #[must_use]
+    pub fn version_args(&self) -> Option<&[String]> {
+        self.version.as_deref()
     }
 
     /// The intentions the adapter serves, in name order.
@@ -726,6 +793,13 @@ impl<'a> Granted<'a> {
     pub fn fix_args(&self) -> Option<&'a [String]> {
         self.intention.fix.as_deref()
     }
+
+    /// The arguments that add the tool's unsafe level to `fix` (`unsafe-fix`), when the adapter
+    /// declares one: a tool that has no unsafe level to opt into declares none.
+    #[must_use]
+    pub fn unsafe_fix_args(&self) -> Option<&'a [String]> {
+        self.intention.unsafe_fix.as_deref()
+    }
 }
 
 /// Checks the scope of an intention against its capabilities and its arguments.
@@ -802,6 +876,17 @@ fn check_scope(
                     &format!("{path}.check"),
                     &format!(
                         "holds `{FILES_PLACEHOLDER}` inside an argument: it must be a whole argument"
+                    ),
+                ));
+            }
+            if let Some(fix) = &written.fix
+                && fix.last().map(String::as_str) != Some(END_OF_OPTIONS)
+            {
+                return Err(invalid(
+                    &format!("{path}.fix"),
+                    &format!(
+                        "must end with `{END_OF_OPTIONS}`: the routed files follow its \
+                         arguments, and a file named like an option must not be read as one"
                     ),
                 ));
             }

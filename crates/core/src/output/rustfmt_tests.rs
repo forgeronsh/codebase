@@ -17,6 +17,8 @@ const TWO_FILES: &str = include_str!("../../tests/fixtures/rustfmt-diff/two-file
 const CLEAN: &str = include_str!("../../tests/fixtures/rustfmt-diff/clean.txt");
 const SYNTAX_ERROR: &str =
     include_str!("../../tests/fixtures/rustfmt-diff/skipped-syntax-error.txt");
+const SKIP_ATTRIBUTE: &str =
+    include_str!("../../tests/fixtures/rustfmt-diff/skipped-attribute.txt");
 const OTHER_CONFIG: &str =
     include_str!("../../tests/fixtures/rustfmt-diff/module-other-config.txt");
 const LEAVES_ROOT: &str = include_str!("../../tests/fixtures/rustfmt-diff/leaves-root.txt");
@@ -265,6 +267,29 @@ fn a_root_that_only_shares_a_prefix_does_not_contain_the_path() {
 }
 
 #[test]
+fn a_file_that_asks_rustfmt_to_skip_it_does_not_spoil_the_result_of_the_others() {
+    // Captured: `#![rustfmt::skip]` makes rustfmt close a group for the file and name no
+    // `Formatting` line: rustfmt would change nothing in it, and the other file's diff stands.
+    let asked = files(&["src/skipped.rs", "src/other.rs"]);
+    let found = try_read(Status::Exited(1), SKIP_ATTRIBUTE, ROOT, &asked).unwrap();
+    let paths: Vec<&str> = found
+        .diagnostics
+        .iter()
+        .map(|finding| finding.location.as_ref().unwrap().path.as_str())
+        .collect();
+    assert_eq!(paths, ["src/other.rs"]);
+    // Alone, it is a clean result.
+    let alone = SKIP_ATTRIBUTE
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let clean = try_read(Status::Exited(0), &alone, ROOT, &files(&["src/skipped.rs"])).unwrap();
+    assert!(clean.diagnostics.is_empty());
+}
+
+#[test]
 fn a_file_rustfmt_skipped_is_named_and_gives_no_result() {
     // Captured: a file with a syntax error is not formatted and not named on stdout, while the
     // others are, and rustfmt still exits 1 because of the diff of the third. Reading only the
@@ -301,8 +326,8 @@ fn lines_out_of_the_grammar_are_refused() {
         format!("{formatting}{header} x\n y\n{closing}"),
         // A hunk with no line.
         format!("{formatting}{header}{closing}"),
-        // A diff on a path with a `..`.
-        format!("{formatting}Diff in {ROOT}/src/../a.rs:1:\n-x\n+y\n{closing}"),
+        // A diff on a path with a `..` that leaves the root (one inside it is resolved).
+        format!("{formatting}Diff in {ROOT}/../a.rs:1:\n-x\n+y\n{closing}"),
         // Something after the last closing line.
         format!("{formatting}{header}-x\n+y\n{closing}extra\n"),
     ];
@@ -351,4 +376,15 @@ fn windows_paths_are_read_against_a_root_in_either_spelling() {
             "{root}"
         );
     }
+}
+
+#[test]
+fn a_module_loaded_by_a_path_attribute_is_read_under_its_resolved_path() {
+    // rustfmt prints `src/sub/../shared.rs` for `#[path = "../shared.rs"] mod shared;` in
+    // `src/sub/a.rs`: the file is `src/shared.rs`.
+    let stdout = one_hunk("src/sub/../shared.rs", 1, &["-a", "+b"]);
+    let asked = files(&["src/shared.rs"]);
+    let findings = try_read(Status::Exited(1), &stdout, ROOT, &asked).unwrap();
+    let location = findings.diagnostics[0].location.as_ref().unwrap();
+    assert_eq!(location.path, "src/shared.rs");
 }

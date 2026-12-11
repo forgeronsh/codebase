@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 pub mod json;
 pub mod report;
+pub mod rule_map;
 pub mod sarif;
 pub mod terminal;
 
@@ -204,6 +205,9 @@ pub struct Diagnostic {
     pub location: Option<Location>,
     /// The fix the provider proposes, if any.
     pub fix: Option<Fix>,
+    /// The central rule of the equivalence class of `rule`. Private on purpose: only the rule map
+    /// sets it ([`rule_map`]), never a provider's output, so that it cannot claim one.
+    central: Option<String>,
 }
 
 impl Diagnostic {
@@ -222,6 +226,7 @@ impl Diagnostic {
             message: message.into(),
             location: None,
             fix: None,
+            central: None,
         }
     }
 

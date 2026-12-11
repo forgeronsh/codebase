@@ -40,6 +40,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     {
       "id": "oxlint:eqeqeq:packages/api/src/handler.ts:42:9",
       "rule": "eqeqeq",
+      "central_rule": null,
       "severity": "error",
       "message": "use `===` instead of `==`",
       "provider": "oxlint",
@@ -68,6 +69,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     {
       "id": "oxlint:no-console:packages/api/src/log.ts:2:3",
       "rule": "no-console",
+      "central_rule": null,
       "severity": "warning",
       "message": "unexpected console statement",
       "provider": "oxlint",
@@ -83,6 +85,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     {
       "id": "biome:noUnusedVariables:packages/api/src/user.ts:9:8",
       "rule": "noUnusedVariables",
+      "central_rule": null,
       "severity": "warning",
       "message": "`name` is declared but never used",
       "provider": "biome",
@@ -111,6 +114,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     {
       "id": "ruff:D100:tools/build.py",
       "rule": "D100",
+      "central_rule": null,
       "severity": "warning",
       "message": "missing docstring in public module",
       "provider": "ruff",
@@ -126,6 +130,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     {
       "id": "ruff:F401:tools/build.py:120:8",
       "rule": "F401",
+      "central_rule": null,
       "severity": "error",
       "message": "`os` imported but unused",
       "provider": "ruff",
@@ -154,6 +159,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     {
       "id": "biome:configuration",
       "rule": "configuration",
+      "central_rule": null,
       "severity": "error",
       "message": "the rule `noVar` is unknown",
       "provider": "biome",
@@ -178,6 +184,11 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
   "failed": [],
   "skipped": [],
   "batched": [],
+  "rule_map": {
+    "not_covered": [],
+    "unknown_rules": []
+  },
+  "fix_passes": 0,
   "next": [
     "codebase lint --fix",
     "codebase lint --fix --unsafe"

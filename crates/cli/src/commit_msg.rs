@@ -277,7 +277,8 @@ fn git(command: Command, limits: Limits, what: &str) -> Result<runner::Finished,
         error @ (RunError::Start(_)
         | RunError::TimedOut { .. }
         | RunError::OutputLimit
-        | RunError::Io(_)) => format!("{what}: {error}"),
+        | RunError::Io(_)
+        | RunError::Interrupted) => format!("{what}: {error}"),
     })
 }
 
@@ -370,6 +371,9 @@ impl Tool {
                     limits.output_mib()
                 ),
                 RunError::Io(source) => format!("commitlint cannot be followed: {source}"),
+                RunError::Interrupted => {
+                    "commitlint was stopped: Codebase was interrupted".to_owned()
+                }
             })
         })?;
         let status = finished.code.map_or(Status::Killed, Status::Exited);

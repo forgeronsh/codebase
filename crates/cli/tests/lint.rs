@@ -493,10 +493,10 @@ fn an_adapter_without_check_is_refused_before_anything_runs() {
 #[test]
 fn an_unknown_option_is_refused() {
     let repo = Repo::new("usage", "clean", "json");
-    let run = repo.lint(&["--fix"]);
+    let run = repo.lint(&["--frobnicate"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
-    assert!(run.stderr.contains("`--fix`"), "{run:?}");
+    assert!(run.stderr.contains("`--frobnicate`"), "{run:?}");
 }
 
 /// How long past its timeout a run may take to end: the stop, the reaping, and a slow machine.
@@ -686,4 +686,62 @@ fn an_invalid_limit_is_refused_with_its_line() {
     assert!(run.stdout.is_empty(), "{run:?}");
     assert!(run.stderr.contains("config.toml:5: "), "{run:?}");
     assert!(run.stderr.contains("`limits.output_mib`"), "{run:?}");
+}
+
+/// What a run gives for the ignored-file tests: the rules found and what was skipped, as
+/// (path, reason).
+fn rules_and_skipped(run: &Run) -> (Vec<String>, Vec<(String, String)>) {
+    let document: serde_json::Value = serde_json::from_str(&run.stdout)
+        .unwrap_or_else(|error| panic!("not JSON ({error}): {}", run.stdout));
+    let strings = |key: &str, field: &str| -> Vec<String> {
+        document[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry[field].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let skipped = strings("skipped", "path")
+        .into_iter()
+        .zip(strings("skipped", "reason"))
+        .collect();
+    (strings("diagnostics", "rule"), skipped)
+}
+
+/// `.codebase/ignore.toml` on a provider named alone with no file list (the unrouted form,
+/// whose result is filtered by the selection): what the lint section or `all` leaves out is
+/// dropped from the result and reported, and the format section changes nothing.
+#[test]
+fn a_file_left_out_by_ignore_toml_is_dropped_from_an_unrouted_run_and_reported() {
+    for provider in PROVIDERS {
+        let ignored = |test: &str, section: &str, path: &str| {
+            let repo = Repo::new(test, "findings", provider);
+            fs::write(
+                repo.root.join(".codebase/ignore.toml"),
+                format!("[{section}]\npaths = [\"{path}\"]\n"),
+            )
+            .unwrap();
+            let run = repo.lint(&["--json"]);
+            (run.code, rules_and_skipped(&run))
+        };
+        let both = vec!["no-todo".to_owned(), "no-fixme".to_owned()];
+        let none: Vec<(String, String)> = Vec::new();
+        let left = |path: &str| vec![(path.to_owned(), "ignored".to_owned())];
+
+        assert_eq!(
+            ignored("ignore-lint", "lint", "src/app.txt"),
+            (Some(0), (vec!["no-todo".to_owned()], left("src/app.txt"))),
+            "{provider}: the error is in the file left out, the warning stays"
+        );
+        assert_eq!(
+            ignored("ignore-all", "all", "README.txt"),
+            (Some(1), (vec!["no-fixme".to_owned()], left("README.txt"))),
+            "{provider}"
+        );
+        assert_eq!(
+            ignored("ignore-format", "format", "src/app.txt"),
+            (Some(1), (both, none)),
+            "{provider}: the format section does not touch lint"
+        );
+    }
 }

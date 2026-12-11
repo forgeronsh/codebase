@@ -5,7 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use codebase_core::diagnostics::report::skip;
 
-use super::{LoadError, Skipped, files, find_root, list, load, projects};
+use super::{
+    LoadError, Skipped, files, find_root, list, list_staged, load, projects, staged, unstaged,
+};
 
 /// A folder in the system's temporary directory, removed when dropped: tests never write into
 /// the clone.
@@ -559,5 +561,90 @@ fn each_invalid_byte_of_a_path_is_replaced_whatever_the_file_system() {
         ("é\u{FFFD}".as_bytes(), "é\u{FFFD}"),
     ] {
         assert_eq!(super::lossy(bytes), expected);
+    }
+}
+
+fn names(set: std::collections::BTreeSet<String>) -> Vec<String> {
+    set.into_iter().collect()
+}
+
+#[test]
+fn the_staged_files_are_those_added_to_the_index_and_nothing_else() {
+    let repo = polyglot();
+    repo.write(&["added.txt"], "a\n");
+    repo.write(&["untracked.txt"], "u\n");
+    repo.write(&["with space.txt"], "s\n");
+    git(repo.path(), &["add", "added.txt", "with space.txt"]);
+    assert_eq!(
+        names(staged(repo.path()).unwrap()),
+        ["added.txt", "with space.txt"]
+    );
+    // Staged and then changed again: still one staged file, and it also has unstaged changes.
+    repo.write(&["added.txt"], "a\nmore\n");
+    assert_eq!(
+        names(staged(repo.path()).unwrap()),
+        ["added.txt", "with space.txt"]
+    );
+    assert_eq!(names(unstaged(repo.path()).unwrap()), ["added.txt"]);
+}
+
+#[test]
+fn a_staged_deletion_is_not_a_staged_file_and_a_rename_is_its_new_path() {
+    let repo = polyglot();
+    git(repo.path(), &["add", "-A"]);
+    let commit = [
+        "-c",
+        "user.name=Alice Example",
+        "-c",
+        "user.email=alice@example.test",
+    ];
+    let mut args = commit.to_vec();
+    args.extend(["commit", "-q", "-m", "first"]);
+    git(repo.path(), &args);
+    assert!(staged(repo.path()).unwrap().is_empty());
+    git(repo.path(), &["rm", "-q", "Dockerfile"]);
+    git(repo.path(), &["mv", "README.md", "READ_ME.md"]);
+    assert_eq!(names(staged(repo.path()).unwrap()), ["READ_ME.md"]);
+}
+
+#[test]
+fn the_staged_files_are_relative_to_the_root_below_the_top_of_the_repository() {
+    let repo = polyglot();
+    repo.write(&["outside.txt"], "o\n");
+    repo.write(&["packages", "inside.txt"], "i\n");
+    git(repo.path(), &["add", "outside.txt", "packages/inside.txt"]);
+    let below = repo.path().join("packages");
+    assert_eq!(names(staged(&below).unwrap()), ["inside.txt"]);
+}
+
+#[test]
+fn the_staged_listing_keeps_only_staged_files_and_what_it_leaves_out_of_them() {
+    let repo = polyglot();
+    repo.write(&["added.txt"], "a\n");
+    git(repo.path(), &["add", "added.txt"]);
+    let listing = list_staged(repo.path()).unwrap();
+    assert_eq!(listing.files, ["added.txt"]);
+    assert_eq!(listing.skipped, []);
+}
+
+#[test]
+fn nothing_staged_is_an_empty_listing_and_a_folder_outside_git_is_an_error() {
+    let repo = polyglot();
+    let listing = list_staged(repo.path()).unwrap();
+    assert_eq!(listing.files, Vec::<String>::new());
+    // A folder with no repository above it, as git sees it.
+    let bare = TempDir::new();
+    fs::remove_dir(bare.path().join(".git")).unwrap();
+    let outside = std::process::Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(bare.path())
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    if !outside.status.success() {
+        assert!(matches!(
+            list_staged(bare.path()),
+            Err(LoadError::Git { .. })
+        ));
     }
 }
