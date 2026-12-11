@@ -68,6 +68,12 @@ The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the t
 
 A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
+### Only the files changed since a base
+
+`codebase format --changed` (with `--check` or `--fix`) keeps, among the files git does not ignore, those that changed since a base, and nothing else is checked or fixed. By default the base is the merge base of `HEAD` and the default branch, so a change counts whether it is committed, staged or neither, and a new file git does not ignore counts too; what the default branch gained since the branch left it does not. The default branch is the one `origin/HEAD` points at, else `main` or `master` (local, then on `origin`). `--base REF` names another branch, tag or commit in its place, and the changes are again those since its merge base with `HEAD`: `--base HEAD` keeps only what is not committed yet.
+
+A file the change deleted is not given to the provider, and a run where nothing else changed checks no file and exits `0`. With no default branch git can name, or with a base git does not know, the run gives no result, with exit code `2` and the name of the base; `--base` without `--changed`, or without a value, is refused the same way. The option is the format scope of CB-81: `codebase lint` does not take it.
+
 ## Lint Rust with clippy
 
 `codebase lint` runs clippy through cargo, once for the whole workspace, and reads cargo's JSON (`output = "cargo-json"`). The adapter passes clippy's own flags, and Codebase does not rewrite them. With `-D warnings`, every finding is an error and fails the lint (exit code `1`), as `cargo clippy -- -D warnings` fails:

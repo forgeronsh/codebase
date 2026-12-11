@@ -20,12 +20,14 @@ use codebase_runtime::diagnose::{self, DiagnoseError, Diagnosed, Kind};
 const CHECK: Kind = Kind {
     intention: "format",
     command: "codebase format --check",
+    changed: true,
 };
 
 /// `codebase format --fix`.
 const FIX: Kind = Kind {
     intention: "format",
     command: "codebase format --fix",
+    changed: true,
 };
 
 /// The intention's name, for a message.
