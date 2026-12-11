@@ -406,15 +406,19 @@ fn check(
     };
     // A provider that follows what a file declares (rustfmt prints a module with its parent)
     // can report one file in several batches: it is one finding, as the id of a finding says.
+    // Only a finding that an earlier batch reported is dropped; all the findings of one output
+    // are kept, even two of one rule at one place, which the provider printed on purpose.
     let mut seen: HashSet<String> = HashSet::new();
     for batch in batches {
         let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
         let next = check_once(root, adapter, intention, &batch, limits)?;
-        provided.diagnostics.extend(
-            next.diagnostics
-                .into_iter()
-                .filter(|diagnostic| seen.insert(identity(diagnostic))),
-        );
+        let new: Vec<Diagnostic> = next
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| !seen.contains(&identity(diagnostic)))
+            .collect();
+        seen.extend(new.iter().map(identity));
+        provided.diagnostics.extend(new);
         provided.files_checked = provided.files_checked.saturating_add(next.files_checked);
         provided.duration_ms = provided.duration_ms.saturating_add(next.duration_ms);
     }
