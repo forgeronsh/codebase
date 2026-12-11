@@ -326,8 +326,8 @@ fn lines_out_of_the_grammar_are_refused() {
         format!("{formatting}{header} x\n y\n{closing}"),
         // A hunk with no line.
         format!("{formatting}{header}{closing}"),
-        // A diff on a path with a `..`.
-        format!("{formatting}Diff in {ROOT}/src/../a.rs:1:\n-x\n+y\n{closing}"),
+        // A diff on a path with a `..` that leaves the root (one inside it is resolved).
+        format!("{formatting}Diff in {ROOT}/../a.rs:1:\n-x\n+y\n{closing}"),
         // Something after the last closing line.
         format!("{formatting}{header}-x\n+y\n{closing}extra\n"),
     ];
@@ -376,4 +376,15 @@ fn windows_paths_are_read_against_a_root_in_either_spelling() {
             "{root}"
         );
     }
+}
+
+#[test]
+fn a_module_loaded_by_a_path_attribute_is_read_under_its_resolved_path() {
+    // rustfmt prints `src/sub/../shared.rs` for `#[path = "../shared.rs"] mod shared;` in
+    // `src/sub/a.rs`: the file is `src/shared.rs`.
+    let stdout = one_hunk("src/sub/../shared.rs", 1, &["-a", "+b"]);
+    let asked = files(&["src/shared.rs"]);
+    let findings = try_read(Status::Exited(1), &stdout, ROOT, &asked).unwrap();
+    let location = findings.diagnostics[0].location.as_ref().unwrap();
+    assert_eq!(location.path, "src/shared.rs");
 }

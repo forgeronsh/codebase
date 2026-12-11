@@ -208,6 +208,69 @@ jobs:
             exit 1
           fi
 
+  # The checks of the git hooks, run again where `git commit --no-verify` cannot skip them: the
+  # secrets and the messages of the commits this pull request adds, through Codebase itself,
+  # built from the pull request's source. The ranges are the commits the head has and the base
+  # has not. Nothing here prints a secret's value: `codebase secrets` shows rule, file and line.
+  commit-checks:
+    name: commit-checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The scanner at the version the adapter of `codebase secrets` pins (CB-77).
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      # Node for commitlint, from proto like the other tools (.prototools).
+      NODE_VERSION: 24.21.0
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install commitlint at the versions of package.json
+        run: |
+          proto install node "$NODE_VERSION"
+          echo "$HOME/.proto/shims" >> "$GITHUB_PATH"
+          echo "$HOME/.proto/bin" >> "$GITHUB_PATH"
+          PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build codebase from this pull request
+        run: cargo build --release --locked -p codebase-cli
+      - name: Secrets in the commits of the pull request
+        run: |
+          if ./target/release/codebase secrets --range "$BASE..$HEAD"; then
+            echo "### ✅ No secret in the commits of this pull request" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### ❌ A secret is in a commit of this pull request (values are never shown). Rotate it first." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=codebase secrets::a secret is in a commit of this pull request, or the scan has no result"
+            exit 1
+          fi
+      - name: Messages of the commits of the pull request
+        run: |
+          if ./target/release/codebase commit-msg --range "$BASE..$HEAD"; then
+            echo "### ✅ Every commit message follows Conventional Commits" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### ❌ A commit message is refused by commitlint, or has no verdict: see the log." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=codebase commit-msg::a commit message is refused, or has no verdict"
+            exit 1
+          fi
+
   # Refuses a pull request that adds a dependency with a known vulnerability or a licence this
   # project does not allow: the allowed licences and the per-package exceptions are in
   # .github/dependency-review-config.yml. Reads the dependency graph: free on public repositories, needs
@@ -234,7 +297,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [changes, hooks, lint, test, build, secrets, dependencies]
+    needs: [changes, hooks, lint, test, build, secrets, commit-checks, dependencies]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -1,0 +1,42 @@
+[
+ {
+  "RuleID": "aws-access-token",
+  "Description": "Identified a pattern that may indicate AWS credentials, risking unauthorized cloud resource access and data breaches on AWS platforms.",
+  "StartLine": 2,
+  "EndLine": 2,
+  "StartColumn": 8,
+  "EndColumn": 27,
+  "Match": "REDACTED",
+  "Secret": "REDACTED",
+  "File": "config/aws.toml",
+  "SymlinkFile": "",
+  "Commit": "",
+  "Entropy": 3.9219282,
+  "Author": "",
+  "Email": "",
+  "Date": "0001-01-01T00:00:00Z",
+  "Message": "",
+  "Tags": [],
+  "Fingerprint": "config/aws.toml:aws-access-token:2"
+ },
+ {
+  "RuleID": "github-pat",
+  "Description": "Uncovered a GitHub Personal Access Token, potentially leading to unauthorized repository access and sensitive content exposure.",
+  "StartLine": 2,
+  "EndLine": 2,
+  "StartColumn": 11,
+  "EndColumn": 50,
+  "Match": "REDACTED",
+  "Secret": "REDACTED",
+  "File": "src/main.rs",
+  "SymlinkFile": "",
+  "Commit": "",
+  "Entropy": 5.003056,
+  "Author": "",
+  "Email": "",
+  "Date": "0001-01-01T00:00:00Z",
+  "Message": "",
+  "Tags": [],
+  "Fingerprint": "src/main.rs:github-pat:2"
+ }
+]
