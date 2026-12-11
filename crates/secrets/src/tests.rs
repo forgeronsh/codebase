@@ -3,9 +3,7 @@ use std::path::Path;
 use codebase_core::adapter::{Capability, OutputFormat};
 use codebase_core::diagnostics::{Diagnostic, Location, Region, Severity};
 
-use super::{
-    CONFIGURATION, INTENTION, Mismatch, PROVIDER, Scan, ScanError, adapter, normalise,
-};
+use super::{CONFIGURATION, INTENTION, Mismatch, PROVIDER, Scan, ScanError, adapter, normalise};
 
 fn scan() -> Scan {
     Scan::new(Path::new("/tmp/codebase-secrets-1/gitleaks.toml")).unwrap()
@@ -44,12 +42,29 @@ fn the_scanner_is_always_told_to_redact_never_to_reach_out_and_to_ignore_allow_c
         "--no-banner",
         "--no-color",
     ] {
-        assert!(args.iter().any(|arg| arg == wanted), "{wanted} is missing: {args:?}");
+        assert!(
+            args.iter().any(|arg| arg == wanted),
+            "{wanted} is missing: {args:?}"
+        );
     }
     // No option that would turn redaction down, or load another configuration, comes with it.
-    assert_eq!(args.iter().filter(|arg| arg.starts_with("--redact")).count(), 1);
-    assert_eq!(args.iter().filter(|arg| arg.starts_with("--config")).count(), 1);
-    assert!(!args.iter().any(|arg| arg == "--baseline-path" || arg == "-b"));
+    assert_eq!(
+        args.iter()
+            .filter(|arg| arg.starts_with("--redact"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        args.iter()
+            .filter(|arg| arg.starts_with("--config"))
+            .count(),
+        1
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg == "--baseline-path" || arg == "-b")
+    );
 }
 
 #[test]
@@ -102,7 +117,11 @@ fn only_findings_on_staged_files_are_kept_in_the_order_given() {
 fn the_same_leak_reported_twice_is_one_finding() {
     let staged = vec!["a.txt".to_owned()];
     let kept = normalise(
-        vec![leak("r", "a.txt", 5), leak("r", "a.txt", 5), leak("r", "a.txt", 6)],
+        vec![
+            leak("r", "a.txt", 5),
+            leak("r", "a.txt", 5),
+            leak("r", "a.txt", 6),
+        ],
         &staged,
     )
     .unwrap();
@@ -113,7 +132,10 @@ fn the_same_leak_reported_twice_is_one_finding() {
 fn a_finding_on_a_file_that_is_not_staged_is_a_report_that_cannot_be_trusted() {
     let staged = vec!["a.txt".to_owned()];
     let error = normalise(
-        vec![leak("r", "a.txt", 1), leak("r", "elsewhere/secret-name.txt", 1)],
+        vec![
+            leak("r", "a.txt", 1),
+            leak("r", "elsewhere/secret-name.txt", 1),
+        ],
         &staged,
     )
     .unwrap_err();

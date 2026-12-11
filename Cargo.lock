@@ -107,6 +107,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codebase-secrets"
+version = "0.0.0"
+dependencies = [
+ "codebase-core",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
