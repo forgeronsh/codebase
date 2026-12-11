@@ -47,7 +47,9 @@
 //!   with the denied lints alone, never as a clean result (question CB-210).
 //!   A suggestion clippy or rustc makes is the finding's fix: the first `children` entry whose
 //!   spans carry a `suggested_replacement` gives one edit per such span, its text the
-//!   replacement, and its description the entry's message. The fix is safe only when every one
+//!   replacement, and its description the entry's message; when two of these edits overlap (rustc
+//!   prints alternatives, such as the imports it could add, as the spans of one child at one
+//!   place), they are choices and give no fix. The fix is safe only when every one
 //!   of its spans is `MachineApplicable`; `MaybeIncorrect`, `HasPlaceholders`, `Unspecified`, a
 //!   value this reader does not know, or none, make it unsafe. An edit's path and region are
 //!   checked as a finding's (an empty region inserts).
@@ -653,15 +655,54 @@ fn cargo_fix(children: &[CargoChild]) -> Result<Option<Fix>, String> {
     } else {
         Safety::Unsafe
     };
+    let edits = suggestions
+        .into_iter()
+        .map(|span| cargo_edit(span).map_err(|reason| format!("a fix: {reason}")))
+        .collect::<Result<Vec<Edit>, String>>()?;
+    // rustc prints alternatives ("consider importing one of these") as the spans of one child,
+    // at the same place: they are choices, not one fix, and applying them together is wrong.
+    if overlapping(&edits) {
+        return Ok(None);
+    }
     let mut fix: Option<Fix> = None;
-    for span in suggestions {
-        let edit = cargo_edit(span).map_err(|reason| format!("a fix: {reason}"))?;
+    for edit in edits {
         fix = Some(match fix {
             None => Fix::new(safety, edit),
             Some(fix) => fix.with_edit(edit),
         });
     }
     Ok(fix.map(|fix| fix.described(&child.message)))
+}
+
+/// Whether two edits of one file touch the same text: their ranges intersect, or both insert at
+/// the same point, or one inserts inside the other's range.
+fn overlapping(edits: &[Edit]) -> bool {
+    let range = |edit: &Edit| {
+        let region = edit.region;
+        let start = (region.start_line, region.start_column);
+        let end = (
+            region.end_line.unwrap_or(region.start_line),
+            region.end_column,
+        );
+        (start, end)
+    };
+    edits.iter().enumerate().any(|(index, edit)| {
+        edits.iter().skip(index + 1).any(|other| {
+            if edit.path != other.path {
+                return false;
+            }
+            let (start, end) = range(edit);
+            let (other_start, other_end) = range(other);
+            let empty = start == end;
+            let other_empty = other_start == other_end;
+            // Ranges are half-open: two that only touch, one ending where the other starts,
+            // do not overlap, unless one of them is an insertion at that very point.
+            (start < other_end && other_start < end)
+                || (empty && other_empty && start == other_start)
+                || (empty && other_start < start && start < other_end)
+                || (other_empty && start < other_start && other_start < end)
+        })
+    })
 }
 
 fn cargo_edit(span: &CargoSuggestion) -> Result<Edit, String> {
