@@ -188,6 +188,9 @@ pub struct Report {
     pub batched: Vec<Batched>,
     /// What the rule map did not cover or know ([`Report::central_rules`]).
     pub rule_map: RuleMapNotes,
+    /// How many passes the fix made before the check that gave this result: 0 when no fix ran
+    /// (a command that fixes repeats its fix while a pass changes files, up to a fixed number).
+    pub fix_passes: u32,
 }
 
 /// The exit code when the command could not give the full result.
@@ -229,6 +232,7 @@ impl Report {
             failed: Vec::new(),
             batched: Vec::new(),
             rule_map: RuleMapNotes::default(),
+            fix_passes: 0,
         }
     }
 

@@ -454,3 +454,112 @@ fn a_run_that_succeeded_says_so_in_the_sarif_log() {
         assert_eq!(run["invocations"][0]["executionSuccessful"], true);
     }
 }
+
+/// The fixture with its `&Vec` argument in a module of its own, so that the file of the fix
+/// clippy does not apply by itself is not also the file of one it does.
+fn split_the_unsafe_fix(root: &Path) -> (PathBuf, String) {
+    let lib = root.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).unwrap();
+    let total = "pub fn total(values: &Vec<u32>) -> u32 {\n    values.iter().sum()\n}\n";
+    assert!(text.contains(total));
+    fs::write(
+        &lib,
+        format!("{}\npub mod args;\n", text.replace(total, "")),
+    )
+    .unwrap();
+    let args = root.join("src/args.rs");
+    fs::write(&args, total).unwrap();
+    (args, total.to_owned())
+}
+
+#[test]
+fn fix_applies_what_clippy_applies_and_leaves_the_file_of_a_fix_it_does_not_byte_identical() {
+    let root = repo("fix-safe");
+    let (args, before) = split_the_unsafe_fix(&root);
+    let run = lint_with(&root, &["--fix", "--json"]);
+    let lib = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    assert!(!lib.contains("flag == true"), "{lib}\n{run:?}");
+    assert_eq!(fs::read_to_string(args).unwrap(), before, "{run:?}");
+    // The check that follows reports what remains, the `&Vec` argument, so the exit code is 1.
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let rules: Vec<String> = findings(&document(&run))
+        .into_iter()
+        .map(|(rule, ..)| rule)
+        .collect();
+    assert_eq!(rules, ["clippy::ptr_arg"], "{run:?}");
+}
+
+#[test]
+fn unsafe_fixes_is_refused_for_an_adapter_with_no_unsafe_level_and_nothing_is_written() {
+    let root = repo("fix-unsafe-refused");
+    let lib = root.join("src/lib.rs");
+    let before = fs::read_to_string(&lib).unwrap();
+    let run = lint_with(&root, &["--fix", "--unsafe-fixes"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("clippy"), "{run:?}");
+    assert_eq!(fs::read_to_string(&lib).unwrap(), before, "{run:?}");
+}
+
+/// `codebase lint --fix` in `root`, as [`lint_with`] runs it.
+fn fix(root: &Path) -> Run {
+    lint_with(root, &["--fix", "--json"])
+}
+
+/// B2 with the real tool (CB-219): a git-ignored module that clippy fixes is put back and
+/// reported, and `src/lib.rs`, which declares it, is still there and fixed.
+#[test]
+fn a_git_ignored_module_clippy_fixes_is_put_back_and_the_selection_is_kept() {
+    let root = repo("fix-ignored-module");
+    fs::write(root.join(".gitignore"), "/target\nsrc/generated.rs\n").unwrap();
+    let generated = "pub fn generated(flag: bool) -> bool {\n    flag == true\n}\n";
+    fs::write(root.join("src/generated.rs"), generated).unwrap();
+    let lib = root.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).unwrap();
+    fs::write(&lib, format!("{text}\npub mod generated;\n")).unwrap();
+    let run = fix(&root);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("src/generated.rs"), "{run:?}");
+    assert_eq!(
+        fs::read_to_string(root.join("src/generated.rs")).unwrap(),
+        generated,
+        "{run:?}"
+    );
+    let after = fs::read_to_string(&lib).unwrap();
+    assert!(after.contains("pub mod generated;"), "{run:?}");
+    assert!(
+        !after.contains("flag == true"),
+        "the selection is fixed: {run:?}"
+    );
+}
+
+/// B2 with a build script (CB-219): the script writes a `.rs` file into `OUT_DIR`, under
+/// `target/`. A second `--fix` finds it there, and must neither trip on it nor remove a source
+/// file.
+#[test]
+fn a_build_script_output_under_target_does_not_make_the_guard_remove_sources() {
+    let root = repo("fix-build-script");
+    fs::write(
+        root.join("build.rs"),
+        "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+         std::fs::write(format!(\"{out}/built.rs\"), \"pub const BUILT: u32 = 1;\\n\").unwrap();\n}\n",
+    )
+    .unwrap();
+    let lib = root.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).unwrap();
+    fs::write(
+        &lib,
+        format!("{text}\ninclude!(concat!(env!(\"OUT_DIR\"), \"/built.rs\"));\n"),
+    )
+    .unwrap();
+    for round in ["first", "second"] {
+        let run = fix(&root);
+        for file in ["build.rs", "src/lib.rs"] {
+            assert!(root.join(file).exists(), "{round} run, {file}: {run:?}");
+        }
+        assert_ne!(run.code, Some(2), "{round} run: {run:?}");
+        assert!(
+            !run.stderr.contains("target/"),
+            "{round} run named a build artefact: {run:?}"
+        );
+    }
+}
