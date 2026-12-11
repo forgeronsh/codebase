@@ -522,7 +522,18 @@ fn a_path_that_is_not_utf8_is_reported_with_each_invalid_byte_replaced() {
     // replacements each, one per byte.
     fs::create_dir(repo.path().join("odd")).unwrap();
     for name in [&b"a\xff\xfeb.txt"[..], &b"c\xe2\x82.txt"[..]] {
-        fs::write(repo.path().join("odd").join(OsStr::from_bytes(name)), "x").unwrap();
+        let path = repo.path().join("odd").join(OsStr::from_bytes(name));
+        if let Err(error) = fs::write(path, "x") {
+            // APFS refuses a name that is not valid UTF-8 (EILSEQ, 92 on macOS): no such path can
+            // reach discovery there, which is the property. `lossy` is tested on the bytes below.
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(error.raw_os_error(), Some(92), "{error}");
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            panic!("{error}");
+        }
     }
     let listing = list(repo.path()).unwrap();
     assert_eq!(
@@ -533,4 +544,20 @@ fn a_path_that_is_not_utf8_is_reported_with_each_invalid_byte_replaced() {
         ]
     );
     assert!(listing.files.iter().all(|f| !f.starts_with("odd/")));
+}
+
+#[test]
+fn each_invalid_byte_of_a_path_is_replaced_whatever_the_file_system() {
+    // `lossy` works on the bytes git prints, so it needs no file.
+    for (bytes, expected) in [
+        (&b"plain.txt"[..], "plain.txt"),
+        (&b"a\xff\xfeb"[..], "a\u{FFFD}\u{FFFD}b"),
+        // A truncated three-byte sequence is two invalid bytes.
+        (&b"c\xe2\x82.txt"[..], "c\u{FFFD}\u{FFFD}.txt"),
+        // At the end of the path the sequence is cut short.
+        (&b"d\xe2\x82"[..], "d\u{FFFD}\u{FFFD}"),
+        ("é\u{FFFD}".as_bytes(), "é\u{FFFD}"),
+    ] {
+        assert_eq!(super::lossy(bytes), expected);
+    }
 }
