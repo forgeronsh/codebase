@@ -370,7 +370,7 @@ pub fn list(root: &Path) -> Result<Listing, LoadError> {
 /// A git command that runs in `root`, finds that repository whatever the caller's environment
 /// says, and starts no program the repository chose (pitfall P3): every git call of the runtime
 /// is made from this one, the ones that write the index and the working tree included.
-pub(crate) fn git(root: &Path) -> Command {
+pub fn git(root: &Path) -> Command {
     let mut git = Command::new("git");
     git.args(GIT_NO_PROGRAM).current_dir(root);
     for name in GIT_LOCATION {
