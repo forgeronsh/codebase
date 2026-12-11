@@ -80,6 +80,12 @@ A file can be staged and also have changes that are not. The run is then about w
 
 A run never stages a change you did not stage: it stages only the fix of a file that was staged, and stages nothing when a fix does not end normally. A failure, a refusal, or an interrupt (Ctrl-C, or the system asking Codebase to end) after the set-aside puts the unstaged part back and stages nothing. If something cannot be put back, or the process is killed without being able to, the folder `codebase-staged` stays, holding your copies at the paths they have in the repository (`cp -R worktree/. .` from the root puts them back), and the next `--staged` run refuses, naming it, until you remove it. The same folder keeps two runs from being at the staged files together. git writes and stages the files, so the repository's `.gitattributes` conversions and filters apply, as for a `git add` of yours. As for `--fix` alone, a staged file that declares a module the selection leaves out (an unstaged `mod`) makes rustfmt reach that module: if it would change, the fix refuses and names it.
 
+### Only the files changed since a base
+
+`codebase format --changed` (with `--check` or `--fix`) keeps, among the files git does not ignore, those that changed since a base, and nothing else is checked or fixed. By default the base is the merge base of `HEAD` and the default branch, so a change counts whether it is committed, staged or neither, and a new file git does not ignore counts too; what the default branch gained since the branch left it does not. The default branch is the one `origin/HEAD` points at, else `main` or `master` (local, then on `origin`). `--base REF` names another branch, tag or commit in its place, and the changes are again those since its merge base with `HEAD`: `--base HEAD` keeps only what is not committed yet.
+
+A file the change deleted is not given to the provider, and a run where nothing else changed checks no file and exits `0`. With no default branch git can name, or with a base git does not know, the run gives no result, with exit code `2` and the name of the base; `--base` without `--changed`, or without a value, is refused the same way. The option is the format scope of CB-81: `codebase lint` does not take it.
+
 ## Lint Rust with clippy
 
 `codebase lint` runs clippy through cargo, once for the whole workspace, and reads cargo's JSON (`output = "cargo-json"`). The adapter passes clippy's own flags, and Codebase does not rewrite them. With `-D warnings`, every finding is an error and fails the lint (exit code `1`), as `cargo clippy -- -D warnings` fails:
@@ -93,6 +99,7 @@ rust = "clippy"
 name = "clippy"
 provider = "clippy"
 executable = "cargo"
+version = ["clippy", "--version"]
 
 [intentions.lint]
 output = "cargo-json"
@@ -101,7 +108,62 @@ check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--"
 languages = ["rust"]
 ```
 
+### Central rule names
+
+Tools name the same defect differently, so each finding carries its provider's own rule (`rule`) and, when Codebase knows it, the central rule of its equivalence class (`central_rule` in the JSON document, shown after the native id in the terminal: `unused_variables → no-unused-vars`). Several native rules can be one central rule. Whatever later folds rules together (baselines, waivers) keys on the central one.
+
+The central name comes only from the rule map that ships with Codebase, never from the provider, from a hook or from the repository: a repository keeps no copy of it. The map is written for versions of each tool (today clippy 0.1.93 and one rule, `unused_variables`, which is `no-unused-vars`; a rule joins it when it is checked to mean the central rule), and the adapter says how its executable prints the version with `version`, the arguments given to `executable` (`["clippy", "--version"]` for `cargo`). The result says what the map did not give, in `rule_map`, and the finding then has `central_rule: null`:
+
+- `not_covered`: a provider with findings that gets no central names, with its `tool_version` (`null` when it could not be read) and a `reason`: `version_not_covered` (the map was not written for that version), `version_unknown` (no `version` declared, or the command failed or printed no version) or `tool_not_in_map`;
+- `unknown_rules`: the native rules the map does not know, for a provider and version it covers.
+
+A `version` command that fails does not fail the lint. `rule_map` and `central_rule` are additions within `codebase.diagnostics/v1`; a reader of a document written before them takes an empty `rule_map` and `central_rule: null` (see [`json.rs`](crates/core/src/diagnostics/json.rs)).
+
+### SARIF
+
+`codebase lint --sarif` prints the result as a SARIF 2.1.0 log instead of the terminal view or the JSON document, with the exit codes of `codebase lint`. It holds the same findings as `--json`, one result per finding, one run per provider: the provider's own rule is the `ruleId`, and the central rule, when the rule map gave one, is the `centralRule` property of the result (`"properties": {"centralRule": "no-unused-vars"}`), so that a reader can group the same defect from two tools without losing the native id. A result the map did not cover has no `properties`. The log is read back as findings with no central rule: a provider's own SARIF never claims one.
+
+Each run says whether its provider ran to the end, in `invocations[0].executionSuccessful`. A provider that gave no result (`failed` in the JSON document, exit code `2`) is a run with no results and `executionSuccessful: false`, and a tool notification that names its command and what went wrong; a log with no failed run and no result is a log with no run. `--sarif` and `--json` are two formats of one result: asked together they are refused with exit code `2` and a usage message on stderr, and nothing on stdout.
+
+### Fix
+
+`codebase lint --fix` runs each routed tool's own fix command, then lints again and reports what remains, so that the exit code says what is still wrong (`0` when nothing is, `1` when findings remain, `2` when a provider gave no result). Codebase applies no edit itself and keeps each tool's own line between safe and unsafe: the adapter's `fix` arguments are the tool's safe level (clippy's `--fix` applies the suggestions it marks machine-applicable and nothing else). A tool that has an unsafe level of its own names the arguments that add it in `unsafe-fix`, and `codebase lint --fix --unsafe-fixes` runs `fix` with them added (before the final `--` of a file-scoped tool); without `--unsafe-fixes` they are never passed, so no fix the tool classes unsafe is applied. `--unsafe-fixes` without `--fix` is refused, and so is `--fix --unsafe-fixes` for an adapter with no `unsafe-fix` (clippy has none), before anything is written.
+
+```toml
+# .codebase/adapters/clippy.toml
+[intentions.lint]
+capabilities = ["check", "fix", "position", "rule"]
+fix = ["clippy", "--fix", "--workspace", "--all-targets", "--allow-dirty", "--allow-staged", "--allow-no-vcs"]
+# unsafe-fix = ["--fix-dangerously"]   # for a tool that has an unsafe level of its own
+```
+
+A file-scoped tool (`scope = "files"`) gets only the files of the selection, and a fix that would also change a file outside it is refused before anything is written. A workspace tool (clippy) gets no file list, so its fix cannot be limited beforehand, and what it touches outside the selection is undone afterwards. Before the first pass Codebase keeps the bytes of every file of the adapter's languages that is not in the selection, whether git lists it or not (a generated file git ignores is still somebody's), and of every file git lists that a `before` hook left out; links are kept by their target and never followed. After each pass, a kept file the tool changed is put back, a link it replaced is made again, and a file that was not there before the pass is removed as the tool's own creation, when it is of a type of which Codebase kept a file (so a run whose files of that type are all in the selection removes none). A file that was there before is never removed, and the files of the selection never are. The `target` folder at the root is not watched: that is where the build writes its generated sources. The run then ends with exit code `2`, naming every such path; the files of the selection may have been fixed, and `codebase lint` shows what remains. Files of other types than the adapter's languages are not watched (a tool's build output, for one).
+
+One pass may not be enough (a tool's first pass can uncover what a second removes), so the fix is repeated while a pass changes a file of the selection, at most five times. The run says how many passes it made, the last one being the one that changed nothing: `fix: 2 passes` in the terminal and `fix_passes` in the JSON document (`0` when no fix ran; an addition within `codebase.diagnostics/v1`, see [`json.rs`](crates/core/src/diagnostics/json.rs)). `codebase format --fix` makes one pass.
+
 Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
+
+## Leave files out of an intention
+
+By default every file git lists (tracked, or not tracked and not ignored) goes to the intentions. A repository that tracks files on purpose that an intention would refuse, such as a deliberately unformatted test fixture or vendored code, leaves them out in `.codebase/ignore.toml`, one section per intention:
+
+```toml
+# .codebase/ignore.toml
+[all]                                   # every intention
+paths = ["vendor/"]
+
+[format]
+paths = ["tests/fixtures/**/unformatted.rs"]
+
+[lint]
+paths = []
+```
+
+- The sections are `all`, `format` and `lint`. Another section, another field, or `paths` that is not a list of strings is refused, with the line, so that a typo does not leave files in. The file is optional: without it, nothing changes.
+- `paths` are patterns as in a `.gitignore` at the root of the repository: a folder ends with `/`, `!` brings a path back, a later pattern wins. As in git, a path cannot come back when a folder that holds it is left out. An empty line, or a line that starts with `#`, is not a pattern. The repository's own `.gitignore` is not read here: git ignores those files already.
+- An intention leaves out the patterns of `[all]` and of its own section. What `[format]` leaves out, `lint` still checks, and the reverse.
+- A file left out is not an error and not silent: it is listed in `skipped` with the reason `ignored` (`skipped, ignored: 2 files` in the terminal), and, when the files are routed to tools, `files_checked` does not count it.
+- A tool that runs on the whole workspace with no file list still runs on all of it; the findings it gives in a file left out are dropped from the result, and `files_checked` is what the tool reports.
 
 ## Documentation
 
@@ -113,6 +175,8 @@ Without `-- -D warnings`, clippy's findings stay warnings: they are reported, an
 ## Contributing
 
 Contributions go through pull requests to `main`. Read the [contributing guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) first.
+
+`./scripts/lint` checks this repository with Codebase itself: `.codebase/` routes `format` to rustfmt on the files Codebase gives it and `lint` to clippy on the whole workspace with `-D warnings`, so a warning still fails and every target is still linted. `.codebase/ignore.toml` leaves the test fixtures out, since some are deliberately unformatted or faulty. In CI the findings are printed by Codebase rather than as GitHub annotations.
 
 ## Security
 

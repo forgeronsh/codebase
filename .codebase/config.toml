@@ -1,0 +1,6 @@
+# Codebase checks itself the way it asks other repositories to (CB-94).
+[intentions.format.default]
+rust = "rustfmt"
+
+[intentions.lint.default]
+rust = "clippy"

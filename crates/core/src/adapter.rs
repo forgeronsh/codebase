@@ -88,6 +88,7 @@ pub struct Adapter {
     name: String,
     provider: String,
     executable: String,
+    version: Option<Vec<String>>,
     intentions: BTreeMap<String, Intention>,
 }
 
@@ -99,6 +100,7 @@ pub struct Intention {
     capabilities: BTreeSet<Capability>,
     check: Option<Vec<String>>,
     fix: Option<Vec<String>>,
+    unsafe_fix: Option<Vec<String>>,
     languages: BTreeSet<FileType>,
     scope: Scope,
 }
@@ -335,6 +337,8 @@ struct Document {
     name: String,
     provider: String,
     executable: String,
+    #[serde(default)]
+    version: Option<Vec<String>>,
     intentions: BTreeMap<String, IntentionDocument>,
 }
 
@@ -351,6 +355,8 @@ struct IntentionDocument {
     check: Option<Vec<String>>,
     #[serde(default)]
     fix: Option<Vec<String>>,
+    #[serde(default, rename = "unsafe-fix")]
+    unsafe_fix: Option<Vec<String>>,
     #[serde(default)]
     languages: Vec<String>,
     #[serde(default)]
@@ -387,6 +393,24 @@ impl Adapter {
         ] {
             if value.trim().is_empty() {
                 return Err(invalid(field, "is blank: give it a value"));
+            }
+        }
+        if let Some(version) = &document.version {
+            if version.is_empty() {
+                return Err(invalid(
+                    "version",
+                    "is empty: give the arguments with which the executable prints the \
+                     provider's version, or remove the field",
+                ));
+            }
+            if let Some(position) = version.iter().position(|arg| arg.trim().is_empty()) {
+                return Err(invalid(
+                    "version",
+                    &format!(
+                        "has a blank argument at position {}: remove it or give it a value",
+                        position + 1
+                    ),
+                ));
             }
         }
         if document.intentions.is_empty() {
@@ -500,6 +524,32 @@ impl Adapter {
                     ));
                 }
             }
+            // The unsafe level is arguments added to `fix`: it makes no sense without it.
+            if let Some(args) = &written.unsafe_fix {
+                let field = format!("{path}.unsafe-fix");
+                if written.fix.is_none() {
+                    return Err(invalid(
+                        &field,
+                        "is given but the intention has no `fix`: the unsafe level adds \
+                         arguments to it",
+                    ));
+                }
+                if args.is_empty() {
+                    return Err(invalid(
+                        &field,
+                        "is empty: give the arguments that add the tool's unsafe level to `fix`",
+                    ));
+                }
+                if let Some(position) = args.iter().position(|arg| arg.trim().is_empty()) {
+                    return Err(invalid(
+                        &field,
+                        &format!(
+                            "has a blank argument at position {}: remove it or give it a value",
+                            position + 1
+                        ),
+                    ));
+                }
+            }
             intentions.insert(
                 name,
                 Intention {
@@ -507,6 +557,7 @@ impl Adapter {
                     capabilities,
                     check: written.check,
                     fix: written.fix,
+                    unsafe_fix: written.unsafe_fix,
                     languages,
                     scope,
                 },
@@ -516,6 +567,7 @@ impl Adapter {
             name: document.name,
             provider: document.provider,
             executable: document.executable,
+            version: document.version,
             intentions,
         })
     }
@@ -536,6 +588,14 @@ impl Adapter {
     #[must_use]
     pub fn executable(&self) -> &str {
         &self.executable
+    }
+
+    /// The arguments with which the executable prints the provider's version (`["clippy",
+    /// "--version"]` for `cargo`), when the adapter declares them. The rule map is written for
+    /// versions of a tool: without them no central rule name can be given.
+    #[must_use]
+    pub fn version_args(&self) -> Option<&[String]> {
+        self.version.as_deref()
     }
 
     /// The intentions the adapter serves, in name order.
@@ -720,6 +780,13 @@ impl<'a> Granted<'a> {
     #[must_use]
     pub fn fix_args(&self) -> Option<&'a [String]> {
         self.intention.fix.as_deref()
+    }
+
+    /// The arguments that add the tool's unsafe level to `fix` (`unsafe-fix`), when the adapter
+    /// declares one: a tool that has no unsafe level to opt into declares none.
+    #[must_use]
+    pub fn unsafe_fix_args(&self) -> Option<&'a [String]> {
+        self.intention.unsafe_fix.as_deref()
     }
 }
 

@@ -4,9 +4,15 @@
 name = "clippy"
 provider = "clippy"
 executable = "cargo"
+# How cargo prints the version of clippy, which the rule map is written for.
+version = ["clippy", "--version"]
 
 [intentions.lint]
 output = "cargo-json"
-capabilities = ["check", "position", "rule"]
+capabilities = ["check", "fix", "position", "rule"]
 check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--", "-D", "warnings"]
 languages = ["rust"]
+# clippy fixes the whole workspace (no file list) and only what it applies by itself: the
+# suggestions it marks machine-applicable. It has no unsafe level to opt into. cargo refuses to
+# fix a dirty working tree unless told, and Codebase's own check follows.
+fix = ["clippy", "--fix", "--workspace", "--all-targets", "--allow-dirty", "--allow-staged", "--allow-no-vcs"]

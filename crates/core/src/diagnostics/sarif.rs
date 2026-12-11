@@ -21,6 +21,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
+use super::report::{FailedProvider, Report};
 use super::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 
 /// The schema the log names in `$schema`.
@@ -87,6 +88,49 @@ pub enum SarifError {
 /// [`SarifError::DotSegment`] if a path has a `.` or `..` segment, and [`SarifError::Write`] if
 /// serialisation fails, which these types do not cause.
 pub fn to_sarif(diagnostics: &[Diagnostic]) -> Result<String, SarifError> {
+    write_log(runs_of(diagnostics, false)?)
+}
+
+/// Writes the result of a run as a SARIF 2.1.0 log, pretty-printed: the runs of
+/// [`to_sarif`], each saying it succeeded (`executionSuccessful`), then one run for every provider
+/// that gave no result (`Report::failed`), which says it did not, with what went wrong as a tool
+/// notification. A reader of the log can tell a clean run from one that checked nothing.
+///
+/// The findings are those of the report, the ones its JSON document holds: a finding the JSON
+/// keeps is a result here, and the other way round. The central rule of a finding, when the rule
+/// map gave it one, is the `centralRule` property of its result, beside the provider's own
+/// `ruleId`.
+///
+/// # Errors
+/// As [`to_sarif`].
+pub fn report_to_sarif(report: &Report) -> Result<String, SarifError> {
+    let mut runs = runs_of(&report.diagnostics, true)?;
+    let mut failed: Vec<&FailedProvider> = report.failed.iter().collect();
+    failed.sort();
+    for failure in failed {
+        let invocation = Invocation::failed(failure);
+        match runs
+            .iter_mut()
+            .find(|run| run.tool.driver.name == failure.adapter)
+        {
+            Some(run) => run.execution = vec![invocation],
+            None => runs.push(Run::empty(&failure.adapter, vec![invocation])),
+        }
+    }
+    write_log(runs)
+}
+
+fn write_log(runs: Vec<Run>) -> Result<String, SarifError> {
+    let log = Log {
+        schema: Some(SCHEMA_URI.to_owned()),
+        version: Version::V2_1_0,
+        runs,
+    };
+    serde_json::to_string_pretty(&log).map_err(SarifError::Write)
+}
+
+/// One run per provider, in the order it first appears; `executed` says each succeeded.
+fn runs_of(diagnostics: &[Diagnostic], executed: bool) -> Result<Vec<Run>, SarifError> {
     let mut runs: Vec<Run> = Vec::new();
     for diagnostic in diagnostics {
         let result = write_result(diagnostic)?;
@@ -95,27 +139,17 @@ pub fn to_sarif(diagnostics: &[Diagnostic]) -> Result<String, SarifError> {
             .find(|run| run.tool.driver.name == diagnostic.provider)
         {
             Some(run) => run.results.push(result),
-            None => runs.push(Run {
-                tool: Tool {
-                    driver: Driver {
-                        name: diagnostic.provider.clone(),
-                        rules: Vec::new(),
-                        global_message_strings: BTreeMap::new(),
-                    },
-                },
-                column_kind: Some(ColumnKind::UnicodeCodePoints),
-                artifacts: Vec::new(),
-                invocations: Vec::new(),
-                results: vec![result],
-            }),
+            None => {
+                let mut run = Run::empty(&diagnostic.provider, Vec::new());
+                if executed {
+                    run.execution = vec![Invocation::succeeded()];
+                }
+                run.results.push(result);
+                runs.push(run);
+            }
         }
     }
-    let log = Log {
-        schema: Some(SCHEMA_URI.to_owned()),
-        version: Version::V2_1_0,
-        runs,
-    };
-    serde_json::to_string_pretty(&log).map_err(SarifError::Write)
+    Ok(runs)
 }
 
 /// Reads the diagnostics of a SARIF 2.1.0 log, run after run: the provider is the run's driver.
@@ -172,6 +206,9 @@ fn write_result(diagnostic: &Diagnostic) -> Result<SarifResult, SarifError> {
         rule_index: None,
         rule: None,
         provenance: None,
+        properties: diagnostic.central().map(|central| ResultProperties {
+            central_rule: central.to_owned(),
+        }),
     })
 }
 
@@ -240,7 +277,7 @@ fn write_fix(fix: &Fix) -> Result<SarifFix, SarifError> {
 struct Context<'a> {
     driver: &'a Driver,
     artifacts: &'a [Artifact],
-    invocations: &'a [Invocation],
+    invocations: &'a [ReadInvocation],
 }
 
 impl Context<'_> {
@@ -465,6 +502,7 @@ fn read_result(
         message,
         location,
         fix,
+        central: None,
     })
 }
 
@@ -596,7 +634,16 @@ struct Run {
     #[serde(default, skip_serializing)]
     artifacts: Vec<Artifact>,
     #[serde(default, skip_serializing)]
-    invocations: Vec<Invocation>,
+    invocations: Vec<ReadInvocation>,
+    /// What the writer says of its invocation: the same property as `invocations`, which is only
+    /// read.
+    #[serde(
+        rename = "invocations",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    execution: Vec<Invocation>,
     /// `null` is no result (3.14.23).
     #[serde(default, deserialize_with = "null_as_default")]
     results: Vec<SarifResult>,
@@ -609,7 +656,7 @@ struct Artifact {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Invocation {
+struct ReadInvocation {
     #[serde(default)]
     rule_configuration_overrides: Vec<ConfigurationOverride>,
 }
@@ -654,6 +701,70 @@ struct Provenance {
     invocation_index: Option<i64>,
 }
 
+impl Run {
+    fn empty(name: &str, execution: Vec<Invocation>) -> Self {
+        Self {
+            tool: Tool {
+                driver: Driver {
+                    name: name.to_owned(),
+                    rules: Vec::new(),
+                    global_message_strings: BTreeMap::new(),
+                },
+            },
+            column_kind: Some(ColumnKind::UnicodeCodePoints),
+            artifacts: Vec::new(),
+            invocations: Vec::new(),
+            execution,
+            results: Vec::new(),
+        }
+    }
+}
+
+/// An invocation as the writer says it (3.20): whether the tool ran to its end, and why not.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Invocation {
+    execution_successful: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_execution_notifications: Vec<Notification>,
+}
+
+impl Invocation {
+    const fn succeeded() -> Self {
+        Self {
+            execution_successful: true,
+            tool_execution_notifications: Vec::new(),
+        }
+    }
+
+    fn failed(failure: &FailedProvider) -> Self {
+        Self {
+            execution_successful: false,
+            tool_execution_notifications: vec![Notification {
+                level: Level::Error,
+                message: Message::text(escape_braces(&format!(
+                    "{}: {} ({})",
+                    failure.command, failure.message, failure.reason
+                ))),
+            }],
+        }
+    }
+}
+
+/// A notification of an invocation (3.58).
+#[derive(Serialize)]
+struct Notification {
+    level: Level,
+    message: Message,
+}
+
+/// The properties of a result the writer sets (3.8): the central rule, when the map gave one.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResultProperties {
+    central_rule: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum ColumnKind {
@@ -696,6 +807,9 @@ struct SarifResult {
     rule: Option<DescriptorReference>,
     #[serde(default, skip_serializing)]
     provenance: Option<Provenance>,
+    /// Written only; a log read back never gives a finding a central rule, whatever it says.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    properties: Option<ResultProperties>,
 }
 
 /// The kind of a result (3.27.9).

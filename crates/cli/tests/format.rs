@@ -49,6 +49,10 @@ const UNFORMATTED: &str = include_str!("fixtures/format/src/unformatted.rs");
 /// The formatted file of the fixture, as it is committed.
 const FORMATTED: &str = include_str!("fixtures/format/src/formatted.rs");
 
+/// A file that is formatted, and the same file once changed so that rustfmt would rewrite it.
+const OTHER_FORMATTED: &str = "pub fn other(a: i32) -> i32 {\n    a\n}\n";
+const OTHER_UNFORMATTED: &str = "pub fn other(a:i32)->i32{a}\n";
+
 /// A copy of the format fixture, a git repository whose files are not yet added.
 struct Repo {
     /// The folder `.codebase` is in, where the command runs.
@@ -76,8 +80,37 @@ impl Repo {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format"),
             &root,
         );
-        git(&top, &["init", "-q"]);
+        git(&top, &["init", "-q", "-b", "main"]);
         Self { root, top }
+    }
+
+    /// Commits everything, as the base a later change is measured against.
+    fn commit_all(&self, message: &str) {
+        git(&self.root, &["add", "-A"]);
+        git(
+            &self.root,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        );
+    }
+
+    /// A repository whose base commit holds the fixture and a formatted `src/other.rs`: the
+    /// fixture's `src/unformatted.rs` is unformatted at the base and stays as it is.
+    fn with_base(test: &str) -> Self {
+        let repo = Self::new(test);
+        repo.write("src/other.rs", OTHER_FORMATTED);
+        repo.commit_all("base");
+        repo
     }
 
     fn write(&self, file: &str, text: &str) {
@@ -1083,4 +1116,149 @@ fn a_staged_symlink_replaced_by_an_unstaged_regular_file_is_left_as_the_person_l
             assert!(!repo.left_over(), "{label}");
         }
     }
+}
+
+/// The paths of the findings of a `--json` result, in the order given.
+fn found(run: &Run) -> Vec<String> {
+    run.document()["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["location"]["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn changed_check_reports_only_the_file_changed_against_the_base() {
+    let repo = Repo::with_base("changed-check");
+    repo.write("src/other.rs", OTHER_UNFORMATTED);
+    // Without the scope both unformatted files are reported: the fixture's has not changed.
+    let whole = repo.codebase(&["format", "--check", "--json"]);
+    assert_eq!(found(&whole), ["src/other.rs", "src/unformatted.rs"]);
+    let run = repo.codebase(&["format", "--changed", "--check", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert_eq!(found(&run), ["src/other.rs"], "{run:?}");
+    assert_eq!(run.document()["summary"]["files_checked"], 1, "{run:?}");
+}
+
+#[test]
+fn a_new_file_git_does_not_ignore_is_changed_and_an_ignored_one_is_not() {
+    let repo = Repo::with_base("changed-new");
+    repo.write(".gitignore", "src/ignored.rs\n");
+    repo.write("src/added.rs", OTHER_UNFORMATTED);
+    repo.write("src/ignored.rs", OTHER_UNFORMATTED);
+    let run = repo.codebase(&["format", "--changed", "--check", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert_eq!(found(&run), ["src/added.rs"], "{run:?}");
+}
+
+#[test]
+fn changed_fix_formats_the_changed_file_and_leaves_the_other_byte_identical() {
+    let repo = Repo::with_base("changed-fix");
+    repo.write("src/other.rs", OTHER_UNFORMATTED);
+    let run = repo.codebase(&["format", "--changed", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.read("src/other.rs"), OTHER_FORMATTED);
+    assert_eq!(
+        repo.read("src/unformatted.rs").as_bytes(),
+        UNFORMATTED.as_bytes()
+    );
+}
+
+#[test]
+fn the_default_base_is_the_merge_base_with_the_default_branch_committed_or_not() {
+    let repo = Repo::with_base("changed-branch");
+    git(&repo.root, &["checkout", "-q", "-b", "feature"]);
+    repo.write("src/other.rs", OTHER_UNFORMATTED);
+    repo.commit_all("a committed change");
+    // The default branch moves on: what it gained is not this branch's change.
+    git(&repo.root, &["checkout", "-q", "main"]);
+    repo.write("src/main_only.rs", OTHER_UNFORMATTED);
+    repo.commit_all("a change of the default branch");
+    git(&repo.root, &["checkout", "-q", "feature"]);
+    // A change not committed yet, in a file the branch has not touched.
+    repo.write(
+        "src/lib.rs",
+        "pub mod formatted;\npub mod unformatted;\n\n\n",
+    );
+    repo.write("src/uncommitted.rs", OTHER_UNFORMATTED);
+    let run = repo.codebase(&["format", "--changed", "--check", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert_eq!(
+        found(&run),
+        ["src/lib.rs", "src/other.rs", "src/uncommitted.rs"],
+        "{run:?}"
+    );
+}
+
+#[test]
+fn base_replaces_the_default_base_with_the_one_named() {
+    let repo = Repo::with_base("changed-base");
+    git(&repo.root, &["checkout", "-q", "-b", "feature"]);
+    repo.write("src/other.rs", OTHER_UNFORMATTED);
+    repo.commit_all("a committed change");
+    repo.write("src/uncommitted.rs", OTHER_UNFORMATTED);
+    let from_head = repo.codebase(&["format", "--changed", "--base", "HEAD", "--check", "--json"]);
+    assert_eq!(from_head.code, Some(1), "{from_head:?}");
+    assert_eq!(found(&from_head), ["src/uncommitted.rs"], "{from_head:?}");
+    let from_main = repo.codebase(&["format", "--changed", "--base", "main", "--check", "--json"]);
+    assert_eq!(
+        found(&from_main),
+        ["src/other.rs", "src/uncommitted.rs"],
+        "{from_main:?}"
+    );
+}
+
+#[test]
+fn a_base_git_does_not_know_gives_exit_2_with_its_name_and_changes_nothing() {
+    let repo = Repo::with_base("changed-unknown-base");
+    repo.write("src/other.rs", OTHER_UNFORMATTED);
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--changed", "--base", "no-such-ref", mode]);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert!(run.stdout.is_empty(), "{run:?}");
+        assert!(run.stderr.contains("no-such-ref"), "{run:?}");
+    }
+    // A base that reads as an option is a name git does not know, never an option.
+    let run = repo.codebase(&["format", "--changed", "--base", "--output=x", "--check"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("--output=x"), "{run:?}");
+    assert_eq!(repo.read("src/other.rs"), OTHER_UNFORMATTED);
+}
+
+#[test]
+fn base_without_changed_or_without_a_value_gives_no_result() {
+    let repo = Repo::with_base("changed-base-usage");
+    let alone = repo.codebase(&["format", "--base", "main", "--check"]);
+    assert_eq!(alone.code, Some(2), "{alone:?}");
+    assert!(alone.stdout.is_empty(), "{alone:?}");
+    assert!(alone.stderr.contains("--changed"), "{alone:?}");
+    let valueless = repo.codebase(&["format", "--changed", "--check", "--base"]);
+    assert_eq!(valueless.code, Some(2), "{valueless:?}");
+    assert!(valueless.stderr.contains("--base"), "{valueless:?}");
+}
+
+#[test]
+fn a_deleted_file_is_not_given_to_the_provider_and_nothing_else_changed_exits_0() {
+    let repo = Repo::with_base("changed-deleted");
+    fs::remove_file(repo.root.join("src/other.rs")).unwrap();
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--changed", mode, "--json"]);
+        assert_eq!(run.code, Some(0), "{mode}: {run:?}");
+        let document = run.document();
+        assert_eq!(document["summary"]["files_checked"], 0, "{run:?}");
+        assert_eq!(document["failed"].as_array().unwrap().len(), 0, "{run:?}");
+    }
+}
+
+#[test]
+fn without_a_default_branch_git_can_name_the_run_asks_for_a_base() {
+    let repo = Repo::with_base("changed-no-default");
+    git(&repo.root, &["branch", "-q", "-m", "trunk"]);
+    repo.write("src/other.rs", OTHER_UNFORMATTED);
+    let run = repo.codebase(&["format", "--changed", "--check"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("--base"), "{run:?}");
+    let named = repo.codebase(&["format", "--changed", "--base", "HEAD", "--check", "--json"]);
+    assert_eq!(found(&named), ["src/other.rs"], "{named:?}");
 }

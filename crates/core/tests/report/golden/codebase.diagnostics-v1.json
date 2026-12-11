@@ -20,6 +20,10 @@
   "diagnostics[]": [
     "object"
   ],
+  "diagnostics[].central_rule": [
+    "null",
+    "string"
+  ],
   "diagnostics[].fix": [
     "null",
     "object"
@@ -116,6 +120,9 @@
   "failed[].reason": [
     "string"
   ],
+  "fix_passes": [
+    "integer"
+  ],
   "next": [
     "array"
   ],
@@ -124,6 +131,37 @@
   ],
   "ok": [
     "boolean"
+  ],
+  "rule_map": [
+    "object"
+  ],
+  "rule_map.not_covered": [
+    "array"
+  ],
+  "rule_map.not_covered[]": [
+    "object"
+  ],
+  "rule_map.not_covered[].provider": [
+    "string"
+  ],
+  "rule_map.not_covered[].reason": [
+    "string"
+  ],
+  "rule_map.not_covered[].tool_version": [
+    "null",
+    "string"
+  ],
+  "rule_map.unknown_rules": [
+    "array"
+  ],
+  "rule_map.unknown_rules[]": [
+    "object"
+  ],
+  "rule_map.unknown_rules[].provider": [
+    "string"
+  ],
+  "rule_map.unknown_rules[].rule": [
+    "string"
   ],
   "schema": [
     "string"
