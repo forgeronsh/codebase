@@ -162,6 +162,7 @@ expression: to_json(&fixture()).unwrap()
     }
   ],
   "uncovered": [],
+  "failed": [],
   "next": [
     "codebase lint --fix",
     "codebase lint --fix --unsafe"

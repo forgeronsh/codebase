@@ -4,7 +4,7 @@
 //! The core reads no file: the binary hands over the text of the files the findings point to
 //! ([`Report::source`]), and a finding whose file was not given is shown without an excerpt.
 //! Likewise it names no file type: the command says which files no provider covered, and of which
-//! type ([`Report::uncovered`]).
+//! type ([`Report::uncovered`]), and which providers gave no result ([`Report::failed`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +47,37 @@ pub struct Uncovered {
     pub file_type: String,
 }
 
+/// Why a provider gave no result. Spelled once, here: the JSON document and the terminal view
+/// write these strings as they are.
+pub mod reason {
+    /// The provider's executable cannot be found.
+    pub const NOT_FOUND: &str = "not_found";
+    /// The provider's executable was found but cannot be started.
+    pub const START: &str = "start";
+    /// The provider ran past the timeout.
+    pub const TIMEOUT: &str = "timeout";
+    /// The provider printed more than the output limit.
+    pub const OUTPUT_LIMIT: &str = "output_limit";
+    /// The provider ended with an exit code other than 0 or 1, or without one.
+    pub const EXIT_CODE: &str = "exit_code";
+    /// The provider's output cannot be read in full.
+    pub const UNREADABLE: &str = "unreadable";
+}
+
+/// A provider that gave no result for the command. The others' findings are still in the
+/// report, but the command did not check everything: it fails, whatever they found.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FailedProvider {
+    /// The adapter that runs the provider.
+    pub adapter: String,
+    /// The command line that was run, cut as an error message cuts it.
+    pub command: String,
+    /// One of the constants of [`reason`].
+    pub reason: &'static str,
+    /// What went wrong, for a person.
+    pub message: String,
+}
+
 /// The result of one command that produces diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -67,7 +98,12 @@ pub struct Report {
     pub next: Vec<Next>,
     /// The files no provider covered, in any order: the views sort them.
     pub uncovered: Vec<Uncovered>,
+    /// The providers that gave no result, in any order: the views sort them.
+    pub failed: Vec<FailedProvider>,
 }
+
+/// The exit code when the command could not give the full result.
+const INCOMPLETE: u8 = 2;
 
 /// The counts both views give under the findings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,6 +137,7 @@ impl Report {
             refused_sources: BTreeSet::new(),
             next: Vec::new(),
             uncovered: Vec::new(),
+            failed: Vec::new(),
         }
     }
 
@@ -148,6 +185,21 @@ impl Report {
             file_type: file_type.into(),
         });
         self
+    }
+
+    /// The same result, with one more provider that gave no result.
+    #[must_use]
+    pub fn failed(mut self, failed: FailedProvider) -> Self {
+        self.failed.push(failed);
+        self
+    }
+
+    /// The failed providers by adapter name, then command.
+    #[must_use]
+    pub fn failed_ordered(&self) -> Vec<&FailedProvider> {
+        let mut ordered: Vec<&FailedProvider> = self.failed.iter().collect();
+        ordered.sort();
+        ordered
     }
 
     /// The uncovered files by path, then type.
@@ -212,20 +264,30 @@ impl Report {
         summary
     }
 
-    /// Whether the result passes: no finding of severity error. Warnings alone pass, by decision
-    /// CB-35: a warning never stops a build; a threshold may come later as an option.
+    /// Whether the result passes: no finding of severity error and no provider that failed. Warnings
+    /// alone pass, by decision CB-35: a warning never stops a build; a threshold may come later as
+    /// an option. A failed provider never passes (CB-64): the result shows a run that was not
+    /// complete as checked.
     #[must_use]
     pub fn ok(&self) -> bool {
-        !self
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        self.failed.is_empty() && !self.has_error()
     }
 
-    /// The exit code of the command: 0 when it passes, warnings alone included (CB-35), 1 when an
-    /// error was found.
+    /// The exit code of the command: 2 when a provider failed, even if the others found nothing
+    /// (CB-64); otherwise 0 when it passes, warnings alone included (CB-35), 1 when an error was
+    /// found.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        u8::from(!self.ok())
+        if self.failed.is_empty() {
+            u8::from(self.has_error())
+        } else {
+            INCOMPLETE
+        }
+    }
+
+    fn has_error(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 }

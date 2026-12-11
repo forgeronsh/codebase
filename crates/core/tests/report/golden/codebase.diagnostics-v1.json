@@ -86,6 +86,24 @@
   "exit": [
     "integer"
   ],
+  "failed": [
+    "array"
+  ],
+  "failed[]": [
+    "object"
+  ],
+  "failed[].adapter": [
+    "string"
+  ],
+  "failed[].command": [
+    "string"
+  ],
+  "failed[].message": [
+    "string"
+  ],
+  "failed[].reason": [
+    "string"
+  ],
   "next": [
     "array"
   ],

@@ -40,7 +40,11 @@ Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUT
 
 - `0`: the result passes: no finding, or findings of severity warning or info only. Neither fails a run; the JSON document says `"ok": true`.
 - `1`: the result holds at least one finding of severity error (`"ok": false`).
-- `2`: Codebase could not give a result: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, or a provider that cannot be found, does not end with 0 or 1, runs past the timeout, prints more than the output limit, or prints what cannot be read in full; or a hook that blocked the run or broke (see [Hooks](#hooks)). Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause, the hook's file when a hook is, and the limit when one was passed.
+- `2`: Codebase could not give the full result. Two cases:
+  - A routed provider gave no result: it cannot be found or started, does not end with 0 or 1, runs past the timeout, prints more than the output limit, or prints what cannot be read in full. The other providers still run and report, so stdout holds their result, with `"ok": false`, `"exit": 2` and the failed providers in `failed` (see [Several providers in one lint](#several-providers-in-one-lint)). The exit code is 2 even when the others found nothing: `0` and `1` are given only when every provider gave a result. stderr names each failed adapter and its command.
+  - There is no result to give: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, a hook that blocked the run or broke (see [Hooks](#hooks)), or the only adapter of an unrouted intention failing. Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause, the hook's file when a hook is, and the limit when one was passed.
+
+An agent reads stdout whenever the exit code is 0, 1 or 2 with a document, and checks `failed` before trusting `ok`.
 
 ## Hooks
 
@@ -52,6 +56,8 @@ When the repository has a hook, or the intention is routed (see [Several provide
 - `after` receives the result as `--json` prints it (`codebase.diagnostics/v1`) and answers a document of the same schema. Codebase takes only its `diagnostics`, checks them as it checks a provider's output (a path relative to the root and under it, a position that can exist; a field of a finding it does not know is ignored, since the schema may gain fields), drops those on files outside the selection, and recomputes everything else: the summary, `ok` and the exit code. A fix with an edit on a file outside the selection is dropped, the finding kept. An `after` hook can turn the errors of a rule into warnings, and the run then passes; setting `ok` to true, or rewriting the summary, changes nothing.
 
 An answer must be a JSON object: an array is refused, whatever it would read as. `files_checked` is the provider's own count, whatever the selection: a narrowed selection does not change it. A hook file that is there but is no file (a folder, a link to nothing) is an error, not a missing hook.
+
+When a provider failed (see [Several providers in one lint](#several-providers-in-one-lint)), the `after` hook still runs and receives the document as `--json` prints it: `ok` false, `exit` 2, `failed` listing the providers, and the findings of the others. Codebase takes only the hook's `diagnostics` back: `failed`, `ok` and the exit code are recomputed, so a hook cannot clear a failure, and the run ends with `2` whatever it answers. A hook that wants to know what was not checked reads `failed`. The `before` hook runs before any provider, so it never sees a failure.
 
 A hook that exits with a code other than 0 blocks the run. A hook that cannot start, passes the timeout or the output limit, or answers what is not a valid answer gives no result. Both end with exit code `2`, nothing on stdout, and an error on stderr that names the hook's file; for a hook that blocked, it repeats the first lines of its stderr, control characters replaced.
 
@@ -158,7 +164,15 @@ A provider's output is not trusted: a finding counts only when its file is one o
 
 The files no provider covers are listed. The JSON document has `uncovered`, one entry per file with its `path` and its `file_type`, ordered by path; the terminal view groups them by type (`no provider for markdown: 1 file`). A file whose name has no known type is listed with the type `unknown`. They change neither `ok` nor the exit code.
 
-If one provider gives no result (a crash, a timeout, output that cannot be read), lint gives none for the run: exit `2`, nothing on stdout, and an error that names its adapter, even if another provider had already finished. Providers run one after the other.
+If one provider gives no result, the run goes on with the next one and the failure is recorded (decision CB-64). A provider gives no result when it cannot be found (`not_found`) or started (`start`), runs past the timeout (`timeout`), prints more than the output limit (`output_limit`), ends with an exit code other than 0 or 1 or is stopped by a signal (`exit_code`), or prints what cannot be read in full (`unreadable`). Providers run one after the other, in name order.
+
+- Exit code `2`, even when the other providers found nothing. `ok` is false.
+- stdout holds the findings of the providers that ran. The JSON document has `failed`, one entry per failed provider, ordered by adapter name: `adapter`, `command` (cut after its first arguments, as in the error messages), `reason` (one of the values above) and `message`. With no failure, `failed` is an empty list, which also is what a reader takes from a document written before the key existed. `failed` is an addition within `codebase.diagnostics/v1`: see the rules of [`json.rs`](crates/core/src/diagnostics/json.rs).
+- The terminal view prints the findings, then one line per failed provider (`ts-files gave no result (exit_code): ...`). It never says `no findings` as if the run were clean.
+- stderr names each failed adapter and its command, as before.
+- The files routed to a failed provider were not checked by it: their findings are missing from the result, and `files_checked` counts only the providers that ran.
+
+A run whose only adapter is not routed (`adapter = "name"` alone, workspace-scoped) has no other provider to report: if that adapter fails, lint gives no result (exit `2`, nothing on stdout).
 
 ## Contributing
 

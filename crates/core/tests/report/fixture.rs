@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU32;
 
-use codebase_core::diagnostics::report::{Next, Report};
+use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason};
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 
 fn n(value: u32) -> NonZeroU32 {
@@ -112,4 +112,24 @@ pub fn fixture_with_uncovered() -> Report {
         .uncovered("docs/guide.md", "markdown")
         .uncovered("Dockerfile", "dockerfile")
         .uncovered("README.md", "markdown")
+}
+
+/// The fixture with uncovered files and two providers that gave no result, given out of order:
+/// the views sort them by adapter.
+pub fn fixture_with_failed() -> Report {
+    fixture_with_uncovered()
+        .failed(FailedProvider {
+            adapter: "ts-files".to_owned(),
+            command: "oxlint --format=json -- a.ts".to_owned(),
+            reason: reason::EXIT_CODE,
+            message: "exited with code 3: only 0 (nothing found) and 1 (findings) mean it ran \
+                      to the end"
+                .to_owned(),
+        })
+        .failed(FailedProvider {
+            adapter: "json-lint".to_owned(),
+            command: "jsonlint .".to_owned(),
+            reason: reason::NOT_FOUND,
+            message: "cannot be found: install `jsonlint` or put it on the PATH".to_owned(),
+        })
 }

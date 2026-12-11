@@ -9,7 +9,9 @@
 //! received, tab-separated, so that a test counts the runs and reads what each got.
 //! `STANDIN_STRAY_WORKSPACE` and `STANDIN_STRAY_FILES` name, comma-separated, files on which that
 //! mode also reports a finding, whether or not they were routed to it: a provider's output is not
-//! to be trusted. `STANDIN_CRASH=workspace` or `files` makes that mode abort.
+//! to be trusted. `STANDIN_CRASH=workspace` or `files` makes that mode abort,
+//! `STANDIN_EXIT_THREE` makes it exit with code 3 after printing its result, and `STANDIN_HANG`
+//! makes it never end (for the timeout).
 
 use std::fs;
 use std::io::{self, Write};
@@ -72,6 +74,11 @@ fn run(mode: Mode, files: &[String]) -> io::Result<ExitCode> {
         eprintln!("stand-in: internal error, aborting");
         std::process::abort();
     }
+    if std::env::var("STANDIN_HANG").is_ok_and(|hang| hang == mode.name()) {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
     let (checked, severity, rule) = match mode {
         Mode::Workspace => {
             let mut found = Vec::new();
@@ -100,6 +107,9 @@ fn run(mode: Mode, files: &[String]) -> io::Result<ExitCode> {
     }
     text.push_str(&format!("checked\t{}\t{count}\n", checked.len()));
     io::stdout().lock().write_all(text.as_bytes())?;
+    if std::env::var("STANDIN_EXIT_THREE").is_ok_and(|exit| exit == mode.name()) {
+        return Ok(ExitCode::from(3));
+    }
     Ok(ExitCode::from(u8::from(count > 0)))
 }
 

@@ -13,12 +13,12 @@ use std::num::NonZeroU32;
 
 use codebase_core::diagnostics::json::to_json;
 
-use codebase_core::diagnostics::report::{Next, Report};
+use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason};
 use codebase_core::diagnostics::terminal::{
     ColorChoice, ColorEnv, Mode, Rendered, Style, color_enabled, render,
 };
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
-use fixture::{fixture, fixture_with_uncovered};
+use fixture::{fixture, fixture_with_failed, fixture_with_uncovered};
 use layout::{layout_errors, strip_ansi};
 
 /// Both streams in one text, so that one snapshot shows what a person sees and where.
@@ -601,4 +601,93 @@ fn the_quiet_view_shows_warnings_as_warnings() {
         (json["ok"].clone(), json["exit"].clone()),
         (true.into(), 0.into())
     );
+}
+
+#[test]
+fn a_failed_provider_fails_the_result_whatever_the_others_found() {
+    let at = Location::file("a.ts").region(Region::line(n(1)).column(n(3)));
+    let warning = Diagnostic::new("oxlint", "no-console", Severity::Warning, "console");
+    let error = Diagnostic::new("oxlint", "eqeqeq", Severity::Error, "loose");
+    for diagnostics in [Vec::new(), vec![warning.at(at.clone())], vec![error.at(at)]] {
+        let report = Report::new("0.0.0", diagnostics).failed(failed("ts-files"));
+        assert!(!report.ok());
+        assert_eq!(report.exit_code(), 2);
+        let json: serde_json::Value = serde_json::from_str(&to_json(&report).unwrap()).unwrap();
+        assert_eq!((&json["ok"], &json["exit"]), (&false.into(), &2.into()));
+    }
+}
+
+fn failed(adapter: &str) -> FailedProvider {
+    FailedProvider {
+        adapter: adapter.to_owned(),
+        command: "tool --check".to_owned(),
+        reason: reason::TIMEOUT,
+        message: "did not end within the timeout of 1 s".to_owned(),
+    }
+}
+
+#[test]
+fn the_json_document_lists_failed_providers_by_adapter_and_is_empty_without_any() {
+    let json: serde_json::Value =
+        serde_json::from_str(&to_json(&fixture_with_failed()).unwrap()).unwrap();
+    let adapters: Vec<&str> = json["failed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["adapter"].as_str().unwrap())
+        .collect();
+    assert_eq!(adapters, ["json-lint", "ts-files"]);
+    let first = &json["failed"][0];
+    assert_eq!(first["reason"], "not_found");
+    assert_eq!(first["command"], "jsonlint .");
+    assert!(
+        first["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be found")
+    );
+    let json: serde_json::Value = serde_json::from_str(&to_json(&fixture()).unwrap()).unwrap();
+    assert_eq!(json["failed"], serde_json::json!([]));
+}
+
+#[test]
+fn the_terminal_view_ends_with_a_line_per_failed_provider_and_never_calls_the_run_clean() {
+    let clean = Report::new("0.0.0", Vec::new())
+        .files_checked(3)
+        .failed(failed("ts-files"))
+        .failed(failed("a-lint"));
+    for mode in [Mode::Normal, Mode::Quiet] {
+        let rendered = checked(&clean, mode, PLAIN);
+        let lines: Vec<&str> = rendered.stdout.lines().collect();
+        let tail = &lines[lines.len() - 2..];
+        assert!(
+            tail[0].contains("a-lint gave no result (timeout)"),
+            "{rendered:?}"
+        );
+        assert!(
+            tail[1].contains("ts-files gave no result (timeout)"),
+            "{rendered:?}"
+        );
+        assert!(!rendered.stdout.contains("no findings ·"), "{rendered:?}");
+        assert!(!rendered.stdout.contains('✓'), "{rendered:?}");
+    }
+    // With findings, they come first.
+    let normal = checked(&fixture_with_failed(), Mode::Normal, PLAIN);
+    let findings = normal.stdout.find("eqeqeq").unwrap();
+    let failure = normal.stdout.find("json-lint gave no result").unwrap();
+    assert!(findings < failure, "{}", normal.stdout);
+}
+
+#[test]
+fn a_failure_message_reaches_the_terminal_without_controls() {
+    let mut dirty = failed("evil\u{1b}[2J");
+    dirty.message = "\u{202e}gpj\u{7}".to_owned();
+    let report = Report::new("0.0.0", Vec::new()).failed(dirty);
+    let rendered = checked(&report, Mode::Normal, PLAIN);
+    let raw: Vec<char> = rendered
+        .stdout
+        .chars()
+        .filter(|c| (c.is_control() && *c != '\n') || BIDI.contains(c))
+        .collect();
+    assert!(raw.is_empty(), "{raw:?} in\n{}", rendered.stdout);
 }
