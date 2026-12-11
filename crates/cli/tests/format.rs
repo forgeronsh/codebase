@@ -1,4 +1,4 @@
-//! `codebase format --check` end to end, on the real rustfmt of `rust-toolchain.toml`: the binary,
+//! `codebase format --check` and `--fix` end to end, on the real rustfmt of `rust-toolchain.toml`: the binary,
 //! a copy of the Rust fixture (`tests/fixtures/format`, a small crate with one formatted and one
 //! unformatted file), and the adapter that routes the `format` intention of Rust files to rustfmt.
 //!
@@ -43,6 +43,12 @@ fn git(root: &Path, args: &[&str]) {
     assert!(git.status().unwrap().success(), "git {args:?}");
 }
 
+/// The unformatted file of the fixture, as it is committed.
+const UNFORMATTED: &str = include_str!("fixtures/format/src/unformatted.rs");
+
+/// The formatted file of the fixture, as it is committed.
+const FORMATTED: &str = include_str!("fixtures/format/src/formatted.rs");
+
 /// A copy of the format fixture, a git repository whose files are not yet added.
 struct Repo {
     root: PathBuf,
@@ -78,6 +84,10 @@ impl Repo {
             .output()
             .unwrap();
         Run::from(output)
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.root.join(file)).unwrap()
     }
 
     /// Formats the files as rustfmt writes them, with the same rustfmt the check runs.
@@ -184,21 +194,36 @@ fn a_file_rustfmt_cannot_parse_gives_exit_2_and_never_a_clean_result() {
 }
 
 #[test]
-fn format_without_check_gives_no_result() {
-    let repo = Repo::new("no-check");
+fn format_without_a_mode_gives_no_result() {
+    let repo = Repo::new("no-mode");
     let run = repo.codebase(&["format"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
     assert!(run.stderr.contains("--check"), "{run:?}");
+    assert!(run.stderr.contains("--fix"), "{run:?}");
 }
 
 #[test]
 fn an_unknown_option_gives_no_result() {
     let repo = Repo::new("unknown-option");
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", mode, "--write"]);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert!(run.stdout.is_empty(), "{run:?}");
+        assert!(run.stderr.contains("--write"), "{run:?}");
+    }
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn check_and_fix_together_give_no_result_and_change_nothing() {
+    let repo = Repo::new("both-modes");
     let run = repo.codebase(&["format", "--check", "--fix"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("--check"), "{run:?}");
     assert!(run.stderr.contains("--fix"), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
 }
 
 #[test]
@@ -209,4 +234,214 @@ fn a_repository_without_a_format_adapter_gives_no_result() {
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
     assert!(run.stderr.contains("intentions.format"), "{run:?}");
+}
+
+/// What rustfmt writes for the unformatted file, from a second copy of the fixture, so that the
+/// expected text is the real rustfmt's and not a literal of this test.
+fn formatted_by_rustfmt(test: &str) -> String {
+    let reference = Repo::new(&format!("{test}-reference"));
+    reference.format_with_rustfmt(&["src/unformatted.rs"]);
+    reference.read("src/unformatted.rs")
+}
+
+#[test]
+fn fix_formats_the_unformatted_file_and_leaves_the_formatted_one_byte_identical() {
+    let repo = Repo::new("fix");
+    let expected = formatted_by_rustfmt("fix");
+    assert_ne!(expected, UNFORMATTED, "the fixture must need formatting");
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), expected);
+    assert_eq!(
+        repo.read("src/formatted.rs").as_bytes(),
+        FORMATTED.as_bytes()
+    );
+    // The exit code says the repository is formatted: the check agrees, and so does a second fix.
+    assert_eq!(repo.codebase(&["format", "--check"]).code, Some(0));
+    let again = repo.codebase(&["format", "--fix"]);
+    assert_eq!(again.code, Some(0), "{again:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), expected);
+}
+
+#[test]
+fn fix_reports_the_check_that_follows_it() {
+    let repo = Repo::new("fix-json");
+    let run = repo.codebase(&["format", "--fix", "--json"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["exit"], 0);
+    assert_eq!(document["diagnostics"].as_array().unwrap().len(), 0);
+    assert_eq!(document["failed"].as_array().unwrap().len(), 0);
+    assert_eq!(document["summary"]["files_checked"], 3, "{run:?}");
+}
+
+/// The fixture's adapter with `edit` applied to its text.
+fn adapter_with(repo: &Repo, edit: impl Fn(&str) -> String) {
+    let file = ".codebase/adapters/rustfmt.toml";
+    let text = edit(&repo.read(file));
+    repo.write(file, &text);
+}
+
+#[test]
+fn an_adapter_without_fix_gives_exit_2_before_any_provider_runs() {
+    let repo = Repo::new("no-fix");
+    // A provider that cannot be found would be recorded as a failed run on stdout: the refusal
+    // comes first, so stdout stays empty and the message is the adapter's.
+    adapter_with(&repo, |text| {
+        text.replace("\"check\", \"fix\", ", "\"check\", ")
+            .replace("fix = [\"--\"]\n", "")
+            .replace(
+                "executable = \"rustfmt\"",
+                "executable = \"no-such-formatter\"",
+            )
+    });
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("`rustfmt`"), "{run:?}");
+    assert!(run.stderr.contains("`fix`"), "{run:?}");
+    assert!(!run.stderr.contains("cannot be found"), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn an_adapter_that_cannot_limit_its_fix_to_files_gives_exit_2_and_writes_nothing() {
+    // A workspace-scoped fix gets no file list: it would write what the selection leaves out.
+    let repo = Repo::new("workspace-fix");
+    adapter_with(&repo, |text| {
+        text.replace("\"check\", \"fix\", \"files\", ", "\"check\", \"fix\", ")
+            .replace("scope = \"files\"\n", "")
+            .replace(", \"--\", \"{files}\"]", "]")
+    });
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("`rustfmt`"), "{run:?}");
+    assert!(run.stderr.contains("workspace"), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn a_file_fix_that_does_not_end_with_the_end_of_options_gives_exit_2_and_writes_nothing() {
+    // The files follow the fix arguments: without `--` a file named like an option is read as one.
+    let repo = Repo::new("fix-without-dashes");
+    adapter_with(&repo, |text| {
+        text.replace("fix = [\"--\"]", "fix = [\"--edition\", \"2024\"]")
+    });
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("`rustfmt`"), "{run:?}");
+    assert!(run.stderr.contains("`--`"), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn a_file_outside_the_selection_that_no_selected_file_declares_is_left_unchanged() {
+    let repo = Repo::new("outside");
+    let expected = formatted_by_rustfmt("outside");
+    repo.write(".gitignore", "src/ignored.rs\n");
+    repo.write("src/ignored.rs", "pub fn x(a:i32)->i32{a}\n");
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), expected);
+    assert_eq!(repo.read("src/ignored.rs"), "pub fn x(a:i32)->i32{a}\n");
+}
+
+#[test]
+fn a_module_that_a_selected_file_declares_and_the_selection_leaves_out_is_never_written() {
+    // rustfmt follows `mod` declarations: given `src/lib.rs` it would also rewrite the ignored
+    // module. The run refuses before writing anything, and says which file it would have reached.
+    let repo = Repo::new("declared-outside");
+    repo.write(".gitignore", "src/ignored.rs\n");
+    repo.write("src/ignored.rs", "pub fn x(a:i32)->i32{a}\n");
+    repo.write(
+        "src/lib.rs",
+        "pub mod formatted;\npub mod ignored;\npub mod unformatted;\n",
+    );
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("src/ignored.rs"), "{run:?}");
+    assert!(run.stderr.contains("`rustfmt`"), "{run:?}");
+    assert_eq!(repo.read("src/ignored.rs"), "pub fn x(a:i32)->i32{a}\n");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn a_declared_module_the_selection_leaves_out_but_rustfmt_would_not_change_does_not_block_the_fix()
+{
+    let repo = Repo::new("declared-outside-clean");
+    let expected = formatted_by_rustfmt("declared-outside-clean");
+    repo.write(".gitignore", "src/ignored.rs\n");
+    repo.write("src/ignored.rs", "pub fn x(a: i32) -> i32 {\n    a\n}\n");
+    repo.write(
+        "src/lib.rs",
+        "pub mod formatted;\npub mod ignored;\npub mod unformatted;\n",
+    );
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), expected);
+    assert_eq!(
+        repo.read("src/ignored.rs"),
+        "pub fn x(a: i32) -> i32 {\n    a\n}\n"
+    );
+}
+
+#[test]
+fn a_file_rustfmt_cannot_parse_gives_exit_2_after_a_fix() {
+    let repo = Repo::new("fix-syntax-error");
+    repo.write("src/broken.rs", "fn broken( {\n");
+    let run = repo.codebase(&["format", "--fix", "--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["ok"], false);
+    assert!(
+        !document["failed"].as_array().unwrap().is_empty(),
+        "{run:?}"
+    );
+    assert_eq!(document["failed"][0]["adapter"], "rustfmt");
+    // The broken file is not rewritten; what rustfmt formatted of the others before it met the
+    // error is its own business, not asserted.
+    assert_eq!(repo.read("src/broken.rs"), "fn broken( {\n");
+}
+
+#[test]
+fn a_fix_that_leaves_a_file_unformatted_gives_exit_1_from_the_check_that_follows() {
+    // `rustfmt --version` ends with code 0 and writes nothing: the fix did not do its work, and
+    // the exit code is the check's, not the fix's.
+    let repo = Repo::new("fix-does-nothing");
+    adapter_with(&repo, |text| {
+        text.replace("fix = [\"--\"]", "fix = [\"--version\", \"--\"]")
+    });
+    let run = repo.codebase(&["format", "--fix", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["failed"].as_array().unwrap().len(), 0, "{run:?}");
+    let diagnostics = document["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{run:?}");
+    assert_eq!(diagnostics[0]["location"]["path"], "src/unformatted.rs");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn a_fix_that_does_not_end_normally_is_a_failed_provider_and_gives_exit_2() {
+    // `rustfmt --check` ends with code 1 on the unformatted file and writes nothing.
+    let repo = Repo::new("fix-fails");
+    adapter_with(&repo, |text| {
+        text.replace("fix = [\"--\"]", "fix = [\"--check\", \"--\"]")
+    });
+    let run = repo.codebase(&["format", "--fix", "--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let document = run.document();
+    let failed = document["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{run:?}");
+    assert_eq!(failed[0]["adapter"], "rustfmt");
+    assert_eq!(failed[0]["reason"], "exit_code");
+    assert!(
+        failed[0]["command"].as_str().unwrap().contains("--check"),
+        "{run:?}"
+    );
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
 }

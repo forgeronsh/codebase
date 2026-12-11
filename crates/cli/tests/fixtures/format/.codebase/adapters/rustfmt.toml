@@ -1,13 +1,16 @@
 # rustfmt checks the files it is given and has no machine output: `--check` prints a text diff,
 # and `-v` makes it name every file it formatted, so that a file it skipped is told from a clean one.
-# The edition comes from the rustfmt.toml of the repository.
+# `fix` is rustfmt run without `--check`, which rewrites the files it is given in place; Codebase
+# puts the files after it, so it ends with `--`. The edition comes from the rustfmt.toml of the
+# repository.
 name = "rustfmt"
 provider = "rustfmt"
 executable = "rustfmt"
 
 [intentions.format]
 output = "rustfmt-diff"
-capabilities = ["check", "files", "position"]
+capabilities = ["check", "fix", "files", "position"]
 scope = "files"
 check = ["--check", "-v", "--color", "never", "--", "{files}"]
+fix = ["--"]
 languages = ["rust"]

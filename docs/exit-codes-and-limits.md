@@ -10,7 +10,7 @@
   - A routed provider gave no result: it cannot be found or started, does not end with 0 or 1, runs past the timeout, prints more than the output limit, or prints what cannot be read in full. The other providers still run and report, so stdout holds their result, with `"ok": false`, `"exit": 2` and the failed providers in `failed` (see [Several providers in one lint](projects.md#several-providers-in-one-lint)). The exit code is 2 even when the others found nothing: `0` and `1` are given only when every provider gave a result. stderr names each failed adapter and its command.
   - There is no result to give: an unknown option, no `.codebase/` or an invalid one, an adapter that does not declare `check`, a hook that blocked the run or broke (see [Hooks](hooks.md#hooks)), or the only adapter of an unrouted intention failing. Nothing is printed on stdout, not even with `--json`; the error is on stderr, and names the adapter and the command when the provider is the cause, the hook's file when a hook is, and the limit when one was passed.
 
-`codebase format --check` has the same exit codes: `1` means a file would be changed by its provider (a format finding is an error, see the README), and `2` includes a file the provider skipped.
+`codebase format --check` has the same exit codes, and `codebase format --fix` too, taken from the check that follows the fix, with `2` also when no fix can be run without writing outside the selection: `1` means a file would be changed by its provider (a format finding is an error, see the README), and `2` includes a file the provider skipped.
 
 An agent reads stdout whenever the exit code is 0, 1 or 2 with a document, and checks `failed` before trusting `ok`.
 

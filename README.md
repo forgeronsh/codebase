@@ -34,7 +34,7 @@ Status: design. The product, the architecture and the plan are in Linear, team `
 
 Prerequisites, conventions and the full check are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Check the format
+## Check and fix the format
 
 `codebase format --check` routes the repository's files to the adapter that `.codebase/` names for `format` (by file type, as for [lint](docs/routing.md)), runs it, and reports each file the provider would change, without changing any. The first adapter is rustfmt for Rust files, which reads the edition and the style from the repository's `rustfmt.toml`. Given files, rustfmt does not read the edition of `Cargo.toml` as `cargo fmt` does: without `edition` in `rustfmt.toml` (or `--edition` among the adapter's arguments) it formats at edition 2015, and its verdict can differ from `cargo fmt --check`:
 
@@ -50,13 +50,23 @@ executable = "rustfmt"
 
 [intentions.format]
 output = "rustfmt-diff"
-capabilities = ["check", "files", "position"]
+capabilities = ["check", "fix", "files", "position"]
 scope = "files"
 check = ["--check", "-v", "--color", "never", "--", "{files}"]
+fix = ["--"]
 languages = ["rust"]
 ```
 
-The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the terminal or with `--json`), and so do the exit codes: `0` when no file would change, `1` when at least one would, `2` when Codebase could not give the full result (rustfmt cannot be found, did not end normally, skipped a file it could not parse, or printed what cannot be read in full), with nothing on stdout when there is no result at all. A format finding is one file, however many places in it would change: its rule is `format`, its severity is `error` (a file that is not formatted fails the check), and its location is the file and the line of its first change, with no column. rustfmt gives no machine output, so Codebase reads the diff it prints; `codebase format` without `--check` does not exist yet.
+The result has the shape of `codebase lint` (`codebase.diagnostics/v1`, in the terminal or with `--json`), and so do the exit codes: `0` when no file would change, `1` when at least one would, `2` when Codebase could not give the full result (rustfmt cannot be found, did not end normally, skipped a file it could not parse, or printed what cannot be read in full), with nothing on stdout when there is no result at all. A format finding is one file, however many places in it would change: its rule is `format`, its severity is `error` (a file that is not formatted fails the check), and its location is the file and the line of its first change, with no column. rustfmt gives no machine output, so Codebase reads the diff it prints.
+
+`codebase format --fix` has the provider rewrite the files routed to it, then runs the check again and reports what is still not formatted: the result and the exit codes are those of `--check`, taken after the fix, so `0` says the repository is now formatted. Files that were already formatted are not rewritten. One of `--check` and `--fix` is required, never both. A fix only changes layout, so it needs no safety level. It writes only files of the selection routed to the adapter, and refuses to run, with exit code `2`, before any provider starts and with nothing written, when it cannot promise that:
+
+- an adapter that does not declare the capability `fix` (and `check`, for the run that follows) for `format`;
+- an adapter whose scope is `workspace`, which gets no file list and would rewrite files the selection leaves out;
+- a file-scoped adapter whose `fix` does not end with `--`: Codebase puts the routed files after the `fix` arguments, and the `--` keeps a file named like an option from being read as one;
+- a provider that would also change a file outside the selection. rustfmt follows the `mod` declarations of the files it is given, so a selected `src/lib.rs` that declares a module git ignores would have rustfmt rewrite that module. Codebase runs the check on the routed files first, and if a file outside them would change, it stops and names the file.
+
+A fix that does not end with exit code 0 is recorded in the result as a failed provider (exit code `2`), and the other adapters still run.
 
 ## Documentation
 
