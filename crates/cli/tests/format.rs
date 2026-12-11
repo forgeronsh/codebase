@@ -355,6 +355,41 @@ fn an_adapter_that_cannot_limit_its_fix_to_files_gives_exit_2_and_writes_nothing
     assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
 }
 
+/// The fixture with one workspace-scoped adapter and no routing: a run of a single adapter.
+fn single_workspace_adapter(repo: &Repo, fix: bool) {
+    repo.write(".codebase/config.toml", "[intentions.format]\nadapter = \"rustfmt\"\n");
+    adapter_with(repo, |text| {
+        let text = text
+            .replace("\"check\", \"fix\", \"files\", ", "\"check\", ")
+            .replace("scope = \"files\"\n", "")
+            .replace(", \"--\", \"{files}\"]", "]");
+        if fix {
+            text.replace("\"check\", ", "\"check\", \"fix\", ")
+        } else {
+            text.replace("fix = [\"--\"]\n", "")
+        }
+    });
+}
+
+#[test]
+fn the_refusal_of_a_fix_for_a_single_adapter_names_the_cause_it_has() {
+    // Without the capability `fix`, that is the cause, not the scope.
+    let repo = Repo::new("single-no-fix");
+    single_workspace_adapter(&repo, false);
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("`fix`"), "{run:?}");
+    assert!(!run.stderr.contains("`workspace`"), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+    // With it, the scope is.
+    let repo = Repo::new("single-fix");
+    single_workspace_adapter(&repo, true);
+    let run = repo.codebase(&["format", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("workspace"), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
 #[test]
 fn a_file_fix_that_does_not_end_with_the_end_of_options_gives_exit_2_and_writes_nothing() {
     // The files follow the fix arguments: without `--` a file named like an option is read as one.
