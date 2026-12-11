@@ -1709,15 +1709,13 @@ fn a_git_trace_of_the_caller_is_not_taken_for_an_error_of_the_scanner() {
     ] {
         assert_commit_reported(&repo, &base, &added, &[(name, "1")], name);
     }
-    // A trace the configuration asks for is not one either.
-    for key in [
-        "trace2.normalTarget",
-        "trace2.eventTarget",
-        "trace2.perfTarget",
-    ] {
-        git_must(&repo.root, &["config", key, "2"]);
-        assert_commit_reported(&repo, &base, &added, &[], key);
-        git_must(&repo.root, &["config", "--unset", key]);
+    // A trace the user's configuration asks for is not one either (git reads `trace2.*` only
+    // from the user's and the system's configuration).
+    let global = repo.root.parent().unwrap().join("global.gitconfig");
+    for key in ["normalTarget", "eventTarget", "perfTarget"] {
+        fs::write(&global, format!("[trace2]\n\t{key} = 2\n")).unwrap();
+        let env = [("GIT_CONFIG_GLOBAL", global.to_str().unwrap())];
+        assert_commit_reported(&repo, &base, &added, &env, key);
     }
 }
 
