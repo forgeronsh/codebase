@@ -38,6 +38,15 @@
 //!   and no rule is refused, and so is a level other than `warning`, `error`, `note`, `help` and
 //!   `failure-note`. Other `reason`s are no finding. It gives no number of files checked.
 //!
+//! - `gitleaks-json`: gitleaks' JSON report (`--report-format=json`), one array with a record per
+//!   leak, `[]` when there is none. A leak is read by its `RuleID`, its `File` and its
+//!   `StartLine`, and nothing else (a `RuleID` is a rule's name, lower-case words joined by `-`, and a `File` a path under the root): the fields that hold the secret's value (`Secret`, `Match`)
+//!   and any other field that may copy it are not deserialised, so that what is returned cannot
+//!   hold the value whatever the scanner prints, and no refusal repeats a byte of the report. A
+//!   leak is a finding of severity error with a sentence of Codebase's own, placed by its line
+//!   alone: gitleaks' columns are bytes shifted by one, and the width of a span is the length of
+//!   the secret. It gives no number of files checked.
+//!
 //! Whatever the dialect, a finding's provider is the adapter's, not a name the output claims.
 
 use std::collections::HashSet;
@@ -137,6 +146,7 @@ pub fn read(
         OutputFormat::CodebaseLines => read_lines(provider, text).map_err(malformed)?,
         OutputFormat::Sarif => read_sarif(provider, text).map_err(malformed)?,
         OutputFormat::CargoJson => read_cargo(provider, text).map_err(malformed)?,
+        OutputFormat::GitleaksJson => read_gitleaks(provider, text).map_err(malformed)?,
     };
     if status == Status::Exited(1) && findings.diagnostics.is_empty() {
         return Err(OutputError::FindingsMissing);
@@ -488,6 +498,88 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
     Ok(Some(
         diagnostic.at(Location::file(&span.file_name).region(region)),
     ))
+}
+
+/// One leak of gitleaks' report. Only what places a leak is here, and no field that holds the
+/// secret: serde skips the others without building them (`Secret`, `Match`, `Line`, `Description`
+/// and the rest), so their content is never in memory as a value of this reader.
+#[derive(Deserialize)]
+struct GitleaksLeak {
+    #[serde(rename = "RuleID")]
+    rule_id: String,
+    #[serde(rename = "File")]
+    file: String,
+    #[serde(rename = "StartLine")]
+    start_line: u32,
+}
+
+/// The longest rule id read: a rule's name, not a text.
+const RULE_ID_BYTES: usize = 64;
+
+/// Whether `id` has the shape of the name of one of gitleaks' rules: lower-case words of letters
+/// and digits joined by `-` (`github-pat`, `aws-access-token`). A field that is printed in a
+/// sentence of Codebase's must not be able to carry anything else, such as a value.
+fn is_rule_name(id: &str) -> bool {
+    id.len() <= RULE_ID_BYTES
+        && id.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
+    // A refusal says where in the report and what kind of fault, never what the report holds: a
+    // serde message repeats a value it did not expect, which could be the secret itself.
+    let leaks: Vec<GitleaksLeak> = serde_json::from_str(text).map_err(|error| {
+        let what = match error.classify() {
+            serde_json::error::Category::Io => "cannot be read",
+            serde_json::error::Category::Syntax => "is not JSON",
+            serde_json::error::Category::Data => {
+                "is not an array of leaks that each have a `RuleID`, a `File` and a `StartLine`"
+            }
+            serde_json::error::Category::Eof => "ends too soon, so it may be cut short",
+        };
+        format!(
+            "the report {what} (line {}, column {})",
+            error.line(),
+            error.column()
+        )
+    })?;
+    let mut diagnostics = Vec::with_capacity(leaks.len());
+    for (index, leak) in leaks.into_iter().enumerate() {
+        let at = |reason: &str| format!("leak {}: {reason}", index + 1);
+        if leak.rule_id.trim().is_empty() {
+            return Err(at("the `RuleID` is blank"));
+        }
+        if !is_rule_name(&leak.rule_id) {
+            return Err(at(
+                "the `RuleID` is not a rule's name (lower-case words joined by `-`, at most 64 characters)",
+            ));
+        }
+        // The reason of `check_path` repeats the path, and the path is the scanner's.
+        if check_path(&leak.file).is_err() {
+            return Err(at(
+                "the `File` is not a path relative to the root, with `/` separators, that stays under it",
+            ));
+        }
+        let line = NonZeroU32::new(leak.start_line)
+            .ok_or_else(|| at("the `StartLine` is 0: lines start at 1"))?;
+        diagnostics.push(
+            Diagnostic::new(
+                provider,
+                &leak.rule_id,
+                Severity::Error,
+                format!("a secret was found by the rule `{}`", leak.rule_id),
+            )
+            .at(Location::file(&leak.file).region(Region::line(line))),
+        );
+    }
+    Ok(Findings {
+        diagnostics,
+        files_checked: 0,
+    })
 }
 
 /// A region that can exist: it does not end before it starts, and a finding's region is not
