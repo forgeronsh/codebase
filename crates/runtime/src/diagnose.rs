@@ -78,6 +78,8 @@ pub struct Kind {
     pub command: &'static str,
     /// Whether the findings get the central rule of the rule map, beside the provider's own.
     pub central_rules: bool,
+    /// Whether the command can print its result as a SARIF log (`--sarif`).
+    pub sarif: bool,
     /// Whether the command takes `--changed` and `--base REF`, which keep the files changed
     /// since a base.
     pub changed: bool,
@@ -91,6 +93,10 @@ const UNKNOWN_TYPE: &str = "unknown";
 pub enum DiagnoseError {
     #[error("unknown option `{option}`: run `{command}`, or `{command} --json` for an agent")]
     Usage { option: String, command: String },
+    #[error(
+        "`--json` and `--sarif` are two formats of one result: run `{command} --json` or `{command} --sarif`, not both"
+    )]
+    TwoFormats { command: String },
     #[error("`--base` needs a base to compare with: `--base REF`")]
     BaseValue,
     #[error("`--base REF` names the base of `--changed`: add `--changed`, or drop `--base`")]
@@ -151,6 +157,8 @@ pub enum DiagnoseError {
 pub struct Diagnosed {
     pub report: Report,
     pub json: bool,
+    /// Whether the command was asked for a SARIF log.
+    pub sarif: bool,
 }
 
 /// What a run does before it reads the providers' findings.
@@ -190,12 +198,14 @@ fn run_mode(
 ) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
+    let mut sarif = false;
     let mut changed = false;
     let mut base: Option<&str> = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--sarif" if kind.sarif => sarif = true,
             "--changed" if kind.changed => changed = true,
             "--base" if kind.changed => {
                 base = Some(rest.next().ok_or(DiagnoseError::BaseValue)?.as_str());
@@ -207,6 +217,11 @@ fn run_mode(
                 });
             }
         }
+    }
+    if json && sarif {
+        return Err(DiagnoseError::TwoFormats {
+            command: kind.command.to_owned(),
+        });
     }
     if base.is_some() && !changed {
         return Err(DiagnoseError::BaseAlone);
@@ -315,7 +330,11 @@ fn run_mode(
         }
     }
     let report = with_sources(report, &loaded.root);
-    Ok(Diagnosed { report, json })
+    Ok(Diagnosed {
+        report,
+        json,
+        sarif,
+    })
 }
 
 mod fixes;
@@ -766,6 +785,7 @@ mod tests {
         changed: false,
         command: "codebase lint",
         central_rules: true,
+        sarif: true,
     };
 
     /// The runner stops and reaps every child of the process that its run did not start (it is a
