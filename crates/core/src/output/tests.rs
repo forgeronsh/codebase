@@ -1101,7 +1101,13 @@ fn a_leak_without_its_rule_file_or_line_is_refused() {
 
 #[test]
 fn a_path_that_leaves_the_root_is_refused() {
-    for file in ["/etc/passwd", "../outside.txt", "a/../../b", "a\\\\b", "C:/x"] {
+    for file in [
+        "/etc/passwd",
+        "../outside.txt",
+        "a/../../b",
+        "a\\\\b",
+        "C:/x",
+    ] {
         let report = format!(r#"[{{"RuleID": "r", "File": "{file}", "StartLine": 1}}]"#);
         leaks_malformed(&report);
     }
@@ -1168,8 +1174,12 @@ fn a_refusal_never_repeats_what_the_scanner_printed() {
     for report in &reports {
         let reason = leaks_malformed(report);
         assert!(!reason.contains(&value), "{reason}");
-        let shown = refused(OutputFormat::GitleaksJson, Status::Exited(1), report.as_bytes())
-            .to_string();
+        let shown = refused(
+            OutputFormat::GitleaksJson,
+            Status::Exited(1),
+            report.as_bytes(),
+        )
+        .to_string();
         assert!(!shown.contains(&value), "{shown}");
     }
 }

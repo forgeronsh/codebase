@@ -143,7 +143,7 @@ fn every_dialect_is_accepted_by_its_name() {
         );
         assert_eq!(format.as_str(), name);
     }
-    assert_eq!(OutputFormat::ALL.len(), 4);
+    assert_eq!(OutputFormat::ALL.len(), 5);
 }
 
 #[test]
