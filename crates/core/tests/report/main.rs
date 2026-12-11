@@ -13,12 +13,12 @@ use std::num::NonZeroU32;
 
 use codebase_core::diagnostics::json::to_json;
 
-use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason};
+use codebase_core::diagnostics::report::{FailedProvider, Next, Report, reason, skip};
 use codebase_core::diagnostics::terminal::{
     ColorChoice, ColorEnv, Mode, Rendered, Style, color_enabled, render,
 };
 use codebase_core::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
-use fixture::{fixture, fixture_with_failed, fixture_with_uncovered};
+use fixture::{fixture, fixture_with_failed, fixture_with_skipped, fixture_with_uncovered};
 use layout::{layout_errors, strip_ansi};
 
 /// Both streams in one text, so that one snapshot shows what a person sees and where.
@@ -690,4 +690,71 @@ fn a_failure_message_reaches_the_terminal_without_controls() {
         .filter(|c| (c.is_control() && *c != '\n') || BIDI.contains(c))
         .collect();
     assert!(raw.is_empty(), "{raw:?} in\n{}", rendered.stdout);
+}
+
+#[test]
+fn the_json_document_lists_each_skipped_file_with_its_reason_sorted_by_path() {
+    let json: serde_json::Value =
+        serde_json::from_str(&to_json(&fixture_with_skipped()).unwrap()).unwrap();
+    assert_eq!(
+        json["skipped"],
+        serde_json::json!([
+            { "path": "a/\u{FFFD}.txt", "reason": "not_utf8" },
+            { "path": "docs/linked.md", "reason": "link" },
+            { "path": "vendor/link.rs", "reason": "link" },
+        ])
+    );
+    // Nothing left out: the key is written, empty, and means that discovery left nothing out.
+    let json: serde_json::Value = serde_json::from_str(&to_json(&fixture()).unwrap()).unwrap();
+    assert_eq!(json["skipped"], serde_json::json!([]));
+}
+
+#[test]
+fn skipped_files_change_neither_ok_nor_the_exit_code() {
+    let at = Location::file("a.ts").region(Region::line(n(1)).column(n(3)));
+    let warning = Diagnostic::new("oxlint", "no-console", Severity::Warning, "console");
+    let error = Diagnostic::new("oxlint", "eqeqeq", Severity::Error, "loose");
+    for diagnostics in [Vec::new(), vec![warning.at(at.clone())], vec![error.at(at)]] {
+        let without = Report::new("0.0.0", diagnostics);
+        let with = without
+            .clone()
+            .skipped("a", skip::LINK)
+            .skipped("b", skip::INVALID_PART);
+        assert_eq!(
+            (with.ok(), with.exit_code()),
+            (without.ok(), without.exit_code())
+        );
+    }
+}
+
+#[test]
+fn every_view_groups_the_skipped_files_by_reason_after_the_uncovered_ones() {
+    let report = fixture_with_skipped().uncovered("Dockerfile", "dockerfile");
+    for (mode, style) in [
+        (Mode::Normal, PLAIN),
+        (Mode::Normal, ASCII),
+        (Mode::Quiet, PLAIN),
+    ] {
+        let with = checked(&report, mode, style);
+        let lines: Vec<&str> = with.stdout.lines().collect();
+        let at = |needle: &str| lines.iter().position(|line| line.contains(needle));
+        let (uncovered, not_utf8, link) = (
+            at("no provider for dockerfile: 1 file").unwrap(),
+            at("skipped, not_utf8: 1 file").unwrap(),
+            at("skipped, link: 2 files").unwrap(),
+        );
+        assert!(uncovered < not_utf8 && not_utf8 < link, "{lines:#?}");
+        assert_eq!(with.stderr, "");
+    }
+}
+
+#[test]
+fn a_clean_result_with_skipped_files_still_says_so() {
+    let clean = Report::new("0.0.0", Vec::new())
+        .files_checked(12)
+        .skipped("x", skip::LINK);
+    let quiet = checked(&clean, Mode::Quiet, PLAIN);
+    assert_eq!(quiet.stdout, "skipped, link: 1 file\n");
+    let normal = checked(&clean, Mode::Normal, PLAIN);
+    assert!(normal.stdout.contains("skipped, link: 1 file"), "{normal:?}");
 }
