@@ -932,3 +932,13 @@ fn a_cargo_output_exit_status_is_judged_as_for_every_dialect() {
         "{reason}"
     );
 }
+
+#[test]
+fn one_macro_span_two_invocations_are_two_findings() {
+    // Captured with clippy 0.1.93 on a library whose `macro_rules!` macro, invoked twice, leaves
+    // an unused variable in each expansion: rustc prints two warnings with the same rule,
+    // message and primary span, told apart only by the call site in `spans[].expansion`.
+    let output = include_str!("../../tests/fixtures/cargo-json/macro-twice.jsonl");
+    let findings = cargo_ok(Status::Exited(0), output);
+    assert_eq!(findings.diagnostics.len(), 2, "{:?}", findings.diagnostics);
+}
