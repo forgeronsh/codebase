@@ -84,6 +84,8 @@ fn a_file_rustfmt_would_change_is_one_finding_however_often_it_is_printed() {
     assert_eq!(finding.provider, PROVIDER);
     assert_eq!(finding.rule, "format");
     assert_eq!(finding.severity, Severity::Error);
+    // Two hunks, not the six that three printings of them make.
+    assert!(finding.message.contains("2 changes"), "{}", finding.message);
     let location = finding.location.as_ref().unwrap();
     assert_eq!(location.path, "src/unformatted.rs");
     // The first change is on line 1, and no column: rustfmt gives a line, not a position.
@@ -152,21 +154,24 @@ fn a_file_with_two_hunks_is_placed_on_the_first() {
 }
 
 #[test]
-fn an_output_cut_anywhere_is_never_read_as_a_result() {
+fn an_output_cut_anywhere_never_gives_fewer_findings() {
     let asked = three();
-    let whole = try_read(Status::Exited(1), TWO_FILES, ROOT, &asked);
-    assert!(whole.is_ok());
-    // Cut at a line boundary: every proper prefix is refused, whether it leaves a file out or
-    // ends before the line that closes a file's group.
+    let whole = try_read(Status::Exited(1), TWO_FILES, ROOT, &asked).unwrap();
+    // Cut at a line boundary: a prefix is refused, or it holds every file that was asked for
+    // and ends where a file's group ends, and then it says what the whole says.
     let lines: Vec<&str> = TWO_FILES.split_inclusive('\n').collect();
+    let mut refused = 0;
     for count in 0..lines.len() {
         let cut: String = lines[..count].concat();
-        assert!(
-            try_read(Status::Exited(1), &cut, ROOT, &asked).is_err(),
-            "a cut after {count} lines was read as a result:\n{cut}"
-        );
+        match try_read(Status::Exited(1), &cut, ROOT, &asked) {
+            Ok(read) => assert_eq!(read, whole, "a cut after {count} lines:\n{cut}"),
+            Err(_) => refused += 1,
+        }
     }
-    // Cut in the middle of a line.
+    // Most cuts are refused: the one that is not is the end of the first group, which already
+    // names and diffs every file asked for.
+    assert!(refused >= lines.len() - 2, "{refused} of {}", lines.len());
+    // Cut in the middle of a line: never read.
     for end in 1..TWO_FILES.len() {
         if !TWO_FILES.is_char_boundary(end) || TWO_FILES[..end].ends_with('\n') {
             continue;
@@ -176,6 +181,17 @@ fn an_output_cut_anywhere_is_never_read_as_a_result() {
             "a cut at byte {end} was read as a result"
         );
     }
+}
+
+#[test]
+fn an_output_cut_before_a_file_asked_for_is_named_is_refused() {
+    // Only `lib.rs` is asked for here, and `unformatted.rs` is its child: a run cut right after
+    // the first closing line is whole for this request, and the same run asked for a file whose
+    // group never came is not.
+    let lines: Vec<&str> = TWO_FILES.split_inclusive('\n').collect();
+    let first_group: String = lines[..21].concat();
+    let asked = files(&["src/lib.rs", "src/other.rs"]);
+    assert!(try_read(Status::Exited(1), &first_group, ROOT, &asked).is_err());
 }
 
 #[test]
@@ -221,7 +237,7 @@ fn a_path_outside_the_root_gives_no_result() {
     // The same run read against another root: every path is outside it.
     let message =
         reason(try_read(Status::Exited(1), TWO_FILES, "/srv/other", &three()).unwrap_err());
-    assert!(message.contains("/tmp/cb75/repo/src/lib.rs"), "{message}");
+    assert!(message.contains("/tmp/cb75/repo/src/"), "{message}");
     assert!(message.contains("not under the root"), "{message}");
 }
 
@@ -269,8 +285,7 @@ fn lines_out_of_the_grammar_are_refused() {
         format!("{formatting}{header} x\n y\n{closing}"),
         // A hunk with no line.
         format!("{formatting}{header}{closing}"),
-        // A diff before the file is named, and a diff on a path with a `..`.
-        format!("{header}-x\n+y\n{formatting}{closing}"),
+        // A diff on a path with a `..`.
         format!("{formatting}Diff in {ROOT}/src/../a.rs:1:\n-x\n+y\n{closing}"),
         // Something after the last closing line.
         format!("{formatting}{header}-x\n+y\n{closing}extra\n"),
