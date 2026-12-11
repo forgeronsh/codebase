@@ -357,7 +357,10 @@ fn an_adapter_that_cannot_limit_its_fix_to_files_gives_exit_2_and_writes_nothing
 
 /// The fixture with one workspace-scoped adapter and no routing: a run of a single adapter.
 fn single_workspace_adapter(repo: &Repo, fix: bool) {
-    repo.write(".codebase/config.toml", "[intentions.format]\nadapter = \"rustfmt\"\n");
+    repo.write(
+        ".codebase/config.toml",
+        "[intentions.format]\nadapter = \"rustfmt\"\n",
+    );
     adapter_with(repo, |text| {
         let text = text
             .replace("\"check\", \"fix\", \"files\", ", "\"check\", ")
