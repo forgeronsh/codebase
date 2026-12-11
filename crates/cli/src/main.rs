@@ -1,9 +1,9 @@
 //! The command line: `codebase config` shows which adapter serves which intention, with the
 //! defaults per language and the exceptions per folder, and the projects of the repository with
 //! their facets;
-//! `codebase lint` runs the lint provider; `codebase commit-msg FILE` gives commitlint's verdict on a
-//! commit message; `codebase githooks` installs and removes Codebase's git hooks;
-//! `codebase [name]` greets.
+//! `codebase lint` runs the lint provider; `codebase secrets --staged` scans the staged files for
+//! secrets; `codebase commit-msg FILE` gives commitlint's verdict on a commit message;
+//! `codebase githooks` installs and removes Codebase's git hooks; `codebase [name]` greets.
 
 mod batches;
 mod commit_msg;
@@ -12,6 +12,7 @@ mod hooks;
 mod lint;
 mod repository;
 mod runner;
+mod secrets;
 
 use std::process::ExitCode;
 
@@ -31,6 +32,9 @@ fn main() -> ExitCode {
     }
     if name == "commit-msg" {
         return commit_msg::run(args.get(1..).unwrap_or_default());
+    }
+    if name == "secrets" {
+        return secrets::run(args.get(1..).unwrap_or_default());
     }
     println!("{}", codebase_core::greet(&name));
     ExitCode::SUCCESS

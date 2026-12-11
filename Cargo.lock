@@ -89,6 +89,7 @@ dependencies = [
  "codebase-conventional",
  "codebase-core",
  "codebase-githooks",
+ "codebase-secrets",
  "rustix",
  "serde_json",
  "thiserror",
@@ -122,6 +123,15 @@ name = "codebase-githooks"
 version = "0.0.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "codebase-secrets"
+version = "0.0.0"
+dependencies = [
+ "codebase-core",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

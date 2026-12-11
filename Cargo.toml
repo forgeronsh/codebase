@@ -14,6 +14,7 @@ publish = false
 codebase-core = { path = "crates/core" }
 codebase-conventional = { path = "crates/conventional" }
 codebase-githooks = { path = "crates/githooks" }
+codebase-secrets = { path = "crates/secrets" }
 # Never serde 1.0.229: it is yanked, and `cargo deny check advisories` refuses a yanked crate.
 serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }

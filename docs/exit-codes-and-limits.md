@@ -14,6 +14,8 @@
 
 An agent reads stdout whenever the exit code is 0, 1 or 2 with a document, and checks `failed` before trusting `ok`.
 
+`codebase secrets --staged` follows the same codes with one difference: its one provider is built in, so a scanner that fails gives no result (exit code `2`, nothing on stdout, the error on stderr) rather than a document with `failed`. [Secrets](secrets.md#exit-codes) lists the cases.
+
 ## Limits of a run
 
 A provider, and a hook, runs under two limits, set in `.codebase/config.toml`; without them, the defaults apply:
