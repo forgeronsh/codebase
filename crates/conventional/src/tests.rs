@@ -318,3 +318,32 @@ fn a_range_of_one_commit_says_commit_and_not_commits() {
             .ends_with("codebase: 1 commit checked, 1 refused, 0 without a verdict\n")
     );
 }
+
+#[test]
+fn commits_without_a_verdict_for_the_same_reason_are_named_together_and_the_reason_once() {
+    let range = [
+        no_verdict("aaaaaaa"),
+        checked("bbbbbbb", CLEAN, 0),
+        no_verdict("ccccccc"),
+    ];
+    let report = range_report(&range);
+    assert_eq!(
+        report,
+        "codebase: no verdict on commits aaaaaaa, ccccccc: commitlint ended with exit code 9\n\
+         codebase: 3 commits checked, 0 refused, 2 without a verdict\n"
+    );
+}
+
+#[test]
+fn a_reason_of_several_lines_stays_lines_and_cannot_drive_the_terminal() {
+    let range = [Checked {
+        commit: "aaaaaaa".to_owned(),
+        result: Err("it said:\n  \u{1b}[2Jline two".to_owned()),
+    }];
+    let report = range_report(&range);
+    assert!(!report.contains('\u{1b}'), "{report}");
+    assert!(
+        report.contains("it said:\n  \u{fffd}[2Jline two\n"),
+        "{report}"
+    );
+}

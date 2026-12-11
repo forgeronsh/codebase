@@ -199,15 +199,33 @@ pub fn range_outcome(checked: &[Checked]) -> RangeOutcome {
 #[must_use]
 pub fn range_report(checked: &[Checked]) -> String {
     let mut text = String::new();
+    // The commits without a verdict, by reason: a reason every commit shares is told once.
+    let mut missing: Vec<(&str, Vec<&str>)> = Vec::new();
     for item in checked {
         match &item.result {
             Ok(verdict) => text.push_str(&verdict.report_for(&item.commit)),
-            Err(reason) => text.push_str(&format!(
-                "codebase: no verdict on commit {}: {}\n",
-                neutral(&item.commit),
-                neutral(reason)
-            )),
+            Err(reason) => {
+                if let Some((_, commits)) = missing.iter_mut().find(|(known, _)| known == reason) {
+                    commits.push(&item.commit);
+                } else {
+                    missing.push((reason, vec![&item.commit]));
+                }
+            }
         }
+    }
+    for (reason, commits) in missing {
+        let named: Vec<String> = commits.iter().map(|commit| neutral(commit)).collect();
+        text.push_str(&format!(
+            "codebase: no verdict on {} {}: {}\n",
+            if commits.len() == 1 {
+                "commit"
+            } else {
+                "commits"
+            },
+            named.join(", "),
+            // The reason may hold lines (what commitlint said on stderr): they stay lines.
+            reason.lines().map(neutral).collect::<Vec<_>>().join("\n")
+        ));
     }
     if range_outcome(checked) != RangeOutcome::Accepted {
         let refused = checked
