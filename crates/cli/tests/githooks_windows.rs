@@ -59,7 +59,8 @@ fn expect(output: &Output, what: &str) {
 /// install of Codebase over it, and a commit with a stand-in `codebase` that logs to `log`.
 fn commit_after_install(name: &str, code: i32) -> (Output, String, String) {
     let root = temp(name);
-    let own = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default());
+    let own: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_codebase"));
     let with_codebase = std::env::join_paths(
         std::iter::once(binary.parent().unwrap().to_path_buf()).chain(own.clone()),
