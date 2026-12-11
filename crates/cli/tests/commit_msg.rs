@@ -430,6 +430,39 @@ fn a_commitlint_installed_above_the_repository_is_not_the_repository_own() {
     assert!(!repo.ran(), "the commitlint above the repository ran");
 }
 
+#[test]
+fn with_no_git_folder_above_only_the_current_folder_is_searched() {
+    // No repository: nothing says where one would end, so a commitlint of a parent folder is
+    // not the repository's own and is not found. The folder is outside this checkout, whose own
+    // `.git` would bound the search.
+    let base = std::env::temp_dir().join(format!("codebase-no-git-{}", std::process::id()));
+    drop(fs::remove_dir_all(&base));
+    let sub = base.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let above = base.join("node_modules/.bin");
+    fs::create_dir_all(&above).unwrap();
+    fs::copy(standin(), above.join(commitlint())).unwrap();
+    let replay = base.join("replay");
+    fs::create_dir_all(&replay).unwrap();
+    fs::copy(fixtures().join("valid.json"), replay.join("stdout")).unwrap();
+    let empty = base.join("empty-path");
+    fs::create_dir_all(&empty).unwrap();
+    let file = base.join("MSG");
+    fs::write(&file, b"feat: add parser\n").unwrap();
+    let run = Run::from(
+        Command::new(env!("CARGO_BIN_EXE_codebase"))
+            .arg("commit-msg")
+            .arg(&file)
+            .current_dir(&sub)
+            .env("PATH", &empty)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap(),
+    );
+    drop(fs::remove_dir_all(&base));
+    assert_no_result(&run, "cannot be found");
+}
+
 #[cfg(unix)]
 #[test]
 fn commitlint_that_cannot_be_started_is_no_result() {

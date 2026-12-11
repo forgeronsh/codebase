@@ -909,3 +909,23 @@ fn the_hook_is_never_missing_from_the_folder_while_the_install_chains_it() {
     assert_eq!(fs::read_to_string(hooks.join("pre-commit")).unwrap(), text);
     assert_eq!(mode(&hooks.join("pre-commit")), 0o751);
 }
+
+#[test]
+fn a_git_variable_of_the_caller_does_not_move_the_repository_the_hooks_go_to() {
+    // The git calls of the command clear the variables that point git at a repository
+    // (pitfall P3): with `GIT_DIR` on another repository, the hooks of the current folder's
+    // repository are the ones written.
+    let root = TempDir::new();
+    let work = repo(&root);
+    let other = root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    let installed = clean(Command::new(env!("CARGO_BIN_EXE_codebase")), &work)
+        .args(["githooks", "install"])
+        .env("GIT_DIR", other.join(".git"))
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    assert!(work.join(".git/hooks/pre-commit").is_file());
+    assert!(!other.join(".git/hooks/pre-commit").exists());
+}

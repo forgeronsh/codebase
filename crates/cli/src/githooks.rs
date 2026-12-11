@@ -15,7 +15,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use codebase_githooks::{
@@ -24,6 +24,7 @@ use codebase_githooks::{
 };
 
 use crate::{commit_msg, secrets};
+use codebase_runtime::repository;
 use codebase_runtime::runner::{self, Limits};
 
 const USAGE: &str = "usage: codebase githooks install | uninstall | run <pre-commit|commit-msg>";
@@ -135,7 +136,10 @@ fn change(plan: impl FnOnce(&Path, &[Observed]) -> Result<Plan, PlanError>) -> R
 
 /// Runs git in the current folder.
 fn git(command: &'static str, args: &[&str]) -> Result<runner::Finished, Error> {
-    let mut git = Command::new("git");
+    // The current folder, through the one git command of the runtime: no pager, no fsmonitor
+    // program the repository chose, and no variable of the caller that points git elsewhere
+    // (pitfall P3).
+    let mut git = repository::git(Path::new("."));
     git.args(args);
     runner::run(git, GIT_LIMITS).map_err(|error| Error::Git {
         command,
