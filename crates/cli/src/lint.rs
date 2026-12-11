@@ -9,21 +9,28 @@
 //! file-scoped one with all its files in one invocation. A provider's findings count only on
 //! the files routed to it, whatever it printed. The files no adapter covers go into the
 //! result's list of uncovered files, by type; a file whose name has no known type is listed
-//! with the type `unknown`. One provider that gives no result gives none for the run.
+//! with the type `unknown`.
+//!
+//! A routed provider that gives no result (it cannot be found or started, did not end normally,
+//! passed the timeout or the output limit of `[limits]`, or printed what cannot be read in full)
+//! is recorded in the result's list of failed providers, and the other providers still run and
+//! report (decision CB-64). A run whose only adapter is not routed has no other provider to
+//! report: its failure gives no result, as an error.
 //!
 //! Exit codes, whatever the provider: 0 when the result passes (no finding, or warnings only,
-//! decision CB-35), 1 when it holds an error, 2 when Codebase could not give a result (a usage
-//! or configuration error, an adapter that does not declare `check`, a provider that cannot be
-//! found, did not end normally, passed the timeout or the output limit of `[limits]`, or printed
-//! what cannot be read in full, or a hook of `.codebase/hooks` that blocked the run, could not
-//! run, or gave an answer that is refused, decision CB-41). With 2, stdout is empty and the
-//! error is on stderr.
+//! decision CB-35), 1 when it holds an error, 2 when Codebase could not give the full result: a
+//! provider failed (stdout then holds the others' result, with the failure listed), or there is
+//! no result to give (a usage or configuration error, an adapter that does not declare `check`,
+//! a hook of `.codebase/hooks` that blocked the run, could not run, or gave an answer that is
+//! refused, decision CB-41, or the one provider of an unrouted run failing). With no result,
+//! stdout is empty and the error is on stderr.
 //!
 //! When the intention is routed, or the repository has a hook, the run has a selection: the files
 //! discovery lists. The `before` hook may narrow it, the findings of files outside it never reach
 //! the result, and the `after` hook may change the findings, which are checked as the provider's
 //! are. The summary, `ok` and the exit code are computed from what is left, never taken from a
-//! hook. Without either, nothing is listed and nothing is filtered.
+//! hook, and a hook cannot clear a failed provider: the `after` hook receives the result with its
+//! `failed` list, and the failures stay in what it answers. Without either, nothing is listed and nothing is filtered.
 
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
@@ -37,7 +44,7 @@ use codebase_core::config::{
 };
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
-use codebase_core::diagnostics::report::Report;
+use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
@@ -87,65 +94,10 @@ enum LintError {
     NotLoaded(String),
     #[error(transparent)]
     Request(#[from] RequestError),
-    #[error(
-        "adapter `{adapter}`: `{command}` cannot be found: install `{executable}` or put it on \
-         the PATH, or change `executable` in {file}"
-    )]
-    NotFound {
-        adapter: String,
-        command: String,
-        executable: String,
-        file: String,
-    },
-    #[error("adapter `{adapter}`: `{command}` cannot be started: {source}")]
-    Start {
-        adapter: String,
-        command: String,
-        source: std::io::Error,
-    },
-    #[error(
-        "adapter `{adapter}` ran `{command}`, which {}; it was stopped: raise \
-         `limits.timeout_seconds` in {} if it needs longer",
-        if *exited {
-            format!(
-                "exited, but a process it started kept its output open past the timeout of \
-                 {seconds} s"
-            )
-        } else {
-            format!("did not end within the timeout of {seconds} s")
-        },
-        config_file().display()
-    )]
-    Timeout {
-        adapter: String,
-        command: String,
-        seconds: u64,
-        exited: bool,
-    },
-    #[error(
-        "adapter `{adapter}` ran `{command}`, which printed more than the output limit of \
-         {mib} MiB on stdout; it was stopped: raise `limits.output_mib` in {}",
-        config_file().display()
-    )]
-    OutputLimit {
-        adapter: String,
-        command: String,
-        mib: u64,
-    },
-    #[error("adapter `{adapter}`: `{command}` cannot be followed: {source}")]
-    Follow {
-        adapter: String,
-        command: String,
-        source: std::io::Error,
-    },
-    #[error("adapter `{adapter}` ran `{command}`, which {source}{stderr}")]
-    Output {
-        adapter: String,
-        command: String,
-        source: OutputError,
-        /// What the provider said on stderr, ready to append, or empty.
-        stderr: String,
-    },
+    /// A provider that gave no result. A routed run records it and goes on; an unrouted one
+    /// ends with it.
+    #[error("adapter `{}`: `{}` {}", .0.adapter, .0.command, .0.message)]
+    Provider(FailedProvider),
     #[error(transparent)]
     Hook(#[from] HookError),
     #[error("the result cannot be written as JSON: {0}")]
@@ -272,6 +224,8 @@ struct Provided {
     duration_ms: u64,
     /// The files no adapter covered, with their types.
     uncovered: Vec<(String, String)>,
+    /// The providers that gave no result.
+    failed: Vec<FailedProvider>,
 }
 
 impl Provided {
@@ -279,17 +233,22 @@ impl Provided {
         let report = Report::new(env!("CARGO_PKG_VERSION"), self.diagnostics)
             .files_checked(self.files_checked)
             .duration_ms(self.duration_ms);
-        self.uncovered
+        let report = self
+            .uncovered
             .into_iter()
             .fold(report, |report, (path, file_type)| {
                 report.uncovered(path, file_type)
-            })
+            });
+        self.failed
+            .into_iter()
+            .fold(report, |report, failed| report.failed(failed))
     }
 }
 
 /// Routes the `files`, runs each adapter that got files once, in name order, and merges what
 /// they found. A finding is kept only on a file routed to the adapter that reported it: what a
-/// provider prints is not trusted to name its own files.
+/// provider prints is not trusted to name its own files. A provider that gives no result is
+/// recorded in the result and the next one runs (CB-64); any other error ends the run.
 fn run_routed(
     root: &Path,
     codebase: &Codebase,
@@ -310,12 +269,22 @@ fn run_routed(
                 (path.clone(), file_type.to_owned())
             })
             .collect(),
+        failed: Vec::new(),
     };
     for routed in routing.routes() {
         let adapter = codebase
             .adapter(routed.adapter())
             .ok_or_else(|| LintError::NotLoaded(routed.adapter().to_owned()))?;
-        let provided = check(root, adapter, routed.files(), limits)?;
+        let provided = match check(root, adapter, routed.files(), limits) {
+            Ok(provided) => provided,
+            Err(LintError::Provider(failed)) => {
+                // The next providers run: their findings do not depend on this one.
+                eprintln!("codebase: lint: {}", LintError::Provider(failed.clone()));
+                merged.failed.push(failed);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let own: BTreeSet<String> = routed.files().iter().cloned().collect();
         // A finding with no file is kept, as for a hook: it is on no file a route could exclude.
         merged
@@ -347,52 +316,78 @@ fn check(
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),
     };
-    let name = || adapter.name().to_owned();
+    let failure = |reason: &'static str, message: String| {
+        LintError::Provider(FailedProvider {
+            adapter: adapter.name().to_owned(),
+            command: command.clone(),
+            reason,
+            message,
+        })
+    };
     let output = runner::run(provider, bounds).map_err(|error| match error {
-        RunError::Start(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            LintError::NotFound {
-                adapter: name(),
-                command: command.clone(),
-                executable: adapter.executable().to_owned(),
-                file: adapter_file(adapter.name()).display().to_string(),
-            }
+        RunError::Start(source) if source.kind() == std::io::ErrorKind::NotFound => failure(
+            reason::NOT_FOUND,
+            format!(
+                "cannot be found: install `{}` or put it on the PATH, or change `executable` in {}",
+                adapter.executable(),
+                adapter_file(adapter.name()).display()
+            ),
+        ),
+        RunError::Start(source) => failure(reason::START, format!("cannot be started: {source}")),
+        RunError::TimedOut { exited } => failure(
+            reason::TIMEOUT,
+            format!(
+                "{}; it was stopped: raise `limits.timeout_seconds` in {} if it needs longer",
+                if exited {
+                    format!(
+                        "exited, but a process it started kept its output open past the timeout \
+                         of {} s",
+                        limits.timeout_seconds()
+                    )
+                } else {
+                    format!(
+                        "did not end within the timeout of {} s",
+                        limits.timeout_seconds()
+                    )
+                },
+                config_file().display()
+            ),
+        ),
+        RunError::OutputLimit => failure(
+            reason::OUTPUT_LIMIT,
+            format!(
+                "printed more than the output limit of {} MiB on stdout; it was stopped: raise \
+                 `limits.output_mib` in {}",
+                limits.output_mib(),
+                config_file().display()
+            ),
+        ),
+        RunError::Io(source) => {
+            failure(reason::UNREADABLE, format!("cannot be followed: {source}"))
         }
-        RunError::Start(source) => LintError::Start {
-            adapter: name(),
-            command: command.clone(),
-            source,
-        },
-        RunError::TimedOut { exited } => LintError::Timeout {
-            adapter: name(),
-            command: command.clone(),
-            seconds: limits.timeout_seconds(),
-            exited,
-        },
-        RunError::OutputLimit => LintError::OutputLimit {
-            adapter: name(),
-            command: command.clone(),
-            mib: limits.output_mib(),
-        },
-        RunError::Io(source) => LintError::Follow {
-            adapter: name(),
-            command: command.clone(),
-            source,
-        },
     })?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let status = output.code.map_or(Status::Killed, Status::Exited);
     let findings = output::read(granted.output(), adapter.provider(), status, &output.stdout)
-        .map_err(|source| LintError::Output {
-            adapter: adapter.name().to_owned(),
-            command,
-            source,
-            stderr: stderr_excerpt(&output.stderr),
+        .map_err(|source| {
+            let reason = match source {
+                OutputError::Failed(_) => reason::EXIT_CODE,
+                OutputError::FindingsMissing
+                | OutputError::Empty
+                | OutputError::NotUtf8 { .. }
+                | OutputError::Malformed { .. } => reason::UNREADABLE,
+            };
+            failure(
+                reason,
+                format!("{source}{}", stderr_excerpt(&output.stderr)),
+            )
         })?;
     Ok(Provided {
         diagnostics: findings.diagnostics,
         files_checked: findings.files_checked,
         duration_ms,
         uncovered: Vec::new(),
+        failed: Vec::new(),
     })
 }
 

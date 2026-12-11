@@ -110,6 +110,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                 .into_iter()
                 .map(|diagnostic| painter.quiet_line(diagnostic) + "\n")
                 .chain(painter.uncovered(report, ""))
+                .chain(painter.failed(report))
                 .collect(),
             stderr: String::new(),
         },
@@ -125,7 +126,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                     painter.diagnostic(report, diagnostic, most_useful == Some(index))
                 })
                 .collect();
-            blocks.push(painter.summary(report));
+            blocks.push(painter.summary(report) + &painter.failed(report).collect::<String>());
             let stderr = if report.diagnostics.is_empty() {
                 String::new()
             } else {
@@ -436,6 +437,12 @@ impl Painter {
             ),
         );
         let uncovered: String = self.uncovered(report, "  ").collect();
+        if report.diagnostics.is_empty() && !report.failed.is_empty() {
+            let symbol = self.paint(Role::Error, symbols.failure);
+            return format!(
+                "{symbol} no findings from the providers that ran {dot} {checked}\n{uncovered}"
+            );
+        }
         if report.diagnostics.is_empty() {
             let symbol = self.paint(Role::Success, symbols.success);
             return format!("{symbol} no findings {dot} {checked}\n{uncovered}");
@@ -469,6 +476,21 @@ impl Painter {
             "{symbol} {first} {dot} {checked}\n  {}\n{uncovered}",
             second.join(&format!(" {dot} "))
         )
+    }
+
+    /// One line per provider that gave no result, by adapter: its reason and the first line of
+    /// its message. The command and the rest are on stderr and in the JSON document.
+    fn failed<'a>(&'a self, report: &'a Report) -> impl Iterator<Item = String> + 'a {
+        report.failed_ordered().into_iter().map(move |failed| {
+            let symbol = self.paint(Role::Error, self.symbols.failure);
+            let first = failed.message.lines().next().unwrap_or_default();
+            format!(
+                "{symbol} {} gave no result ({}): {}\n",
+                self.text(&failed.adapter),
+                failed.reason,
+                self.text(first)
+            )
+        })
     }
 
     /// One line per type of uncovered file, by type: `no provider for markdown: 2 files`.

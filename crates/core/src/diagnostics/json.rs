@@ -57,6 +57,12 @@ struct Document<'a> {
     diagnostics: Vec<DiagnosticJson<'a>>,
     /// The files no provider covered, by path: information that changes neither `ok` nor `exit`.
     uncovered: Vec<UncoveredJson<'a>>,
+    /// The providers that gave no result, by adapter name. Added within v1 (CB-64, CB-66); its
+    /// empty value is an empty list, which means no provider failed, as in a document written
+    /// before the key existed. With one entry, `ok` is false and `exit` is 2 whatever the other
+    /// providers found: the `diagnostics` are the findings of those that ran, and the files of
+    /// the failed provider were not checked by it.
+    failed: Vec<FailedJson<'a>>,
     next: Vec<&'a str>,
 }
 
@@ -64,6 +70,17 @@ struct Document<'a> {
 struct UncoveredJson<'a> {
     path: &'a str,
     file_type: &'a str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FailedJson<'a> {
+    /// The adapter that runs the provider.
+    adapter: &'a str,
+    /// The command line that was run, cut after its first arguments with a count of the rest.
+    command: &'a str,
+    /// Why: `not_found`, `start`, `timeout`, `output_limit`, `exit_code` or `unreadable`.
+    reason: &'static str,
+    message: &'a str,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -173,6 +190,16 @@ impl<'a> Document<'a> {
                 .map(|file| UncoveredJson {
                     path: &file.path,
                     file_type: &file.file_type,
+                })
+                .collect(),
+            failed: report
+                .failed_ordered()
+                .into_iter()
+                .map(|failed| FailedJson {
+                    adapter: &failed.adapter,
+                    command: &failed.command,
+                    reason: failed.reason,
+                    message: &failed.message,
                 })
                 .collect(),
             next: report

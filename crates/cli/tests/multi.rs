@@ -349,19 +349,224 @@ fn the_document_and_the_terminal_list_the_uncovered_files_by_type() {
     }
 }
 
+/// The `failed` entries of a document as `(adapter, reason)`, in the document's order.
+fn failed(document: &Value) -> Vec<(String, String)> {
+    document["failed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["adapter"].as_str().unwrap().to_owned(),
+                entry["reason"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+impl Repo {
+    /// Routes the json files to a third adapter whose executable does not exist.
+    fn add_missing_provider(&self) {
+        let config = self.root.join(".codebase/config.toml");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str("json = \"json-missing\"\n");
+        fs::write(&config, text).unwrap();
+        fs::write(
+            self.root.join(".codebase/adapters/json-missing.toml"),
+            "name = \"json-missing\"\nprovider = \"standin-missing\"\n\
+             executable = \"standin_does_not_exist\"\n\n[intentions.lint]\n\
+             output = \"lines\"\ncapabilities = [\"check\", \"position\", \"rule\"]\n\
+             check = [\"--check\", \"--workspace\"]\nlanguages = [\"json\"]\n",
+        )
+        .unwrap();
+    }
+
+    /// Installs the stand-in hook as the `after` hook, doing `what`, and records what it got.
+    fn after_hook(&mut self, what: &str) -> PathBuf {
+        let record = self.root.parent().unwrap().join(format!(
+            "{}-record",
+            self.root.file_name().unwrap().to_string_lossy()
+        ));
+        fs::create_dir_all(&record).unwrap();
+        let folder = self.root.join(".codebase/hooks");
+        fs::create_dir_all(&folder).unwrap();
+        let name = format!("lint.after{}", std::env::consts::EXE_SUFFIX);
+        let standin = format!("standin_hook{}", std::env::consts::EXE_SUFFIX);
+        fs::copy(standins().join(standin), folder.join(name)).unwrap();
+        self.set("STANDIN_HOOK_AFTER", what);
+        self.set("STANDIN_HOOK_DIR", &record.display().to_string());
+        record
+    }
+}
+
 #[test]
-fn a_provider_that_crashes_gives_no_result_and_its_adapter_is_named() {
-    for (mode, adapter) in [("files", "ts-files"), ("workspace", "rust-workspace")] {
-        let mut repo = Repo::new(&format!("crash-{mode}"));
-        repo.set("STANDIN_CRASH", mode);
-        let run = repo.lint(&["--json"]);
-        assert_eq!(run.code, Some(2), "{run:?}");
-        assert!(run.stdout.is_empty(), "{run:?}");
+fn a_provider_that_fails_is_listed_and_the_others_still_report() {
+    let mut repo = Repo::new("failed-two");
+    repo.add_missing_provider();
+    repo.set("STANDIN_EXIT_THREE", "files");
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["ok"], false);
+    assert_eq!(document["exit"], 2);
+    // The workspace provider's findings are there; the two that failed have none.
+    let found = findings(&document);
+    assert_eq!(found.len(), RUST_FILES.len(), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|(provider, _, _)| provider == "standin-workspace")
+    );
+    // Ordered by adapter name, each with its command and a message.
+    assert_eq!(
+        failed(&document),
+        [
+            ("json-missing".to_owned(), "not_found".to_owned()),
+            ("ts-files".to_owned(), "exit_code".to_owned()),
+        ]
+    );
+    let entries = document["failed"].as_array().unwrap();
+    assert!(
+        entries[0]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("standin_does_not_exist --check --workspace"),
+        "{entries:?}"
+    );
+    assert!(
+        entries[1]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("standin_scoped --check --files -- ")
+    );
+    assert!(
+        entries[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("exited with code 3")
+    );
+    // stderr still names each failed adapter and its command.
+    for adapter in ["json-missing", "ts-files"] {
         assert!(
             run.stderr.contains(&format!("adapter `{adapter}`")),
-            "{adapter} not in {run:?}"
+            "{run:?}"
         );
     }
+    // Every provider was tried: a failure does not stop the next one.
+    assert!(repo.runs().iter().any(|run| run[0] == "workspace"));
+}
+
+#[test]
+fn the_terminal_view_prints_the_findings_then_a_line_per_failed_provider() {
+    let mut repo = Repo::new("failed-view");
+    repo.add_missing_provider();
+    repo.set("STANDIN_EXIT_THREE", "files");
+    let run = repo.lint(&[]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let last = run.stdout.lines().rev().take(2).collect::<Vec<_>>();
+    assert!(
+        last[0].contains("ts-files gave no result (exit_code)"),
+        "{run:?}"
+    );
+    assert!(
+        last[1].contains("json-missing gave no result (not_found)"),
+        "{run:?}"
+    );
+    let at = |needle: &str| run.stdout.find(needle).unwrap();
+    assert!(
+        at("workspace-rule") < at("json-missing gave no result"),
+        "{run:?}"
+    );
+}
+
+#[test]
+fn a_provider_that_runs_past_the_timeout_is_listed_and_the_others_still_report() {
+    let mut repo = Repo::new("failed-timeout");
+    repo.set("STANDIN_HANG", "workspace");
+    let config = repo.root.join(".codebase/config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("\n[limits]\ntimeout_seconds = 1\n");
+    fs::write(&config, text).unwrap();
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let document = run.document();
+    assert_eq!(
+        failed(&document),
+        [("rust-workspace".to_owned(), "timeout".to_owned())]
+    );
+    let found = findings(&document);
+    assert_eq!(found.len(), TYPESCRIPT_FILES.len(), "{found:?}");
+    assert!(run.stderr.contains("timeout of 1 s"), "{run:?}");
+}
+
+#[test]
+fn a_run_with_no_failure_has_an_empty_failed_list_and_keeps_its_exit_code() {
+    let repo = Repo::new("failed-none");
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["failed"], serde_json::json!([]));
+    assert_eq!(document["ok"], false);
+    assert_eq!(document["exit"], 1);
+    assert!(run.stderr.is_empty(), "{run:?}");
+}
+
+#[test]
+fn a_failed_provider_with_nothing_else_found_still_fails_the_run() {
+    let repo = Repo::new("failed-alone");
+    repo.add_missing_provider();
+    let config = repo.root.join(".codebase/config.toml");
+    fs::write(
+        &config,
+        "[intentions.lint.default]\njson = \"json-missing\"\n",
+    )
+    .unwrap();
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["exit"], 2);
+    assert_eq!(document["ok"], false);
+    assert!(document["diagnostics"].as_array().unwrap().is_empty());
+    assert_eq!(failed(&document).len(), 1);
+    let view = repo.lint(&[]);
+    assert_eq!(view.code, Some(2), "{view:?}");
+    assert!(!view.stdout.contains("✓"), "{view:?}");
+    assert!(
+        view.stdout
+            .contains("json-missing gave no result (not_found)"),
+        "{view:?}"
+    );
+}
+
+#[test]
+fn a_usage_error_still_gives_nothing_on_stdout_when_providers_are_broken() {
+    let repo = Repo::new("failed-usage");
+    repo.add_missing_provider();
+    let run = repo.lint(&["--nope"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+}
+
+#[test]
+fn an_after_hook_receives_the_failed_providers_and_cannot_clear_them() {
+    let mut repo = Repo::new("failed-hook");
+    repo.add_missing_provider();
+    let record = repo.after_hook("claim-ok");
+    let run = repo.lint(&["--json"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    let received: Value =
+        serde_json::from_str(&fs::read_to_string(record.join("after.json")).unwrap()).unwrap();
+    assert_eq!(received["ok"], false);
+    assert_eq!(received["exit"], 2);
+    assert_eq!(
+        failed(&received),
+        [("json-missing".to_owned(), "not_found".to_owned())]
+    );
+    // The hook claimed success; the result is recomputed from what it answered and what failed.
+    let document = run.document();
+    assert_eq!(document["ok"], false);
+    assert_eq!(document["exit"], 2);
+    assert_eq!(failed(&document), failed(&received));
 }
 
 #[test]
