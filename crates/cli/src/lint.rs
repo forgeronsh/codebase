@@ -42,7 +42,7 @@ use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, St
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, OutputError, Status};
-use codebase_core::routing::route;
+use codebase_core::routing::{RouteError, route};
 
 use crate::hooks::{HookError, Hooks};
 use crate::repository::{self, LoadError};
@@ -81,6 +81,8 @@ enum LintError {
         adapter_file(adapter).display()
     )]
     NoLanguages { adapter: String },
+    #[error("a file path cannot be routed: {0}")]
+    Route(#[from] RouteError),
     #[error("the adapter `{0}` is routed files but was not loaded")]
     NotLoaded(String),
     #[error(transparent)]
@@ -294,7 +296,7 @@ fn run_routed(
     files: &[String],
     limits: Limits,
 ) -> Result<Provided, LintError> {
-    let routing = route(codebase, INTENTION, files);
+    let routing = route(codebase, INTENTION, files)?;
     let started = Instant::now();
     let mut merged = Provided {
         diagnostics: Vec::new(),

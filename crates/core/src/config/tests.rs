@@ -553,3 +553,27 @@ fn a_default_or_folder_adapter_that_is_missing_or_serves_another_intention_is_re
         "{error:?}"
     );
 }
+
+#[test]
+fn the_refusals_of_an_intention_table_are_pinned() {
+    assert_eq!(
+        config_err("[intentions.lint]\n").to_string(),
+        "line 1: `intentions.lint` names no adapter: give `adapter`, or `default` and `folders` \
+         with an adapter per language"
+    );
+    assert_eq!(
+        config_err("[intentions.lint]\nbogus = 1\n").to_string(),
+        "line 2: unknown field `bogus`, expected one of `adapter`, `default`, `folders`"
+    );
+}
+
+#[test]
+fn a_folder_written_as_nested_tables_is_refused_with_the_key_to_quote() {
+    let error = config_err("[intentions.lint.folders.packages.ui]\nrust = \"clippy\"\n");
+    assert_eq!(error.line(), Some(1));
+    assert_eq!(
+        error.message(),
+        "`intentions.lint.folders.packages.ui` is a nested table, but a folder is one key: quote \
+         the whole path, as [intentions.lint.folders.\"packages/ui\"] with an adapter per language"
+    );
+}

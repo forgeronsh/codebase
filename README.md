@@ -108,7 +108,7 @@ lint default typescript: oxlint (oxlint)
 lint exception packages/ui typescript: biome (biome)
 ```
 
-The core's `routing::route` is the pure function behind it: for an intention and a list of paths relative to the root, it gives the files each adapter covers, in adapter order, and the files no adapter covers. File types from content (a shebang) and the generation of provider configurations are not part of it.
+The core's `routing::route` is the pure function behind it: for an intention and a list of paths relative to the root, it gives the files each adapter covers, in adapter name order, and the files no adapter covers. A path that is not clean (`./a.ts`, `..`, absolute, with a `\`) is refused, not normalised. File types from content (a shebang) and the generation of provider configurations are not part of it.
 
 ## Projects
 
