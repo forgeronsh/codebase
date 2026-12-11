@@ -503,6 +503,7 @@ fn read_result(
         location,
         fix,
         central: None,
+        commit: None,
     })
 }
 

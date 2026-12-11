@@ -335,16 +335,12 @@ impl std::fmt::Display for OutsideScope {
 
 impl std::error::Error for OutsideScope {}
 
-/// What the core writes in a finding's sentence before the commit it names.
-const IN_THE_COMMIT: &str = " in the commit `";
-
-/// The commit a finding names: the id the core put at the end of its sentence, `None` for a
-/// finding of the staged files. The core reads the commit and checks that it is an object id
-/// ([`codebase_core::output`]); a message that does not end that way names none.
+/// The commit a finding names: the id the core read from the scanner's report and checked, `None`
+/// for a finding of the staged files. It is a field of the finding, never read back from its
+/// sentence.
 #[must_use]
 pub fn commit_of(finding: &Diagnostic) -> Option<&str> {
-    let (_, tail) = finding.message.rsplit_once(IN_THE_COMMIT)?;
-    let id = tail.strip_suffix('`')?;
+    let id = finding.commit.as_deref()?;
     CommitId::parse(id).ok().map(|_| id)
 }
 

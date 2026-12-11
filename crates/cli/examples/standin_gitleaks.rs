@@ -31,7 +31,7 @@
 //! prints it on stderr and exits 3, as a scanner that crashed; `STANDIN_MODE=crash` exits 1 with
 //! nothing on stdout and nothing on stderr, the same code as "found something", and
 //! `STANDIN_MODE=empty-exit-1` exits 1 with a report that holds no finding, and
-//! `STANDIN_MODE=garbage` exits 0 and prints text that is not a report. `STANDIN_RECORD`, a file the
+//! `STANDIN_MODE=hang` sleeps two minutes, `STANDIN_MODE=garbage` exits 0 and prints text that is not a report. `STANDIN_RECORD`, a file the
 //! test names, receives the arguments it got, one per line, then `--- config`, then the text of
 //! the configuration file it was given, then `--- ignore`, then the text of the file named by
 //! `--gitleaks-ignore-path` (`(none)` without it). In a history, `Fingerprint` starts with the
@@ -72,6 +72,20 @@ fn main() -> ExitCode {
         if fs::write(record, text).is_err() {
             return ExitCode::from(2);
         }
+    }
+    // A scanner that reads its behaviour from `GITLEAKS_*` fails when it is given any.
+    if let Some((name, _)) = std::env::vars().find(|(name, _)| name.starts_with("GITLEAKS_")) {
+        eprintln!("stand-in: {name} reached the scanner");
+        return ExitCode::from(3);
+    }
+    if mode == "slow" {
+        // Ends normally after a pause: a limit that is too low would stop it.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    if mode == "hang" {
+        // A scanner that does not end: the run is stopped from outside while it waits.
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        return ExitCode::from(0);
     }
     if mode == "fail" {
         eprintln!("fatal: cannot scan: {value}");

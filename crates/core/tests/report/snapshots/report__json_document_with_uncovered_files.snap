@@ -16,6 +16,7 @@ expression: to_json(&fixture_with_uncovered()).unwrap()
     "infos": 0,
     "files_with_findings": 4,
     "files_checked": 142,
+    "files_unknown": false,
     "fixable": {
       "safe": 1,
       "unsafe": 2

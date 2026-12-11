@@ -854,10 +854,13 @@ fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
                 "the `Commit` is not a commit's id (40 or 64 digits of lower-case hex)",
             ));
         };
-        diagnostics.push(
-            Diagnostic::new(provider, &leak.rule_id, Severity::Error, message)
-                .at(Location::file(&leak.file).region(Region::line(line))),
-        );
+        let mut found = Diagnostic::new(provider, &leak.rule_id, Severity::Error, message)
+            .at(Location::file(&leak.file).region(Region::line(line)));
+        if !leak.commit.is_empty() {
+            // Checked above to be an object id.
+            found = found.in_commit(&leak.commit);
+        }
+        diagnostics.push(found);
     }
     Ok(Findings {
         diagnostics,
