@@ -33,7 +33,9 @@
 //! one run (or, when the command line would pass the budget of the system, in as few batches as
 //! fit: the command, not the adapter, decides), where the adapter puts the argument `{files}` in
 //! `check`. A file-scoped adapter declares the capability `files`, holds `{files}` once as a whole argument, and puts the
-//! argument `--` right before it, so that a file named like an option is not read as one:
+//! argument `--` right before it, so that a file named like an option is not read as one. The
+//! routed files reach its `fix` the same way, appended after the arguments: `fix` has no
+//! placeholder and must end with `--`:
 //!
 //! ```toml
 //! [intentions.lint]
@@ -43,6 +45,7 @@
 //! check = ["--format=sarif", "--", "{files}"]
 //! languages = ["typescript"]
 //! ```
+//! (with the capability `fix`, `fix = ["--write", "--"]` would follow.)
 //!
 //! A provider's arguments are reached only through the [`Granted`] intention that
 //! [`Adapter::require`] returns once it has checked the capabilities a request needs:
@@ -864,6 +867,17 @@ fn check_scope(
                     &format!("{path}.check"),
                     &format!(
                         "holds `{FILES_PLACEHOLDER}` inside an argument: it must be a whole argument"
+                    ),
+                ));
+            }
+            if let Some(fix) = &written.fix
+                && fix.last().map(String::as_str) != Some(END_OF_OPTIONS)
+            {
+                return Err(invalid(
+                    &format!("{path}.fix"),
+                    &format!(
+                        "must end with `{END_OF_OPTIONS}`: the routed files follow its \
+                         arguments, and a file named like an option must not be read as one"
                     ),
                 ));
             }
