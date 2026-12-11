@@ -942,3 +942,21 @@ fn one_macro_span_two_invocations_are_two_findings() {
     let findings = cargo_ok(Status::Exited(0), output);
     assert_eq!(findings.diagnostics.len(), 2, "{:?}", findings.diagnostics);
 }
+
+#[test]
+fn a_replay_whose_on_by_default_note_moved_is_one_finding() {
+    // Captured with clippy 0.1.93, `cargo clippy --all-targets`, on a library with a
+    // `#[cfg(test)]` module holding an unused variable `a`, then a function holding an unused
+    // variable `b`. rustc adds the `#[warn(unused_variables)]` note to the first warning of the
+    // lint in each compilation only, so the replay of `b` by the test target has no such note
+    // (in its children and its rendered text) and is not byte-identical to the first one.
+    let output = include_str!("../../tests/fixtures/cargo-json/note-moved.jsonl");
+    let findings = cargo_ok(Status::Exited(0), output);
+    assert_eq!(findings.diagnostics.len(), 3, "{:?}", findings.diagnostics);
+    let b = findings
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("unused variable: `b`"))
+        .count();
+    assert_eq!(b, 1, "{:?}", findings.diagnostics);
+}
