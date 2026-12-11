@@ -323,11 +323,12 @@ fn a_commit_with_a_staged_planted_value_is_refused_and_shows_neither_value_nor_h
     let world = World::new("staged-leak");
     let before = world.head();
     world.stage_leak("src/config.txt");
-    // The scanner prints the value unredacted, and on stderr too: Codebase must not repeat it.
+    // The scanner prints the value unredacted: Codebase must not repeat it. (A scanner that also
+    // prints on stderr gives no result at all, and the commit is refused: tests/secrets.rs.)
     let run = world.git_with(
         &world.root,
         &["commit", "-q", "-m", "feat: add parser"],
-        &[("STANDIN_UNREDACTED", "1"), ("STANDIN_MODE", "chatty")],
+        &[("STANDIN_UNREDACTED", "1")],
     );
     world.assert_refused(&run, &before);
     world.assert_no_value(&run);

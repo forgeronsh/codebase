@@ -1218,3 +1218,138 @@ fn the_same_leak_reported_twice_stays_two_findings() {
     let report = r#"[{"RuleID": "r", "File": "a.txt", "StartLine": 3}, {"RuleID": "r", "File": "a.txt", "StartLine": 3}]"#;
     assert_eq!(leaks_ok(Status::Exited(1), report).diagnostics.len(), 2);
 }
+
+// The same dialect, for the scopes that have commits: a leak of a range or of the history names
+// its commit, and nothing else of the commit (its author, its message, its date) is read.
+
+/// Captured with gitleaks 8.30.1 (`gitleaks git --redact=100 --report-format=json
+/// --report-path=- --log-opts=--all <git directory>`) on a repository of five commits, three of
+/// which add a synthetic secret; the author and the message are synthetic too.
+const GITLEAKS_HISTORY: &str =
+    include_str!("../../tests/fixtures/gitleaks-json/history-8.30.1.json");
+
+fn a_commit() -> String {
+    ["0123456789", "abcdef0123", "456789abcd", "ef01234567"].concat()
+}
+
+fn report_with_commit(commit: &str) -> String {
+    format!(
+        r#"[{{"RuleID": "github-pat", "File": "a.txt", "StartLine": 1, "Commit": "{commit}"}}]"#
+    )
+}
+
+#[test]
+fn a_leak_of_the_history_names_its_commit_in_codebase_s_own_sentence() {
+    let findings = leaks_ok(Status::Exited(1), GITLEAKS_HISTORY);
+    let seen: Vec<(&str, &str)> = findings
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.location.as_ref().unwrap().path.as_str(),
+                diagnostic.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "t.txt",
+                "a secret was found by the rule `github-pat` in the commit \
+                 `7a25887d71baf4b913855686b16cc1e48dc34006`"
+            ),
+            (
+                "s.txt",
+                "a secret was found by the rule `github-pat` in the commit \
+                 `dab2fce0e1079e97e7eef811bfa5e3f86dc16b0f`"
+            ),
+            (
+                "old.txt",
+                "a secret was found by the rule `github-pat` in the commit \
+                 `54c82ca7fcff5851e11f286d4386d65dc17f6b47`"
+            ),
+        ]
+    );
+    // The author, the e-mail and the message of the commit are in the capture and not read.
+    let shown = format!("{findings:?}");
+    for not_read in ["add-t", "a@b.c"] {
+        assert!(!shown.contains(not_read), "{shown}");
+    }
+}
+
+#[test]
+fn a_leak_with_no_commit_keeps_the_sentence_of_the_staged_scope() {
+    // An empty `Commit` is what gitleaks prints for the staged files.
+    let report = report_with_commit("");
+    let findings = leaks_ok(Status::Exited(1), &report);
+    assert_eq!(
+        findings.diagnostics.first().unwrap().message,
+        "a secret was found by the rule `github-pat`"
+    );
+    let findings = leaks_ok(Status::Exited(1), GITLEAKS);
+    assert!(
+        findings
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("commit"))
+    );
+}
+
+#[test]
+fn a_commit_is_an_object_id_in_lower_case_hex_of_40_or_64_digits_and_nothing_else() {
+    let sha1 = a_commit();
+    assert_eq!(sha1.len(), 40);
+    let sha256 = [sha1.as_str(), &sha1[..24]].concat();
+    assert_eq!(sha256.len(), 64);
+    for commit in [&sha1, &sha256] {
+        let findings = leaks_ok(Status::Exited(1), &report_with_commit(commit));
+        assert!(
+            findings
+                .diagnostics
+                .first()
+                .unwrap()
+                .message
+                .ends_with(&format!("in the commit `{commit}`"))
+        );
+    }
+    for commit in [
+        "abc1234",
+        &sha1[..39],
+        &format!("{sha1}0"),
+        &sha1.to_uppercase(),
+        &format!("{}g", &sha1[..39]),
+        &format!(" {}", &sha1[1..]),
+        "HEAD",
+        "main",
+        "--output=x",
+    ] {
+        leaks_malformed(&report_with_commit(commit));
+    }
+}
+
+#[test]
+fn a_commit_field_that_holds_the_value_is_refused_without_repeating_it() {
+    let value = planted();
+    for commit in [value.clone(), format!("{}{value}", a_commit())] {
+        let report = report_with_commit(&commit);
+        let reason = leaks_malformed(&report);
+        assert!(!reason.contains(&value), "{reason}");
+        let shown = refused(
+            OutputFormat::GitleaksJson,
+            Status::Exited(1),
+            report.as_bytes(),
+        )
+        .to_string();
+        assert!(!shown.contains(&value), "{shown}");
+    }
+    // A commit that is not a string is refused as well, and nothing is echoed.
+    leaks_malformed(r#"[{"RuleID": "r", "File": "a.txt", "StartLine": 1, "Commit": 5}]"#);
+    // The fields that copy the commit's text are still not read: whatever they hold.
+    let report = format!(
+        r#"[{{"RuleID": "r", "File": "a.txt", "StartLine": 1, "Commit": "{}", "Message": "{value}", "Author": "{value}", "Email": "{value}", "Fingerprint": "{value}"}}]"#,
+        a_commit()
+    );
+    let shown = format!("{:?}", leaks_ok(Status::Exited(1), &report));
+    assert!(!shown.contains(&value), "{shown}");
+}
