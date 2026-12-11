@@ -89,7 +89,37 @@ struct Document<'a> {
     /// neither `ok` nor `exit`. A tool whose check of a file depends on the others it is given
     /// saw only its batch, so its findings can differ from those of a single run.
     batched: Vec<BatchedJson<'a>>,
+    /// What the rule map (the central rule of each finding, `central_rule`) did not cover or
+    /// know. Added within v1 (CB-86, CB-66); its empty value is an object with two empty lists,
+    /// which means the map covered every provider and knew every rule, or was not applied, as in
+    /// a document written before the key existed. It changes neither `ok` nor `exit`.
+    rule_map: RuleMapJson<'a>,
     next: Vec<&'a str>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RuleMapJson<'a> {
+    /// The providers whose findings have no central rule, by provider name.
+    not_covered: Vec<NotCoveredJson<'a>>,
+    /// The native rules the map does not know, for a provider and a version it covers, by
+    /// provider then rule: their findings have no central rule.
+    unknown_rules: Vec<UnknownRuleJson<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct NotCoveredJson<'a> {
+    provider: &'a str,
+    /// The version the provider printed; `null` when it could not be read.
+    tool_version: Option<&'a str>,
+    /// Why: `tool_not_in_map`, `version_not_covered` or `version_unknown`.
+    reason: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct UnknownRuleJson<'a> {
+    provider: &'a str,
+    /// The provider's own id of the rule.
+    rule: &'a str,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -160,7 +190,13 @@ struct Fixable {
 #[derive(Serialize, JsonSchema)]
 struct DiagnosticJson<'a> {
     id: String,
+    /// The provider's own id of the rule.
     rule: &'a str,
+    /// The central rule of the equivalence class of `rule`, from the rule map shipped with
+    /// Codebase and never from the provider; `null` when the map does not cover the provider at
+    /// its version or does not know the rule (see `rule_map`). Added within v1 (CB-86, CB-66);
+    /// its empty value is `null`, as in a document written before the key existed.
+    central_rule: Option<&'a str>,
     severity: &'static str,
     message: &'a str,
     provider: &'a str,
@@ -261,6 +297,25 @@ impl<'a> Document<'a> {
                     batches: batched.batches,
                 })
                 .collect(),
+            rule_map: RuleMapJson {
+                not_covered: report
+                    .not_covered_ordered()
+                    .into_iter()
+                    .map(|gap| NotCoveredJson {
+                        provider: &gap.provider,
+                        tool_version: gap.tool_version.as_deref(),
+                        reason: gap.reason,
+                    })
+                    .collect(),
+                unknown_rules: report
+                    .unknown_rules_ordered()
+                    .into_iter()
+                    .map(|unknown| UnknownRuleJson {
+                        provider: &unknown.provider,
+                        rule: &unknown.rule,
+                    })
+                    .collect(),
+            },
             next: report
                 .next
                 .iter()
@@ -302,6 +357,7 @@ impl<'a> DiagnosticJson<'a> {
         Self {
             id: id(diagnostic),
             rule: &diagnostic.rule,
+            central_rule: diagnostic.central(),
             severity: severity_name(diagnostic.severity),
             message: &diagnostic.message,
             provider: &diagnostic.provider,

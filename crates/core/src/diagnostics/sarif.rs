@@ -465,6 +465,7 @@ fn read_result(
         message,
         location,
         fix,
+        central: None,
     })
 }
 

@@ -81,6 +81,7 @@ rust = "clippy"
 name = "clippy"
 provider = "clippy"
 executable = "cargo"
+version = ["clippy", "--version"]
 
 [intentions.lint]
 output = "cargo-json"
@@ -88,6 +89,17 @@ capabilities = ["check", "position", "rule"]
 check = ["clippy", "--workspace", "--all-targets", "--message-format=json", "--", "-D", "warnings"]
 languages = ["rust"]
 ```
+
+### Central rule names
+
+Tools name the same defect differently, so each finding carries its provider's own rule (`rule`) and, when Codebase knows it, the central rule of its equivalence class (`central_rule` in the JSON document, shown after the native id in the terminal: `unused_variables → no-unused-vars`). Several native rules can be one central rule. Whatever later folds rules together (baselines, waivers) keys on the central one.
+
+The central name comes only from the rule map that ships with Codebase, never from the provider, from a hook or from the repository: a repository keeps no copy of it. The map is written for versions of each tool (today clippy 0.1.93 and one rule, `unused_variables`, which is `no-unused-vars`; a rule joins it when it is checked to mean the central rule), and the adapter says how its executable prints the version with `version`, the arguments given to `executable` (`["clippy", "--version"]` for `cargo`). The result says what the map did not give, in `rule_map`, and the finding then has `central_rule: null`:
+
+- `not_covered`: a provider with findings that gets no central names, with its `tool_version` (`null` when it could not be read) and a `reason`: `version_not_covered` (the map was not written for that version), `version_unknown` (no `version` declared, or the command failed or printed no version) or `tool_not_in_map`;
+- `unknown_rules`: the native rules the map does not know, for a provider and version it covers.
+
+A `version` command that fails does not fail the lint. `rule_map` and `central_rule` are additions within `codebase.diagnostics/v1`; a reader of a document written before them takes an empty `rule_map` and `central_rule: null` (see [`json.rs`](crates/core/src/diagnostics/json.rs)).
 
 Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
 
