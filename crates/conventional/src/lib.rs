@@ -7,7 +7,9 @@
 //! - the configuration and the formatter it gives commitlint ([`CONFIG`], [`FORMATTER`]), never
 //!   the repository's own configuration, and the command line that names them ([`arguments`]);
 //! - the mapping of commitlint's report into a [`Verdict`], or into [`NoVerdict`] when
-//!   commitlint gave no verdict ([`verdict`]).
+//!   commitlint gave no verdict ([`verdict`]);
+//! - what a range of commits comes to, each commit with its verdict or the reason it has none,
+//!   and what to tell about it ([`range_outcome`], [`range_report`]).
 //!
 //! The reader of commitlint's output is `codebase_core::output::commitlint` (decision CB-179).
 //! Running commitlint, and writing the two files where it can read them, is the command's job.
@@ -154,6 +156,91 @@ pub fn verdict(status: Status, stdout: &[u8]) -> Result<Verdict, NoVerdict> {
     })
 }
 
+/// A commit of a range and commitlint's verdict on its message, or why there is none. A range is
+/// checked one message at a time, by the same [`verdict`], so that each finding is the verdict of
+/// one commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// The commit, by its short hash.
+    pub commit: String,
+    /// The verdict, or the reason there is none.
+    pub result: Result<Verdict, String>,
+}
+
+/// What a range comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeOutcome {
+    /// Every message was accepted.
+    Accepted,
+    /// At least one message was refused.
+    Refused,
+    /// Some message has no verdict, and none was refused.
+    NoVerdict,
+}
+
+/// What the range comes to: refused when any message is refused, whatever else is missing; no
+/// verdict when one is missing and none is refused; accepted only when every message was
+/// accepted on a verdict that was obtained and read.
+#[must_use]
+pub fn range_outcome(checked: &[Checked]) -> RangeOutcome {
+    let refused = |item: &Checked| matches!(item.result, Ok(Verdict::Refused { .. }));
+    if checked.iter().any(refused) {
+        RangeOutcome::Refused
+    } else if checked.iter().any(|item| item.result.is_err()) {
+        RangeOutcome::NoVerdict
+    } else {
+        RangeOutcome::Accepted
+    }
+}
+
+/// What to tell the person about the range: each commit that has something to say, by its short
+/// hash, then, unless every message was accepted, how many were checked, refused and left
+/// without a verdict. Nothing when all were accepted without a warning.
+#[must_use]
+pub fn range_report(checked: &[Checked]) -> String {
+    let mut text = String::new();
+    // The commits without a verdict, by reason: a reason every commit shares is told once.
+    let mut missing: Vec<(&str, Vec<&str>)> = Vec::new();
+    for item in checked {
+        match &item.result {
+            Ok(verdict) => text.push_str(&verdict.report_for(&item.commit)),
+            Err(reason) => {
+                if let Some((_, commits)) = missing.iter_mut().find(|(known, _)| known == reason) {
+                    commits.push(&item.commit);
+                } else {
+                    missing.push((reason, vec![&item.commit]));
+                }
+            }
+        }
+    }
+    for (reason, commits) in missing {
+        let named: Vec<String> = commits.iter().map(|commit| neutral(commit)).collect();
+        text.push_str(&format!(
+            "codebase: no verdict on {} {}: {}\n",
+            if commits.len() == 1 {
+                "commit"
+            } else {
+                "commits"
+            },
+            named.join(", "),
+            // The reason may hold lines (what commitlint said on stderr): they stay lines.
+            reason.lines().map(neutral).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    if range_outcome(checked) != RangeOutcome::Accepted {
+        let refused = checked
+            .iter()
+            .filter(|item| matches!(item.result, Ok(Verdict::Refused { .. })))
+            .count();
+        let missing = checked.iter().filter(|item| item.result.is_err()).count();
+        text.push_str(&format!(
+            "codebase: {} checked, {refused} refused, {missing} without a verdict\n",
+            count(checked.len(), "commit")
+        ));
+    }
+    text
+}
+
 impl Verdict {
     /// Whether commitlint accepts the message.
     #[must_use]
@@ -165,11 +252,22 @@ impl Verdict {
     /// message they are about, on lines of their own. Nothing when there is nothing to say.
     #[must_use]
     pub fn report(&self) -> String {
+        self.render("commit message")
+    }
+
+    /// The same for a commit of a range, which the report names by its short hash.
+    #[must_use]
+    pub fn report_for(&self, commit: &str) -> String {
+        self.render(&format!("commit {}", neutral(commit)))
+    }
+
+    /// The report about `subject`: `commit message`, or `commit 3f2a9c1`.
+    fn render(&self, subject: &str) -> String {
         match self {
             Self::Accepted { warnings } if warnings.is_empty() => String::new(),
             Self::Accepted { warnings } => {
                 let mut text = format!(
-                    "codebase: commit message accepted by commitlint ({})\n",
+                    "codebase: {subject} accepted by commitlint ({})\n",
                     count(warnings.len(), "warning")
                 );
                 push_findings(&mut text, warnings);
@@ -181,7 +279,7 @@ impl Verdict {
                     .filter(|finding| finding.level == Level::Error)
                     .count();
                 let mut text = format!(
-                    "codebase: commit message refused by commitlint ({})\n",
+                    "codebase: {subject} refused by commitlint ({})\n",
                     count(errors, "error")
                 );
                 push_findings(&mut text, findings);

@@ -171,6 +171,76 @@ impl Repo {
         )
     }
 
+    /// Runs git in the repository, as a person with no configuration of their own would.
+    fn git(&self, args: &[&str]) -> String {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(&self.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+        ] {
+            git.env_remove(name);
+        }
+        let output = git.output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// Commits `message` with no change, and returns the commit's short hash.
+    fn commit(&self, message: &str) -> String {
+        self.git(&["commit", "--allow-empty", "-q", "-m", message]);
+        self.git(&["rev-parse", "--short", "HEAD"])
+    }
+
+    /// Makes the stand-in print `stdout` with exit code `exit` for the message whose first line
+    /// is `first_line`.
+    fn replays_for(&self, first_line: &str, name: &str) {
+        let slug: String = first_line
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        fs::copy(
+            fixtures().join(format!("{name}.json")),
+            self.replay.join(format!("stdout-for-{slug}")),
+        )
+        .unwrap();
+        fs::copy(
+            fixtures().join(format!("{name}.exit")),
+            self.replay.join(format!("exit-for-{slug}")),
+        )
+        .unwrap();
+    }
+
+    /// `codebase commit-msg --range RANGE`.
+    fn range(&self, range: &str) -> Run {
+        let (option, range) = (OsString::from("--range"), OsString::from(range));
+        Run::from(self.command(&[&option, &range]).output().unwrap())
+    }
+
+    /// How many times the stand-in ran.
+    fn calls(&self) -> usize {
+        fs::read_to_string(self.replay.join("seen.messages"))
+            .unwrap_or_default()
+            .matches("---\n")
+            .count()
+    }
+
     fn set_limits(&self, limits: &str) {
         let folder = self.root.join(".codebase");
         fs::create_dir_all(&folder).unwrap();
@@ -537,4 +607,270 @@ fn the_command_takes_one_message_file_and_nothing_else() {
     let flag = Run::from(repo.command(&[&option]).output().unwrap());
     assert_eq!(flag.code, NO_RESULT);
     assert!(!repo.ran());
+}
+
+/// A repository with a first commit, which the ranges start after, and the stand-in accepting
+/// every message but the ones a test says otherwise.
+fn repo_with_base(test: &str) -> (Repo, String) {
+    let repo = Repo::new(test);
+    repo.replays("valid");
+    let base = repo.commit("chore: first");
+    (repo, base)
+}
+
+#[test]
+fn a_range_with_one_malformed_message_exits_1_and_names_that_commit_and_the_rule() {
+    let (repo, base) = repo_with_base("range-refused");
+    let first = repo.commit("feat: add lexer");
+    let bad = repo.commit("Feat: add parser");
+    let last = repo.commit("fix: handle eof");
+    repo.replays_for("Feat: add parser", "refused");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, REFUSED, "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr
+            .contains(&format!("commit {bad} refused by commitlint (2 errors)")),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("error type-case: type must be lower-case"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("Feat: add parser"), "{}", run.stderr);
+    // The commits that hold are not named, and every message of the range was checked.
+    assert!(!run.stderr.contains(&first) && !run.stderr.contains(&last));
+    assert_eq!(repo.calls(), 3);
+}
+
+#[test]
+fn a_range_of_valid_messages_exits_0_and_says_nothing() {
+    let (repo, base) = repo_with_base("range-valid");
+    repo.commit("feat: add lexer");
+    repo.commit("fix: handle eof");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, "");
+    assert_eq!(repo.calls(), 2);
+}
+
+#[test]
+fn the_commits_before_the_range_are_not_checked() {
+    let (repo, _) = repo_with_base("range-before");
+    repo.replays_for("chore: first", "refused");
+    let base = repo.commit("feat: add lexer");
+    repo.commit("fix: handle eof");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert_eq!(repo.calls(), 1);
+}
+
+#[test]
+fn every_commit_is_given_to_commitlint_as_its_own_message_oldest_first() {
+    let (repo, base) = repo_with_base("range-messages");
+    repo.commit("feat: add lexer\n\nThe body of the first.");
+    repo.commit("fix: handle eof");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert_eq!(
+        repo.seen("seen.messages"),
+        "---\nfeat: add lexer\n\nThe body of the first.\n\n---\nfix: handle eof\n\n"
+    );
+    let args = repo.seen("seen.args");
+    assert!(args.contains("--config="), "{args}");
+}
+
+#[test]
+fn merge_commits_in_the_range_are_skipped() {
+    let (repo, base) = repo_with_base("range-merge");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit("feat: on the side");
+    repo.git(&["checkout", "-q", "-"]);
+    repo.commit("fix: on main");
+    // A message commitlint would refuse, which no run may see.
+    repo.git(&["merge", "-q", "--no-ff", "-m", "bad merge message", "side"]);
+    repo.replays_for("bad merge message", "refused");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert_eq!(run.stderr, "");
+    assert!(!repo.seen("seen.messages").contains("bad merge message"));
+    assert_eq!(repo.calls(), 2);
+}
+
+#[test]
+fn every_refused_commit_is_named_not_only_the_first() {
+    let (repo, base) = repo_with_base("range-two-refused");
+    let one = repo.commit("Feat: add parser");
+    repo.commit("fix: handle eof");
+    let two = repo.commit("Fix: stuff");
+    repo.replays_for("Feat: add parser", "refused");
+    repo.replays_for("Fix: stuff", "refused");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, REFUSED, "{}", run.stderr);
+    for hash in [&one, &two] {
+        assert!(
+            run.stderr.contains(&format!("commit {hash} refused")),
+            "{}",
+            run.stderr
+        );
+    }
+    assert!(
+        run.stderr
+            .contains("codebase: 3 commits checked, 2 refused, 0 without a verdict"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_commit_without_a_verdict_is_named_and_the_range_is_never_accepted() {
+    let (repo, base) = repo_with_base("range-no-verdict");
+    repo.commit("feat: add lexer");
+    let broken = repo.commit("fix: handle eof");
+    // commitlint ending with exit code 9 on that one message.
+    repo.replays_for("fix: handle eof", "valid");
+    fs::write(repo.replay.join("exit-for-fix__handle_eof"), "9").unwrap();
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, NO_RESULT, "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr
+            .contains(&format!("no verdict on commit {broken}")),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_refused_commit_and_one_without_a_verdict_exit_1_and_both_are_named() {
+    let (repo, base) = repo_with_base("range-both");
+    let broken = repo.commit("fix: handle eof");
+    let bad = repo.commit("Feat: add parser");
+    repo.replays_for("fix: handle eof", "valid");
+    fs::write(repo.replay.join("exit-for-fix__handle_eof"), "9").unwrap();
+    repo.replays_for("Feat: add parser", "refused");
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, REFUSED, "{}", run.stderr);
+    assert!(run.stderr.contains(&format!("commit {bad} refused")));
+    assert!(
+        run.stderr
+            .contains(&format!("no verdict on commit {broken}"))
+    );
+}
+
+#[test]
+fn a_commit_message_in_another_encoding_reaches_commitlint_as_utf_8() {
+    let (repo, base) = repo_with_base("range-latin1");
+    let file = repo.root.join("message.txt");
+    fs::write(&file, b"feat: a\xe9b\n").unwrap();
+    repo.git(&[
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "--allow-empty",
+        "-q",
+        "-F",
+        "message.txt",
+    ]);
+    let run = repo.range(&format!("{base}..HEAD"));
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert_eq!(repo.seen("seen.messages"), "---\nfeat: a\u{e9}b\n\n");
+}
+
+#[test]
+fn a_range_with_no_commit_to_check_exits_0_and_says_so() {
+    let (repo, _) = repo_with_base("range-empty");
+    let run = repo.range("HEAD..HEAD");
+    assert_eq!(run.code, ACCEPTED, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no commit to check in HEAD..HEAD"),
+        "{}",
+        run.stderr
+    );
+    assert!(!repo.ran());
+}
+
+#[test]
+fn a_range_git_cannot_list_is_no_verdict() {
+    let (repo, _) = repo_with_base("range-unknown");
+    let run = repo.range("no-such-branch..HEAD");
+    assert_eq!(run.code, NO_RESULT, "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr.contains("no-such-branch..HEAD"),
+        "{}",
+        run.stderr
+    );
+    assert!(!repo.ran());
+}
+
+#[test]
+fn outside_a_repository_a_range_is_no_verdict() {
+    let repo = Repo::new("range-no-repo");
+    fs::remove_dir_all(repo.root.join(".git")).unwrap();
+    let run = repo.range("HEAD~1..HEAD");
+    assert_eq!(run.code, NO_RESULT, "{}", run.stderr);
+    assert!(!repo.ran());
+}
+
+#[test]
+fn a_range_is_a_pair_of_revisions_and_never_the_whole_history() {
+    let (repo, _) = repo_with_base("range-form");
+    repo.commit("feat: add lexer");
+    for form in ["HEAD", "", "--all", "..", "HEAD.."] {
+        let run = repo.range(form);
+        assert_eq!(run.code, NO_RESULT, "{form:?}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("usage: codebase commit-msg"),
+            "{form:?}"
+        );
+    }
+    assert!(!repo.ran());
+}
+
+#[test]
+fn a_range_and_a_file_together_are_a_usage_error() {
+    let (repo, base) = repo_with_base("range-and-file");
+    let file = repo.message(b"feat: x\n");
+    let args: Vec<OsString> = [
+        "--range".into(),
+        format!("{base}..HEAD").into(),
+        file.into_os_string(),
+    ]
+    .into();
+    let refs: Vec<&OsString> = args.iter().collect();
+    let run = Run::from(repo.command(&refs).output().unwrap());
+    assert_eq!(run.code, NO_RESULT, "{}", run.stderr);
+    let alone = Run::from(
+        repo.command(&[&OsString::from("--range")])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(alone.code, NO_RESULT);
+    assert!(!repo.ran());
+}
+
+#[test]
+fn a_range_with_no_commitlint_is_no_verdict_once_and_not_once_per_commit() {
+    let (repo, base) = repo_with_base("range-not-found");
+    repo.commit("feat: add lexer");
+    repo.commit("fix: handle eof");
+    fs::remove_dir_all(repo.root.join("node_modules")).unwrap();
+    let mut command = repo.command(&[
+        &OsString::from("--range"),
+        &OsString::from(format!("{base}..HEAD")),
+    ]);
+    command.env("PATH", repo.root.parent().unwrap().join("empty-path"));
+    let run = Run::from(command.output().unwrap());
+    assert_eq!(run.code, NO_RESULT, "{}", run.stderr);
+    assert_eq!(
+        run.stderr.matches("cannot be found").count(),
+        1,
+        "{}",
+        run.stderr
+    );
 }

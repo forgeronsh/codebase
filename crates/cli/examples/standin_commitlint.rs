@@ -8,12 +8,16 @@
 //!   `--config=`. That is what real commitlint 21.3.0 does: it then looks for the configuration of
 //!   the repository, and the file the test lets it find accepts every message. A run that
 //!   names Codebase's configuration never gives that output.
+//! - `stdout-for-<slug>` and `exit-for-<slug>`: what it prints and the exit code it gives instead
+//!   for the message whose first line, with every character that is not a letter or a digit
+//!   changed to `_`, is `<slug>`: a run over several commits whose verdicts differ.
 //! - `stderr`: what it prints on stderr, when there is a file.
 //! - `mode`: `hang` (never ends), `flood` (prints without end) or `noise` (prints 1 MiB on
 //!   stderr before its output).
 //! - what it was given, written back for the test: `seen.args` (one argument per line),
 //!   `seen.cwd`, and the content of the files that `--config=`, `--format=` and `--edit=` name, as
-//!   `seen.config`, `seen.formatter` and `seen.message`.
+//!   `seen.config`, `seen.formatter` and `seen.message` (the last one), and every message it was
+//!   given, in order, each after a line `---`, as `seen.messages`.
 
 use std::fs;
 use std::io::{self, Write};
@@ -54,6 +58,24 @@ fn main() -> ExitCode {
             seen(name, &fs::read(path).unwrap_or_default());
         }
     }
+    let message = value("--edit=")
+        .and_then(|path| fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    if let Ok(mut log) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("seen.messages"))
+        && let Err(error) = writeln!(log, "---\n{message}")
+    {
+        eprintln!("stand-in: cannot write seen.messages: {error}");
+    }
+    let slug: String = message
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     let mode = fs::read_to_string(folder.join("mode")).unwrap_or_default();
     match mode.trim() {
         "hang" => loop {
@@ -82,11 +104,16 @@ fn main() -> ExitCode {
     if value("--config=").is_none() {
         return print(&folder.join("stdout-repo-config"), 0);
     }
-    let exit = fs::read_to_string(folder.join("exit"))
+    let (stdout, exit) = if folder.join(format!("stdout-for-{slug}")).exists() {
+        (format!("stdout-for-{slug}"), format!("exit-for-{slug}"))
+    } else {
+        ("stdout".to_owned(), "exit".to_owned())
+    };
+    let exit = fs::read_to_string(folder.join(exit))
         .ok()
         .and_then(|text| text.trim().parse::<u8>().ok())
         .unwrap_or(0);
-    print(&folder.join("stdout"), exit)
+    print(&folder.join(stdout), exit)
 }
 
 fn print(path: &Path, exit: u8) -> ExitCode {
