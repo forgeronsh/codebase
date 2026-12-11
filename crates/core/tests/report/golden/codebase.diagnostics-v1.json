@@ -120,6 +120,9 @@
   "failed[].reason": [
     "string"
   ],
+  "fix_passes": [
+    "integer"
+  ],
   "next": [
     "array"
   ],
