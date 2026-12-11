@@ -64,7 +64,7 @@ provider = "oxlint"
 executable = "oxlint"
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check", "position", "rule"]
 check = ["--format=json"]
 "#;
@@ -74,7 +74,7 @@ provider = "oxfmt"
 executable = "oxfmt"
 
 [intentions.format]
-output = "lines"
+output = "codebase-lines"
 capabilities = ["check", "fix"]
 check = ["--check"]
 fix = ["--write"]

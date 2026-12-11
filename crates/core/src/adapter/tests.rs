@@ -6,7 +6,7 @@ provider = "oxlint"
 executable = "oxlint"
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check", "fix", "files", "position", "rule"]
 check = ["--format=json"]
 fix = ["--fix"]
@@ -46,9 +46,9 @@ fn parses_a_valid_adapter() {
     assert_eq!(adapter.intentions().collect::<Vec<_>>(), ["lint"]);
 
     let lint = adapter.intention("lint").unwrap();
-    assert_eq!(lint.output(), OutputFormat::Json);
+    assert_eq!(lint.output(), OutputFormat::CodebaseJson);
     let granted = adapter.require("lint", &[]).unwrap();
-    assert_eq!(granted.output(), OutputFormat::Json);
+    assert_eq!(granted.output(), OutputFormat::CodebaseJson);
     assert_eq!(
         granted.check_args(),
         Some(&["--format=json".to_owned()][..])
@@ -74,13 +74,13 @@ provider = "biome"
 executable = "biome"
 
 [intentions.format]
-output = "json"
+output = "codebase-json"
 capabilities = ["check", "fix"]
 check = ["format", "--reporter=json"]
 fix = ["format", "--write"]
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check"]
 check = ["lint", "--reporter=json"]
 "#,
@@ -117,9 +117,50 @@ fn refuses_an_unknown_capability() {
 
 #[test]
 fn refuses_an_unknown_output_format() {
-    let message = parse_err(&OXLINT.replace("output = \"json\"", "output = \"xml\""));
+    let message = parse_err(&OXLINT.replace("output = \"codebase-json\"", "output = \"xml\""));
     assert!(message.contains("xml"), "{message}");
     assert!(message.contains("intentions.lint.output"), "{message}");
+}
+
+#[test]
+fn every_dialect_is_accepted_by_its_name() {
+    for (name, format) in [
+        ("codebase-json", OutputFormat::CodebaseJson),
+        ("codebase-lines", OutputFormat::CodebaseLines),
+        ("sarif", OutputFormat::Sarif),
+        ("cargo-json", OutputFormat::CargoJson),
+    ] {
+        let source = OXLINT.replace(
+            "output = \"codebase-json\"",
+            &format!("output = \"{name}\""),
+        );
+        let adapter = Adapter::parse(&source).unwrap();
+        assert_eq!(
+            adapter.intention("lint").unwrap().output(),
+            format,
+            "{name}"
+        );
+        assert_eq!(format.as_str(), name);
+    }
+    assert_eq!(OutputFormat::ALL.len(), 4);
+}
+
+#[test]
+fn the_bare_names_of_a_syntax_are_refused_and_the_message_names_the_dialects() {
+    for bare in ["json", "lines"] {
+        let message = parse_err(&OXLINT.replace(
+            "output = \"codebase-json\"",
+            &format!("output = \"{bare}\""),
+        ));
+        assert!(message.contains("intentions.lint.output"), "{message}");
+        assert!(message.contains(&format!("`{bare}`")), "{message}");
+        for dialect in OutputFormat::ALL {
+            assert!(
+                message.contains(&format!("`{}`", dialect.as_str())),
+                "{bare}: the message does not name {dialect}: {message}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -269,7 +310,7 @@ fn a_syntax_error_is_an_adapter_error() {
 fn a_field_path_quotes_an_intention_name_that_is_not_a_bare_key() {
     let source = OXLINT
         .replace("[intentions.lint]", "[intentions.\"lint.x\"]")
-        .replace("output = \"json\"", "output = \"xml\"");
+        .replace("output = \"codebase-json\"", "output = \"xml\"");
     let error = Adapter::parse(&source).unwrap_err();
     assert!(
         matches!(&error, AdapterError::Invalid { field, .. } if field == "intentions.\"lint.x\".output"),
@@ -287,7 +328,7 @@ fn a_field_path_quotes_an_intention_name_that_is_not_a_bare_key() {
 fn a_field_path_escapes_what_a_quoted_key_escapes() {
     let source = OXLINT
         .replace("[intentions.lint]", "[intentions.'say \"hi\"\\now']")
-        .replace("output = \"json\"", "output = \"xml\"");
+        .replace("output = \"codebase-json\"", "output = \"xml\"");
     let message = parse_err(&source);
     assert!(
         message.contains(r#"intentions."say \"hi\"\\now".output"#),
@@ -299,7 +340,7 @@ fn a_field_path_escapes_what_a_quoted_key_escapes() {
 fn a_bare_intention_name_stays_unquoted() {
     let source = OXLINT
         .replace("[intentions.lint]", "[intentions.lint-fast_2]")
-        .replace("output = \"json\"", "output = \"xml\"");
+        .replace("output = \"codebase-json\"", "output = \"xml\"");
     let message = parse_err(&source);
     assert!(
         message.contains("intentions.lint-fast_2.output"),
@@ -353,7 +394,7 @@ fn intentions_that_are_not_a_table_are_named_with_their_expected_shape() {
 fn a_wrongly_shaped_field_shows_no_rust_name() {
     for source in [
         OXLINT.replace("capabilities = [", "capabilities = 3 #["),
-        OXLINT.replace("output = \"json\"", "output = 3"),
+        OXLINT.replace("output = \"codebase-json\"", "output = 3"),
         OXLINT.replace("check = [\"--format=json\"]", "check = \"--format=json\""),
         OXLINT.replace("name = \"oxlint\"", "name = []"),
     ] {
@@ -428,13 +469,13 @@ provider = "biome"
 executable = "biome"
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check"]
 check = ["--reporter=json"]
 languages = ["typescript", "javascript", "json"]
 
 [intentions.format]
-output = "lines"
+output = "codebase-lines"
 capabilities = ["check"]
 check = ["--check"]
 languages = ["typescript"]
@@ -524,7 +565,7 @@ provider = "oxlint"
 executable = "oxlint"
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check", "files"]
 scope = "files"
 check = ["--format=json", "--", "{files}"]

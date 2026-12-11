@@ -610,7 +610,7 @@ mod tests {
     fn files_adapter() -> Adapter {
         Adapter::parse(&format!(
             "name = \"ts-files\"\nprovider = \"standin-files\"\nexecutable = '{}'\n\n\
-             [intentions.lint]\noutput = \"lines\"\n\
+             [intentions.lint]\noutput = \"codebase-lines\"\n\
              capabilities = [\"check\", \"files\", \"position\", \"rule\"]\n\
              scope = \"files\"\ncheck = [\"--check\", \"--files\", \"--\", \"{{files}}\"]\n\
              languages = [\"typescript\"]\n",

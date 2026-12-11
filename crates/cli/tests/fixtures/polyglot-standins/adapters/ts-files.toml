@@ -5,7 +5,7 @@ provider = "standin-files"
 executable = "standin_scoped"
 
 [intentions.lint]
-output = "lines"
+output = "codebase-lines"
 capabilities = ["check", "files", "position", "rule"]
 scope = "files"
 check = ["--check", "--files", "--", "{files}"]

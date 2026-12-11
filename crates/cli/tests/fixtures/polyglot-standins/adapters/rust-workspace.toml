@@ -5,7 +5,7 @@ provider = "standin-workspace"
 executable = "standin_scoped"
 
 [intentions.lint]
-output = "lines"
+output = "codebase-lines"
 capabilities = ["check", "position", "rule"]
 check = ["--check", "--workspace"]
 languages = ["rust"]

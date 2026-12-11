@@ -14,7 +14,7 @@ fn adapter(name: &str, languages: &[&str]) -> (String, Adapter) {
         .join(", ");
     let source = format!(
         "name = \"{name}\"\nprovider = \"{name}\"\nexecutable = \"{name}\"\n\n\
-         [intentions.lint]\noutput = \"json\"\ncapabilities = [\"check\"]\n\
+         [intentions.lint]\noutput = \"codebase-json\"\ncapabilities = [\"check\"]\n\
          check = [\"--check\"]\nlanguages = [{languages}]\n"
     );
     (name.to_owned(), Adapter::parse(&source).unwrap())

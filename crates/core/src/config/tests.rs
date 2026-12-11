@@ -19,7 +19,7 @@ provider = "oxlint"
 executable = "oxlint"
 
 [intentions.lint]
-output = "json"
+output = "codebase-json"
 capabilities = ["check", "position", "rule"]
 check = ["--format=json"]
 "#;
@@ -30,7 +30,7 @@ provider = "oxfmt"
 executable = "oxfmt"
 
 [intentions.format]
-output = "lines"
+output = "codebase-lines"
 capabilities = ["check", "fix"]
 check = ["--check"]
 fix = ["--write"]
@@ -325,7 +325,7 @@ json = "biome"
 fn language_adapter(name: &str, intention: &str, languages: &str) -> String {
     format!(
         "name = \"{name}\"\nprovider = \"{name}\"\nexecutable = \"{name}\"\n\n\
-         [intentions.{intention}]\noutput = \"json\"\ncapabilities = [\"check\"]\n\
+         [intentions.{intention}]\noutput = \"codebase-json\"\ncapabilities = [\"check\"]\n\
          check = [\"--check\"]\nlanguages = [{languages}]\n"
     )
 }
