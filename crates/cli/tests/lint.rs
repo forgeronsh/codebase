@@ -260,6 +260,44 @@ fn the_result_is_what_the_provider_found() {
     );
 }
 
+/// A path under the root that is a link to a file outside it: the provider follows the link and
+/// reports a finding, but the file is not read for an excerpt.
+#[cfg(unix)]
+#[test]
+fn a_link_leaving_the_root_gets_no_excerpt() {
+    for provider in PROVIDERS {
+        let repo = Repo::new("link", "findings", provider);
+        let outside = repo.root.with_extension("outside.txt");
+        fs::write(
+            &outside,
+            "let secret = 1;\n// FIXME outside-the-root-secret\n",
+        )
+        .unwrap();
+        let app = repo.root.join("src/app.txt");
+        fs::remove_file(&app).unwrap();
+        std::os::unix::fs::symlink(&outside, &app).unwrap();
+        let view = repo.lint(&[]);
+        assert_eq!(view.code, Some(1), "{provider}: {view:?}");
+        assert!(view.stdout.contains("src/app.txt"), "{provider}: {view:?}");
+        assert!(
+            !view.stdout.contains("outside-the-root-secret"),
+            "{provider}: {view:?}"
+        );
+        assert!(
+            view.stdout.contains("excerpt refused"),
+            "{provider}: {view:?}"
+        );
+        // A link that stays under the root is read like any file.
+        fs::remove_file(&app).unwrap();
+        std::os::unix::fs::symlink("util.txt", &app).unwrap();
+        let inside = repo.lint(&[]);
+        assert!(
+            !inside.stdout.contains("excerpt refused"),
+            "{provider}: {inside:?}"
+        );
+    }
+}
+
 #[test]
 fn exit_code_is_zero_when_clean_and_one_with_errors_for_both_providers() {
     for provider in PROVIDERS {

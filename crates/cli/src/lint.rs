@@ -394,7 +394,8 @@ fn check(
     })
 }
 
-/// The result with the text of the files its findings point to.
+/// The result with the text of the files its findings point to. A path that resolves outside the
+/// root (a link) is not read: the report notes the refusal instead.
 fn with_sources(mut report: Report, root: &Path) -> Report {
     let paths: BTreeSet<String> = report
         .diagnostics
@@ -402,12 +403,22 @@ fn with_sources(mut report: Report, root: &Path) -> Report {
         .filter_map(|diagnostic| diagnostic.location.as_ref())
         .map(|location| location.path.clone())
         .collect();
+    let canonical_root = std::fs::canonicalize(root).ok();
     for path in paths {
         // The paths were checked, whoever gave them (`output::read` or `hook::read_after`
-        // refuse any that is absolute or has a `..` segment, whatever the format), so the path
-        // names a file under the root (a symbolic link aside); a file that cannot be read is
-        // shown without its excerpt.
-        if let Ok(text) = std::fs::read_to_string(root.join(&path)) {
+        // refuse any that is absolute or has a `..` segment, whatever the format), but a link
+        // under the root can still point out of it, so the file is read through its resolved
+        // path, which must be under the root. A file that cannot be read is shown without its
+        // excerpt.
+        let Ok(resolved) = std::fs::canonicalize(root.join(&path)) else {
+            continue;
+        };
+        if !canonical_root
+            .as_ref()
+            .is_some_and(|root| resolved.starts_with(root))
+        {
+            report = report.refused_source(path);
+        } else if let Ok(text) = std::fs::read_to_string(&resolved) {
             report = report.source(path, text);
         }
     }
