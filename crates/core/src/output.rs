@@ -40,7 +40,7 @@
 //!
 //! - `gitleaks-json`: gitleaks' JSON report (`--report-format=json`), one array with a record per
 //!   leak, `[]` when there is none. A leak is read by its `RuleID`, its `File` and its
-//!   `StartLine`, and nothing else: the fields that hold the secret's value (`Secret`, `Match`)
+//!   `StartLine`, and nothing else (a `RuleID` is a rule's name, lower-case words joined by `-`, and a `File` a path under the root): the fields that hold the secret's value (`Secret`, `Match`)
 //!   and any other field that may copy it are not deserialised, so that what is returned cannot
 //!   hold the value whatever the scanner prints, and no refusal repeats a byte of the report. A
 //!   leak is a finding of severity error with a sentence of Codebase's own, placed by its line
@@ -514,7 +514,20 @@ struct GitleaksLeak {
 }
 
 /// The longest rule id read: a rule's name, not a text.
-const RULE_ID_BYTES: usize = 100;
+const RULE_ID_BYTES: usize = 64;
+
+/// Whether `id` has the shape of the name of one of gitleaks' rules: lower-case words of letters
+/// and digits joined by `-` (`github-pat`, `aws-access-token`). A field that is printed in a
+/// sentence of Codebase's must not be able to carry anything else, such as a value.
+fn is_rule_name(id: &str) -> bool {
+    id.len() <= RULE_ID_BYTES
+        && id.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
 
 fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
     // A refusal says where in the report and what kind of fault, never what the report holds: a
@@ -540,14 +553,9 @@ fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
         if leak.rule_id.trim().is_empty() {
             return Err(at("the `RuleID` is blank"));
         }
-        if leak.rule_id.len() > RULE_ID_BYTES
-            || !leak
-                .rule_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
-        {
+        if !is_rule_name(&leak.rule_id) {
             return Err(at(
-                "the `RuleID` is not a rule's name (letters, digits and `-_.:/`, at most 100)",
+                "the `RuleID` is not a rule's name (lower-case words joined by `-`, at most 64 characters)",
             ));
         }
         // The reason of `check_path` repeats the path, and the path is the scanner's.

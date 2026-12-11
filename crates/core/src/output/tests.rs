@@ -1093,9 +1093,37 @@ fn a_leak_without_its_rule_file_or_line_is_refused() {
         r#"[{"RuleID": "r", "File": "a.txt", "StartLine": 0}]"#,
         r#"[{"RuleID": "r", "File": "a.txt", "StartLine": -1}]"#,
         r#"[{"RuleID": "  ", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "Upper-Case", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "under_score", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "-leading", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "double--dash", "File": "a.txt", "StartLine": 1}]"#,
+        r#"[{"RuleID": "has space", "File": "a.txt", "StartLine": 1}]"#,
         r#"[{"RuleID": "r", "File": "", "StartLine": 1}]"#,
     ] {
         leaks_malformed(report);
+    }
+}
+
+#[test]
+fn a_rule_id_longer_than_a_rule_name_is_refused_and_every_rule_of_the_capture_is_read() {
+    let long = "a".repeat(65);
+    leaks_malformed(&format!(
+        r#"[{{"RuleID": "{long}", "File": "a.txt", "StartLine": 1}}]"#
+    ));
+    let longest = "a".repeat(64);
+    let report = format!(r#"[{{"RuleID": "{longest}", "File": "a.txt", "StartLine": 1}}]"#);
+    assert_eq!(leaks_ok(Status::Exited(1), &report).diagnostics.len(), 1);
+    for id in [
+        "1password-service-account-token",
+        "aws-access-token",
+        "github-pat",
+    ] {
+        let report = format!(r#"[{{"RuleID": "{id}", "File": "a.txt", "StartLine": 1}}]"#);
+        assert_eq!(
+            leaks_ok(Status::Exited(1), &report).diagnostics.len(),
+            1,
+            "{id}"
+        );
     }
 }
 
