@@ -1,0 +1,22 @@
+Using rustfmt config file /tmp/cb75/repo2/rustfmt.toml for /tmp/cb75/repo2/a.rs
+Formatting /tmp/cb75/repo2/a.rs
+Diff in /tmp/cb75/repo2/a.rs:1:
+ #[path = "sub/m.rs"]⏎
+ mod m;⏎
+ ⏎
+-fn  a( ){ }⏎
++fn a() {}⏎
+ ⏎
+Formatting /tmp/cb75/repo2/sub/m.rs
+Spent 0.001 secs in the parsing phase, and 0.000 secs in the formatting phase
+Using rustfmt config file /tmp/cb75/repo2/sub/rustfmt.toml for /tmp/cb75/repo2/sub/m.rs
+Formatting /tmp/cb75/repo2/sub/m.rs
+Diff in /tmp/cb75/repo2/sub/m.rs:1:
+ pub fn m() {⏎
+-    let x = foo(aaaaaaaa, bbbbbbbb, cccccccc);⏎
++    let x = foo(⏎
++        aaaaaaaa, bbbbbbbb, cccccccc,⏎
++    );⏎
+ }⏎
+ ⏎
+Spent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase

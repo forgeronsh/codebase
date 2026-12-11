@@ -775,6 +775,64 @@ mod tests {
         assert!(!failed.command.contains("file01"), "{}", failed.command);
     }
 
+    /// A copy of a two-file crate under the target folder of the clone, so that rustup finds the
+    /// clone's `rust-toolchain.toml`: `src/a.rs` is formatted and declares `src/c.rs`, which is
+    /// not.
+    fn module_crate(name: &str) -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        let root = exe
+            .ancestors()
+            .nth(3)
+            .unwrap()
+            .join("tmp")
+            .join("lint-batches")
+            .join(name);
+        if root.exists() {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("rustfmt.toml"), "edition = \"2024\"\n").unwrap();
+        std::fs::write(root.join("src/a.rs"), "mod c;\n").unwrap();
+        std::fs::write(root.join("src/c.rs"), "pub fn  c( ){ }\n").unwrap();
+        root
+    }
+
+    fn rustfmt_adapter() -> Adapter {
+        Adapter::parse(
+            "name = \"rustfmt\"\nprovider = \"rustfmt\"\nexecutable = \"rustfmt\"\n\n\
+             [intentions.format]\noutput = \"rustfmt-diff\"\n\
+             capabilities = [\"check\", \"files\", \"position\"]\nscope = \"files\"\n\
+             check = [\"--check\", \"-v\", \"--color\", \"never\", \"--\", \"{files}\"]\n\
+             languages = [\"rust\"]\n",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_printed_in_two_batches_is_one_finding() {
+        // The first batch holds `a.rs`, and rustfmt prints its module `c.rs`; the second holds
+        // `c.rs`, which it prints as a file of its own: the same file twice.
+        let root = module_crate("module-in-two-batches");
+        let adapter = rustfmt_adapter();
+        let files = vec!["src/a.rs".to_owned(), "src/c.rs".to_owned()];
+        let granted = adapter.require("format", &[Capability::Check]).unwrap();
+        let fixed =
+            batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
+        let budget = fixed + batches::fixed_cost("", &files[..1]);
+        let provided = check(&root, &adapter, "format", &files, Limits::default(), budget)
+            .unwrap_or_else(|_| panic!("rustfmt failed"));
+        assert_eq!(provided.batched, vec![("rustfmt".to_owned(), 2)]);
+        assert_eq!(found(&provided), vec!["src/c.rs".to_owned()]);
+        let report = provided.into_report();
+        assert_eq!(report.summary().errors, 1);
+        let ids: BTreeSet<String> = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| format!("{:?}", diagnostic.location))
+            .collect();
+        assert_eq!(ids.len(), 1);
+    }
+
     #[test]
     fn a_long_command_line_is_cut_and_counted() {
         let args: Vec<String> = (0..20_000).map(|n| format!("src/file{n}.rs")).collect();

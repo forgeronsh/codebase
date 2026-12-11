@@ -17,6 +17,8 @@ const TWO_FILES: &str = include_str!("../../tests/fixtures/rustfmt-diff/two-file
 const CLEAN: &str = include_str!("../../tests/fixtures/rustfmt-diff/clean.txt");
 const SYNTAX_ERROR: &str =
     include_str!("../../tests/fixtures/rustfmt-diff/skipped-syntax-error.txt");
+const OTHER_CONFIG: &str =
+    include_str!("../../tests/fixtures/rustfmt-diff/module-other-config.txt");
 const LEAVES_ROOT: &str = include_str!("../../tests/fixtures/rustfmt-diff/leaves-root.txt");
 
 fn files(names: &[&str]) -> Vec<String> {
@@ -154,44 +156,58 @@ fn a_file_with_two_hunks_is_placed_on_the_first() {
 }
 
 #[test]
-fn an_output_cut_anywhere_never_gives_fewer_findings() {
+fn an_output_cut_anywhere_is_refused() {
+    // A prefix at the end of a group is the dangerous one: it is whole in its own lines, and a
+    // file whose group never came would be read as formatted. So every proper prefix is refused,
+    // at a line boundary, at a group boundary and inside a line.
     let asked = three();
-    let whole = try_read(Status::Exited(1), TWO_FILES, ROOT, &asked).unwrap();
-    // Cut at a line boundary: a prefix is refused, or it holds every file that was asked for
-    // and ends where a file's group ends, and then it says what the whole says.
-    let lines: Vec<&str> = TWO_FILES.split_inclusive('\n').collect();
-    let mut refused = 0;
-    for count in 0..lines.len() {
-        let cut: String = lines[..count].concat();
-        match try_read(Status::Exited(1), &cut, ROOT, &asked) {
-            Ok(read) => assert_eq!(read, whole, "a cut after {count} lines:\n{cut}"),
-            Err(_) => refused += 1,
-        }
-    }
-    // Most cuts are refused: the one that is not is the end of the first group, which already
-    // names and diffs every file asked for.
-    assert!(refused >= lines.len() - 2, "{refused} of {}", lines.len());
-    // Cut in the middle of a line: never read.
-    for end in 1..TWO_FILES.len() {
-        if !TWO_FILES.is_char_boundary(end) || TWO_FILES[..end].ends_with('\n') {
-            continue;
-        }
+    assert!(try_read(Status::Exited(1), TWO_FILES, ROOT, &asked).is_ok());
+    for (end, _) in TWO_FILES.char_indices().skip(1) {
         assert!(
             try_read(Status::Exited(1), &TWO_FILES[..end], ROOT, &asked).is_err(),
-            "a cut at byte {end} was read as a result"
+            "a cut at byte {end} was read as a result:\n{}",
+            &TWO_FILES[..end]
         );
     }
 }
 
 #[test]
-fn an_output_cut_before_a_file_asked_for_is_named_is_refused() {
-    // Only `lib.rs` is asked for here, and `unformatted.rs` is its child: a run cut right after
-    // the first closing line is whole for this request, and the same run asked for a file whose
-    // group never came is not.
-    let lines: Vec<&str> = TWO_FILES.split_inclusive('\n').collect();
-    let first_group: String = lines[..21].concat();
-    let asked = files(&["src/lib.rs", "src/other.rs"]);
-    assert!(try_read(Status::Exited(1), &first_group, ROOT, &asked).is_err());
+fn a_file_whose_group_never_came_is_not_read_as_formatted_though_a_module_named_it() {
+    // Captured: `a.rs` declares `sub/m.rs` as a module, which rustfmt formats in the group of
+    // `a.rs` under the root's configuration (no diff) and again, in its own group, under the
+    // configuration of its folder (a diff). Cut after the first group, `sub/m.rs` has been named
+    // and shows no diff, but its own group, which holds the diff, is missing.
+    let asked = files(&["a.rs", "sub/m.rs"]);
+    let root = "/tmp/cb75/repo2";
+    let whole = try_read(Status::Exited(1), OTHER_CONFIG, root, &asked).unwrap();
+    let paths: Vec<&str> = whole
+        .diagnostics
+        .iter()
+        .map(|finding| finding.location.as_ref().unwrap().path.as_str())
+        .collect();
+    assert_eq!(paths, ["a.rs", "sub/m.rs"]);
+    let first_group_end = OTHER_CONFIG.find("Spent").unwrap();
+    let first_group_end = first_group_end + OTHER_CONFIG[first_group_end..].find('\n').unwrap() + 1;
+    let cut = &OTHER_CONFIG[..first_group_end];
+    let message = reason(try_read(Status::Exited(1), cut, root, &asked).unwrap_err());
+    assert!(message.contains("2"), "{message}");
+}
+
+#[test]
+fn every_cut_of_a_run_with_several_groups_is_refused() {
+    let asked = files(&["a.rs", "sub/m.rs"]);
+    for (end, _) in OTHER_CONFIG.char_indices().skip(1) {
+        assert!(
+            try_read(
+                Status::Exited(1),
+                &OTHER_CONFIG[..end],
+                "/tmp/cb75/repo2",
+                &asked
+            )
+            .is_err(),
+            "a cut at byte {end} was read as a result"
+        );
+    }
 }
 
 #[test]
