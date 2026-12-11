@@ -279,7 +279,12 @@ fn a_file_that_asks_rustfmt_to_skip_it_does_not_spoil_the_result_of_the_others()
         .collect();
     assert_eq!(paths, ["src/other.rs"]);
     // Alone, it is a clean result.
-    let alone = SKIP_ATTRIBUTE.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
+    let alone = SKIP_ATTRIBUTE
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     let clean = try_read(Status::Exited(0), &alone, ROOT, &files(&["src/skipped.rs"])).unwrap();
     assert!(clean.diagnostics.is_empty());
 }
