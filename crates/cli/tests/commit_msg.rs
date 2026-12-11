@@ -341,6 +341,25 @@ fn commitlint_not_found_is_no_result_and_never_an_acceptance() {
     assert!(run.stderr.contains("commitlint"), "{}", run.stderr);
 }
 
+#[test]
+fn a_commitlint_installed_above_the_repository_is_not_the_repositorys() {
+    // A checkout that holds this repository, and ran `npm ci`: its commitlint is not found.
+    let repo = Repo::new("above");
+    repo.replays("valid");
+    fs::remove_dir_all(repo.root.join("node_modules")).unwrap();
+    let above = repo.root.parent().unwrap().join("node_modules/.bin");
+    fs::create_dir_all(&above).unwrap();
+    fs::copy(standin(), above.join(commitlint())).unwrap();
+    let empty = repo.root.parent().unwrap().join("empty-path");
+    fs::create_dir_all(&empty).unwrap();
+    let file = repo.message(b"feat: add parser\n");
+    let mut command = repo.command(&[&file.as_os_str().to_owned()]);
+    command.env("PATH", &empty);
+    let run = Run::from(command.output().unwrap());
+    assert_no_result(&run, "cannot be found");
+    assert!(!repo.ran(), "the commitlint above the repository ran");
+}
+
 #[cfg(unix)]
 #[test]
 fn commitlint_that_cannot_be_started_is_no_result() {
