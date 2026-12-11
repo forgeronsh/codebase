@@ -193,3 +193,119 @@ fn a_type_error_gives_exit_2_and_no_clean_result() {
         "{run:?}"
     );
 }
+
+/// Declares, in the fixture's adapter, the command that prints the provider's version (the
+/// arguments given to its executable), or none.
+fn declare_version(root: &Path, version: Option<&[&str]>) {
+    let path = root.join(".codebase/adapters/clippy.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.starts_with("version ="))
+        .map(str::to_owned)
+        .collect();
+    if let Some(args) = version {
+        let quoted: Vec<String> = args.iter().map(|arg| format!("\"{arg}\"")).collect();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("executable ="))
+            .unwrap();
+        lines.insert(at + 1, format!("version = [{}]", quoted.join(", ")));
+    }
+    fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+/// The central rule of the finding whose native rule is `rule`.
+fn central_of(document: &Value, rule: &str) -> Value {
+    document["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["rule"] == rule)
+        .unwrap_or_else(|| panic!("no {rule}: {document}"))["central_rule"]
+        .clone()
+}
+
+#[test]
+fn the_unused_variable_has_the_central_rule_no_unused_vars_beside_its_native_id() {
+    let root = repo("central");
+    declare_version(&root, Some(&["clippy", "--version"]));
+    let run = lint(&root);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = document(&run);
+    let unused = document["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["rule"] == "unused_variables")
+        .unwrap();
+    assert_eq!(unused["central_rule"], "no-unused-vars", "{run:?}");
+    assert_eq!(unused["rule"], "unused_variables");
+    assert_eq!(document["rule_map"]["not_covered"], serde_json::json!([]));
+}
+
+#[test]
+fn a_native_rule_the_map_does_not_know_has_no_central_name_and_the_document_says_so() {
+    let root = repo("unknown-rule");
+    declare_version(&root, Some(&["clippy", "--version"]));
+    let document = document(&lint(&root));
+    assert_eq!(
+        central_of(&document, "clippy::bool_comparison"),
+        Value::Null
+    );
+    assert_eq!(central_of(&document, "clippy::ptr_arg"), Value::Null);
+    assert_eq!(
+        document["rule_map"]["unknown_rules"],
+        serde_json::json!([
+            {"provider": "clippy", "rule": "clippy::bool_comparison"},
+            {"provider": "clippy", "rule": "clippy::ptr_arg"},
+        ])
+    );
+}
+
+#[test]
+fn a_tool_version_the_map_does_not_cover_gives_no_central_names_and_the_document_says_so() {
+    let root = repo("version-not-covered");
+    // `cargo --version` prints cargo's own version, which is not one the map was written for.
+    declare_version(&root, Some(&["--version"]));
+    let run = lint(&root);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = document(&run);
+    for finding in document["diagnostics"].as_array().unwrap() {
+        assert_eq!(finding["central_rule"], Value::Null, "{finding}");
+    }
+    let not_covered = document["rule_map"]["not_covered"].as_array().unwrap();
+    assert_eq!(not_covered.len(), 1, "{run:?}");
+    assert_eq!(not_covered[0]["provider"], "clippy");
+    assert_eq!(not_covered[0]["reason"], "version_not_covered");
+    let version = not_covered[0]["tool_version"].as_str().unwrap();
+    assert!(version.starts_with("1."), "{version}");
+    // Nothing is said of unknown rules when the whole tool is not covered.
+    assert_eq!(document["rule_map"]["unknown_rules"], serde_json::json!([]));
+}
+
+#[test]
+fn an_adapter_that_declares_no_version_command_gives_no_central_names_and_says_so() {
+    let root = repo("version-undeclared");
+    declare_version(&root, None);
+    let document = document(&lint(&root));
+    for finding in document["diagnostics"].as_array().unwrap() {
+        assert_eq!(finding["central_rule"], Value::Null, "{finding}");
+    }
+    let not_covered = document["rule_map"]["not_covered"].as_array().unwrap();
+    assert_eq!(not_covered.len(), 1, "{document}");
+    assert_eq!(not_covered[0]["reason"], "version_unknown");
+    assert_eq!(not_covered[0]["tool_version"], Value::Null);
+}
+
+#[test]
+fn a_version_command_that_fails_is_a_version_unknown_not_a_failed_lint() {
+    let root = repo("version-fails");
+    declare_version(&root, Some(&["no-such-subcommand-of-cargo"]));
+    let run = lint(&root);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = document(&run);
+    assert_eq!(document["failed"], serde_json::json!([]), "{run:?}");
+    let not_covered = document["rule_map"]["not_covered"].as_array().unwrap();
+    assert_eq!(not_covered[0]["reason"], "version_unknown", "{run:?}");
+}
