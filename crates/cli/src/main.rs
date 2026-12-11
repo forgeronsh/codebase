@@ -3,7 +3,7 @@
 //! their facets;
 //! `codebase lint` runs the lint provider; `codebase format --check` runs the format provider
 //! and reports the files it would change, and `codebase format --fix` formats them and checks
-//! again; `codebase [name]` greets.
+//! again, both on the files changed since a base with `--changed`; `codebase [name]` greets.
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
