@@ -449,20 +449,26 @@ fn check_once(
     })?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let status = output.code.map_or(Status::Killed, Status::Exited);
-    let findings = output::read(granted.output(), adapter.provider(), status, &output.stdout)
-        .map_err(|source| {
-            let reason = match source {
-                OutputError::Failed(_) => reason::EXIT_CODE,
-                OutputError::FindingsMissing
-                | OutputError::Empty
-                | OutputError::NotUtf8 { .. }
-                | OutputError::Malformed { .. } => reason::UNREADABLE,
-            };
-            failure(
-                reason,
-                format!("{source}{}", stderr_excerpt(&output.stderr)),
-            )
-        })?;
+    let findings = output::read(
+        granted.output(),
+        adapter.provider(),
+        status,
+        &output.stdout,
+        &output::Asked::default(),
+    )
+    .map_err(|source| {
+        let reason = match source {
+            OutputError::Failed(_) => reason::EXIT_CODE,
+            OutputError::FindingsMissing
+            | OutputError::Empty
+            | OutputError::NotUtf8 { .. }
+            | OutputError::Malformed { .. } => reason::UNREADABLE,
+        };
+        failure(
+            reason,
+            format!("{source}{}", stderr_excerpt(&output.stderr)),
+        )
+    })?;
     Ok(Provided {
         diagnostics: findings.diagnostics,
         files_checked: findings.files_checked,

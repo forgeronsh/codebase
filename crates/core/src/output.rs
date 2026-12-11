@@ -105,8 +105,20 @@ pub enum OutputError {
     },
 }
 
+/// What the provider was asked, which a dialect may need to judge what it printed: a tool that
+/// prints absolute paths (rustfmt) is read against the root, and a tool that names every file it
+/// handled is read against the files it was given.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asked<'a> {
+    /// The root of the repository, resolved (no link in it), as the provider sees it.
+    pub root: &'a str,
+    /// The files given to the provider, relative to the root with `/` separators; empty when
+    /// it was given none.
+    pub files: &'a [String],
+}
+
 /// Reads what a provider printed on stdout, in the dialect its adapter declares, given how it
-/// ended.
+/// ended and what it was asked.
 ///
 /// # Errors
 ///
@@ -116,6 +128,7 @@ pub fn read(
     provider: &str,
     status: Status,
     stdout: &[u8],
+    asked: &Asked<'_>,
 ) -> Result<Findings, OutputError> {
     match status {
         Status::Exited(0 | 1) => {}
@@ -137,6 +150,7 @@ pub fn read(
         OutputFormat::CodebaseLines => read_lines(provider, text).map_err(malformed)?,
         OutputFormat::Sarif => read_sarif(provider, text).map_err(malformed)?,
         OutputFormat::CargoJson => read_cargo(provider, text).map_err(malformed)?,
+        OutputFormat::RustfmtDiff => read_rustfmt(provider, text, asked).map_err(malformed)?,
     };
     if status == Status::Exited(1) && findings.diagnostics.is_empty() {
         return Err(OutputError::FindingsMissing);
@@ -490,6 +504,10 @@ fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnos
     ))
 }
 
+fn read_rustfmt(_provider: &str, _text: &str, _asked: &Asked<'_>) -> Result<Findings, String> {
+    Err("not implemented".to_owned())
+}
+
 /// A region that can exist: it does not end before it starts, and a finding's region is not
 /// empty (an edit's may be: it inserts).
 pub(crate) fn check_region(region: Region, may_be_empty: bool) -> Result<(), String> {
@@ -585,5 +603,7 @@ pub(crate) fn check_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod rustfmt_tests;
 #[cfg(test)]
 mod tests;

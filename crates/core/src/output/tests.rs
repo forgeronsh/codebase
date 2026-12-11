@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use super::{Findings, OutputError, Status, read};
+use super::{Asked, Findings, OutputError, Status, read};
 use crate::adapter::OutputFormat;
 use crate::diagnostics::{Diagnostic, Location, Region, Severity};
 
@@ -46,14 +46,20 @@ fn expected_findings() -> Vec<Diagnostic> {
 }
 
 fn ok(format: OutputFormat, status: Status, stdout: &str) -> Findings {
-    match read(format, PROVIDER, status, stdout.as_bytes()) {
+    match read(
+        format,
+        PROVIDER,
+        status,
+        stdout.as_bytes(),
+        &Asked::default(),
+    ) {
         Ok(findings) => findings,
         Err(error) => panic!("expected findings, got the error: {error}"),
     }
 }
 
 fn refused(format: OutputFormat, status: Status, stdout: &[u8]) -> OutputError {
-    match read(format, PROVIDER, status, stdout) {
+    match read(format, PROVIDER, status, stdout, &Asked::default()) {
         Ok(findings) => panic!(
             "expected a refusal of {:?}, read {findings:?}",
             String::from_utf8_lossy(stdout)
@@ -700,7 +706,14 @@ fn every_truncation_of_a_clippy_output_is_refused() {
         let cut = &CLIPPY[..end];
         for status in [Status::Exited(0), Status::Exited(1)] {
             assert!(
-                read(OutputFormat::CargoJson, PROVIDER, status, cut.as_bytes()).is_err(),
+                read(
+                    OutputFormat::CargoJson,
+                    PROVIDER,
+                    status,
+                    cut.as_bytes(),
+                    &Asked::default()
+                )
+                .is_err(),
                 "a cut at byte {end} was read"
             );
         }
@@ -747,7 +760,8 @@ fn cargo_records_out_of_the_grammar_are_refused() {
                 OutputFormat::CargoJson,
                 PROVIDER,
                 Status::Exited(1),
-                output.as_bytes()
+                output.as_bytes(),
+                &Asked::default()
             )
             .is_err()
         );

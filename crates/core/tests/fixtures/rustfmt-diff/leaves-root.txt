@@ -1,0 +1,8 @@
+Using rustfmt config file /tmp/cb75/repo/rustfmt.toml for /tmp/cb75/repo/src/leaves.rs
+Formatting /tmp/cb75/repo/src/../../other/outside.rs
+Diff in /tmp/cb75/repo/src/../../other/outside.rs:1:
+-fn  q(){}⏎
++fn q() {}⏎
+ ⏎
+Formatting /tmp/cb75/repo/src/leaves.rs
+Spent 0.000 secs in the parsing phase, and 0.000 secs in the formatting phase
