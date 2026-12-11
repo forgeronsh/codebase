@@ -40,7 +40,7 @@
 //!
 //! - `gitleaks-json`: gitleaks' JSON report (`--report-format=json`), one array with a record per
 //!   leak, `[]` when there is none. A leak is read by its `RuleID`, its `File` and its
-//!   `StartLine`, and nothing else (a `RuleID` is a rule's name, lower-case words joined by `-`, and a `File` a path under the root): the fields that hold the secret's value (`Secret`, `Match`)
+//!   `StartLine`, and, for a range or a history, its `Commit`, and nothing else (a `RuleID` is a rule's name, lower-case words joined by `-`, a `File` a path under the root, and a `Commit` empty for a staged file, else an object id: 40 or 64 digits of lower-case hex, which the sentence names): the fields that hold the secret's value (`Secret`, `Match`)
 //!   and any other field that may copy it are not deserialised, so that what is returned cannot
 //!   hold the value whatever the scanner prints, and no refusal repeats a byte of the report. A
 //!   leak is a finding of severity error with a sentence of Codebase's own, placed by its line
@@ -511,6 +511,9 @@ struct GitleaksLeak {
     file: String,
     #[serde(rename = "StartLine")]
     start_line: u32,
+    /// The commit of a leak found in a range or a history, empty for a staged file.
+    #[serde(rename = "Commit", default)]
+    commit: String,
 }
 
 /// The longest rule id read: a rule's name, not a text.
@@ -529,6 +532,15 @@ fn is_rule_name(id: &str) -> bool {
         })
 }
 
+/// Whether `id` is a git object id: 40 digits (SHA-1) or 64 (SHA-256) of lower-case hex. The
+/// commit is printed in a sentence of Codebase's, so it must not be able to carry anything else.
+fn is_object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
     // A refusal says where in the report and what kind of fault, never what the report holds: a
     // serde message repeats a value it did not expect, which could be the secret itself.
@@ -537,7 +549,8 @@ fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
             serde_json::error::Category::Io => "cannot be read",
             serde_json::error::Category::Syntax => "is not JSON",
             serde_json::error::Category::Data => {
-                "is not an array of leaks that each have a `RuleID`, a `File` and a `StartLine`"
+                "is not an array of leaks that each have a `RuleID`, a `File` and a `StartLine`, \
+                 and a `Commit` that is a text when it has one"
             }
             serde_json::error::Category::Eof => "ends too soon, so it may be cut short",
         };
@@ -566,14 +579,22 @@ fn read_gitleaks(provider: &str, text: &str) -> Result<Findings, String> {
         }
         let line = NonZeroU32::new(leak.start_line)
             .ok_or_else(|| at("the `StartLine` is 0: lines start at 1"))?;
-        diagnostics.push(
-            Diagnostic::new(
-                provider,
-                &leak.rule_id,
-                Severity::Error,
-                format!("a secret was found by the rule `{}`", leak.rule_id),
+        // Only a commit that is an object id is named: the field is the scanner's.
+        let message = if leak.commit.is_empty() {
+            format!("a secret was found by the rule `{}`", leak.rule_id)
+        } else if is_object_id(&leak.commit) {
+            format!(
+                "a secret was found by the rule `{}` in the commit `{}`",
+                leak.rule_id, leak.commit
             )
-            .at(Location::file(&leak.file).region(Region::line(line))),
+        } else {
+            return Err(at(
+                "the `Commit` is not a commit's id (40 or 64 digits of lower-case hex)",
+            ));
+        };
+        diagnostics.push(
+            Diagnostic::new(provider, &leak.rule_id, Severity::Error, message)
+                .at(Location::file(&leak.file).region(Region::line(line))),
         );
     }
     Ok(Findings {

@@ -1,37 +1,43 @@
-//! `codebase secrets --staged`: runs a secret scanner on the staged files, the content of the
-//! index and not the working tree, and shows each finding by rule, file and line.
+//! `codebase secrets`: runs a secret scanner on one scope and shows each finding by rule, file and
+//! line. The scopes are `--staged`, the content of the index and not the working tree;
+//! `--range <base>..<head>`, the commits that `head` has and `base` has not; and `--history`, every
+//! commit. A finding of a range or of the history also names its commit.
 //!
 //! The scanner and what it is told live in `codebase-secrets`; this module is the wiring: it
-//! lists the staged files with git, writes the configuration Codebase gives the scanner in a
-//! folder of its own that no repository chose, runs the scanner through the runner with the
-//! limits of a provider, reads its report with the core, and prints a result.
+//! lists the staged files, or resolves and lists the commits, with git, writes the configuration
+//! Codebase gives the scanner in a folder of its own that no repository chose, runs the scanner
+//! through the runner with the limits of a provider, reads its report with the core, and prints
+//! a result.
 //!
 //! No output of this command holds a secret's value or a hash of it, whatever the scanner prints:
 //! the core's reader of the report never reads the fields that hold it, a finding says a rule,
-//! a staged file and a line in a sentence of Codebase's own, the source of a finding is never
-//! shown, and what the scanner printed on stderr is never repeated, since a scanner that fails
-//! may print what it was reading.
+//! a file, a line and for a commit its id in a sentence of Codebase's own, the source of a
+//! finding is never shown, and what the scanner printed on stderr is never repeated, since a
+//! scanner that fails may print what it was reading.
 //!
 //! Exit codes: 0 when nothing was found, 1 when a secret was found, 2 when Codebase could not
 //! give the result: a usage error, a folder that is not a git repository, a scanner that cannot
 //! be found or started, does not end with 0 or 1, passes a limit or prints a report that cannot
-//! be read in full or names a file that is not staged. With no result, stdout is empty and the
-//! error is on stderr, even with `--json`.
+//! be read in full or names a file that is not staged, or a commit that is not in the scope; a
+//! revision that is not a commit; the history of a shallow clone, which is not the history. With
+//! no result, stdout is empty and the error is on stderr, even with `--json`.
 //!
 //! The index is the one git gives the process: inside a git hook, the environment names the
 //! index the commit will take, which is the one to scan.
 
+use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use codebase_core::config::{CONFIG_FILE, Config, FOLDER, Limits};
+use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::Report;
 use codebase_core::diagnostics::terminal::{self, ColorChoice, ColorEnv, Mode, Style};
 use codebase_core::output::{self, Status};
-use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, IGNORE_FILE, Scan};
+use codebase_secrets::{CONFIGURATION, CONFIGURATION_FILE, CommitId, IGNORE_FILE, Scan, Scope};
 
 use crate::runner::{self, RunError};
 
@@ -42,15 +48,34 @@ const NO_RESULT: u8 = 2;
 /// `repository.rs`): no pager, no fsmonitor hook.
 const GIT_NO_PROGRAM: [&str; 3] = ["--no-pager", "-c", "core.fsmonitor="];
 
+/// What is added to the name of a revision that is not a commit, in a shallow clone.
+const SHALLOW_HINT: &str = "; this clone is shallow, so the commit may only be missing from it: \
+                            fetch more history (`git fetch --unshallow`)";
+
+/// What a run is asked to scan: the scope as a person gave it, before its revisions are resolved.
+enum Request {
+    Staged,
+    Range { base: String, head: String },
+    History,
+}
+
 /// Why `codebase secrets` gives no result.
 #[derive(Debug, thiserror::Error)]
 enum SecretsError {
     #[error(
-        "{}: run `codebase secrets --staged` for the files staged for the next commit, or add \
-         `--json` for an agent",
+        "{}: run `codebase secrets --staged` for the files staged for the next commit, \
+         `codebase secrets --range <base>..<head>` for the commits of a range, or \
+         `codebase secrets --history` for every commit, and add `--json` for an agent",
         .0
     )]
     Usage(String),
+    #[error("`{revision}` is not a commit of this repository{}", if *.shallow { SHALLOW_HINT } else { "" })]
+    NotACommit { revision: String, shallow: bool },
+    #[error(
+        "the history of this clone is not complete (it is shallow), so a scan of it would miss \
+         secrets: fetch the rest with `git fetch --unshallow`"
+    )]
+    Shallow,
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error("the staged files cannot be listed with git: {0}")]
@@ -87,28 +112,55 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn secrets(args: &[String]) -> Result<u8, SecretsError> {
-    let json = parse(args)?;
+    let (request, json) = parse(args)?;
     let started = Instant::now();
     let start = std::env::current_dir().map_err(SecretsError::CurrentDir)?;
     let root = toplevel(&start)?;
-    let staged = staged_files(&root)?;
     let limits = limits(&root)?;
-    let diagnostics = if staged.is_empty() {
-        // Nothing to look at: the scanner is not run.
-        Vec::new()
-    } else {
-        scan(&root, &staged, limits)?
+    let mut files_checked = None;
+    let diagnostics = match request {
+        Request::Staged => {
+            let staged = staged_files(&root)?;
+            files_checked = Some(u32::try_from(staged.len()).unwrap_or(u32::MAX));
+            if staged.is_empty() {
+                // Nothing to look at: the scanner is not run.
+                Vec::new()
+            } else {
+                let found = run_scanner(&root, &Scope::Staged, limits)?;
+                codebase_secrets::normalise(found, &staged)
+                    .map_err(|mismatch| scanner_failure(&Scope::Staged, mismatch.to_string()))?
+            }
+        }
+        Request::Range { base, head } => {
+            let base = resolve(&root, &base)?;
+            let head = resolve(&root, &head)?;
+            let range = format!("{}..{}", base.as_str(), head.as_str());
+            commits_scan(
+                &root,
+                Scope::Range { base, head },
+                &["rev-list", &range],
+                limits,
+            )?
+        }
+        Request::History => {
+            if is_shallow(&root) {
+                return Err(SecretsError::Shallow);
+            }
+            commits_scan(&root, Scope::History, &["rev-list", "--all"], limits)?
+        }
     };
-    let report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
-        .files_checked(u32::try_from(staged.len()).unwrap_or(u32::MAX))
+    let mut report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
         .duration_ms(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    if let Some(files) = files_checked {
+        report = report.files_checked(files);
+    }
     let code = report.exit_code();
     if json {
         let document = to_json(&report).map_err(|error| SecretsError::Json(error.to_string()))?;
         println!("{document}");
     } else {
-        // No source is given to the result: the text of a staged file may hold the secret, and
-        // an excerpt would show it.
+        // No source is given to the result: the text of a file may hold the secret, and an
+        // excerpt would show it.
         let rendered = terminal::render(&report, Mode::Normal, style());
         let mut stdout = std::io::stdout().lock();
         // A closed stdout leaves the exit code as the result.
@@ -120,34 +172,75 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
     Ok(code)
 }
 
-/// The options: only the staged scope for now, and `--json`.
-fn parse(args: &[String]) -> Result<bool, SecretsError> {
+/// The options: one scope, `--staged`, `--range <base>..<head>` (or `--range=<base>..<head>`) or
+/// `--history`, and `--json`.
+fn parse(args: &[String]) -> Result<(Request, bool), SecretsError> {
     let mut json = false;
-    let mut staged = false;
-    for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
-            "--staged" => staged = true,
-            other => {
-                return Err(SecretsError::Usage(format!("unknown option `{other}`")));
+    let mut request: Option<Request> = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let scope = match arg.as_str() {
+            "--json" => {
+                json = true;
+                continue;
             }
+            "--staged" => Request::Staged,
+            "--history" => Request::History,
+            "--range" => {
+                let value = args.next().ok_or_else(|| {
+                    SecretsError::Usage("`--range` needs `<base>..<head>`".to_owned())
+                })?;
+                range(value)?
+            }
+            other => match other.strip_prefix("--range=") {
+                Some(value) => range(value)?,
+                None => {
+                    return Err(SecretsError::Usage(format!("unknown option `{other}`")));
+                }
+            },
+        };
+        if request.replace(scope).is_some() {
+            return Err(SecretsError::Usage(
+                "one scope only: `--staged`, `--range` or `--history`".to_owned(),
+            ));
         }
     }
-    if !staged {
-        return Err(SecretsError::Usage(
-            "no scope given: the staged files are the only scope so far".to_owned(),
-        ));
-    }
-    Ok(json)
+    let request = request.ok_or_else(|| {
+        SecretsError::Usage(
+            "no scope given: choose `--staged`, `--range <base>..<head>` or `--history`".to_owned(),
+        )
+    })?;
+    Ok((request, json))
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
-    let output = Command::new("git")
+/// The two revisions of `<base>..<head>`, as typed: neither is empty, and there are exactly two.
+fn range(text: &str) -> Result<Request, SecretsError> {
+    let invalid = || {
+        SecretsError::Usage(
+            "a range is `<base>..<head>`, two revisions with two dots between them".to_owned(),
+        )
+    };
+    let (base, head) = text.split_once("..").ok_or_else(invalid)?;
+    if base.is_empty() || head.is_empty() || head.starts_with('.') || head.contains("..") {
+        return Err(invalid());
+    }
+    Ok(Request::Range {
+        base: base.to_owned(),
+        head: head.to_owned(),
+    })
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, SecretsError> {
+    Command::new("git")
         .args(GIT_NO_PROGRAM)
         .args(args)
         .current_dir(root)
         .output()
-        .map_err(|error| SecretsError::Git(format!("git cannot be run: {error}")))?;
+        .map_err(|error| SecretsError::Git(format!("git cannot be run: {error}")))
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, SecretsError> {
+    let output = git_output(root, args)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(SecretsError::Git(
@@ -201,6 +294,60 @@ fn staged_files(root: &Path) -> Result<Vec<String>, SecretsError> {
     Ok(files)
 }
 
+/// Whether the repository is a shallow clone, which holds only part of its history.
+fn is_shallow(root: &Path) -> bool {
+    git(root, &["rev-parse", "--is-shallow-repository"])
+        .is_ok_and(|printed| printed.trim_ascii() == b"true")
+}
+
+/// The commit a revision names, by its full id. A revision that starts with `-` is an option to
+/// git, never a revision (no reference can start with one), so git is not asked.
+fn resolve(root: &Path, revision: &str) -> Result<CommitId, SecretsError> {
+    let not_a_commit = || SecretsError::NotACommit {
+        revision: revision.to_owned(),
+        shallow: is_shallow(root),
+    };
+    if revision.starts_with('-') {
+        return Err(not_a_commit());
+    }
+    let output = git_output(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{revision}^{{commit}}"),
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(not_a_commit());
+    }
+    let printed = String::from_utf8_lossy(&output.stdout);
+    CommitId::parse(printed.trim()).map_err(|_| not_a_commit())
+}
+
+/// Runs the scanner on a scope of commits and keeps what it found to the commits git lists for
+/// that scope (`list` is the `git rev-list` that does).
+fn commits_scan(
+    root: &Path,
+    scope: Scope,
+    list: &[&str],
+    limits: Limits,
+) -> Result<Vec<Diagnostic>, SecretsError> {
+    let printed = git(root, list)?;
+    let commits: HashSet<String> = String::from_utf8_lossy(&printed)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    if commits.is_empty() {
+        // Nothing to look at: the scanner is not run.
+        return Ok(Vec::new());
+    }
+    let found = run_scanner(root, &scope, limits)?;
+    codebase_secrets::normalise_commits(found, &commits)
+        .map_err(|outside| scanner_failure(&scope, outside.to_string()))
+}
+
 /// The limits of a provider: those of the repository's configuration when it has one, else the
 /// defaults. The scanner is not an adapter of the repository, so nothing else of `.codebase` is
 /// read.
@@ -219,21 +366,36 @@ fn limits(root: &Path) -> Result<Limits, SecretsError> {
     Ok(parsed.limits())
 }
 
-/// Runs the scanner on the staged files and reads what it found, kept to the staged files.
-fn scan(
+/// What the scanner is called in a message about a run of it, without the files it is given.
+fn command_name(scope: &Scope) -> String {
+    let scope = match scope {
+        Scope::Staged => "--staged",
+        Scope::Range { .. } => "--log-opts=<range>",
+        Scope::History => "--log-opts=--all",
+    };
+    format!("{} git {scope}", codebase_secrets::PROVIDER)
+}
+
+/// A scanner that gave no result for `scope`, with the reason.
+fn scanner_failure(scope: &Scope, message: String) -> SecretsError {
+    SecretsError::Scanner {
+        provider: codebase_secrets::PROVIDER.to_owned(),
+        command: command_name(scope),
+        message,
+    }
+}
+
+/// Runs the scanner on `scope` and reads what it found, as the core reads it. What it found is
+/// not yet checked against the scope.
+fn run_scanner(
     root: &Path,
-    staged: &[String],
+    scope: &Scope,
     limits: Limits,
-) -> Result<Vec<codebase_core::diagnostics::Diagnostic>, SecretsError> {
+) -> Result<Vec<Diagnostic>, SecretsError> {
     let folder = ConfigurationFolder::create()?;
     let source = git_directory(root)?;
-    let scan = Scan::new(&folder.file, &folder.ignore, &source)?;
-    let command_name = format!("{} git --staged", scan.executable());
-    let failure = |message: String| SecretsError::Scanner {
-        provider: scan.provider().to_owned(),
-        command: command_name.clone(),
-        message,
-    };
+    let scan = Scan::new(scope, &folder.file, &folder.ignore, &source)?;
+    let failure = |message: String| scanner_failure(scope, message);
     let mut provider = Command::new(scan.executable());
     provider.args(scan.args()).current_dir(root);
     let bounds = runner::Limits {
@@ -267,8 +429,7 @@ fn scan(
     // core's reader sees to it), and the scanner's stderr is not added.
     let findings = output::read(scan.output(), scan.provider(), status, &output.stdout)
         .map_err(|error| failure(error.to_string()))?;
-    codebase_secrets::normalise(findings.diagnostics, staged)
-        .map_err(|mismatch| failure(mismatch.to_string()))
+    Ok(findings.diagnostics)
 }
 
 /// The folder of one run where the configuration is written: new, private to the user, outside

@@ -223,7 +223,10 @@ fn a_commit_is_a_full_object_id_in_lower_case_hex_and_nothing_else() {
 #[test]
 fn the_staged_scope_reads_the_index_and_the_others_read_commits() {
     let staged = args_of(&Scope::Staged);
-    assert_eq!(staged.get(..2), Some(["git".to_owned(), "--staged".to_owned()].as_slice()));
+    assert_eq!(
+        staged.get(..2),
+        Some(["git".to_owned(), "--staged".to_owned()].as_slice())
+    );
     assert!(!staged.iter().any(|arg| arg.starts_with("--log-opts")));
 
     let range = args_of(&Scope::Range {
@@ -232,11 +235,21 @@ fn the_staged_scope_reads_the_index_and_the_others_read_commits() {
     });
     let wanted = format!("--log-opts={}..{}", "a".repeat(40), "b".repeat(40));
     assert_eq!(range.first().map(String::as_str), Some("git"));
-    assert_eq!(range.iter().filter(|arg| **arg == wanted).count(), 1, "{range:?}");
+    assert_eq!(
+        range.iter().filter(|arg| **arg == wanted).count(),
+        1,
+        "{range:?}"
+    );
     assert!(!range.iter().any(|arg| arg == "--staged"));
 
     let history = args_of(&Scope::History);
-    assert_eq!(history.iter().filter(|arg| *arg == "--log-opts=--all").count(), 1);
+    assert_eq!(
+        history
+            .iter()
+            .filter(|arg| *arg == "--log-opts=--all")
+            .count(),
+        1
+    );
     assert!(!history.iter().any(|arg| arg == "--staged"));
 }
 
@@ -278,7 +291,12 @@ fn whatever_the_scope_the_scanner_is_given_the_same_protections() {
             "{scope:?}"
         );
         // One log option at most, and none that a revision could add to.
-        assert!(args.iter().filter(|arg| arg.starts_with("--log-opts")).count() <= 1);
+        assert!(
+            args.iter()
+                .filter(|arg| arg.starts_with("--log-opts"))
+                .count()
+                <= 1
+        );
     }
 }
 
@@ -286,7 +304,9 @@ fn history_findings() -> Vec<Diagnostic> {
     // Read by the core from a report of gitleaks, so that the sentence this crate takes the
     // commit from is the one the core writes.
     let report = |commit: &str, file: &str| {
-        format!(r#"{{"RuleID": "github-pat", "File": "{file}", "StartLine": 1, "Commit": "{commit}"}}"#)
+        format!(
+            r#"{{"RuleID": "github-pat", "File": "{file}", "StartLine": 1, "Commit": "{commit}"}}"#
+        )
     };
     let text = format!(
         "[{}, {}, {}]",
@@ -310,7 +330,10 @@ fn the_commit_of_a_finding_is_read_back_from_the_sentence_the_core_wrote() {
     let commits: Vec<Option<&str>> = findings.iter().map(commit_of).collect();
     let a = "a".repeat(40);
     let b = "b".repeat(40);
-    assert_eq!(commits, [Some(a.as_str()), Some(b.as_str()), Some(b.as_str())]);
+    assert_eq!(
+        commits,
+        [Some(a.as_str()), Some(b.as_str()), Some(b.as_str())]
+    );
     // A staged finding has none.
     assert_eq!(commit_of(&leak("r", "a.txt", 1)), None);
 }
@@ -334,7 +357,10 @@ fn a_finding_of_a_commit_outside_the_scope_is_a_report_that_cannot_be_trusted() 
     // The message counts; it names no commit, no file and no rule.
     let text = error.to_string();
     assert!(text.contains("1 finding"), "{text}");
-    assert!(!text.contains(&"a".repeat(40)) && !text.contains("one.txt"), "{text}");
+    assert!(
+        !text.contains(&"a".repeat(40)) && !text.contains("one.txt"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -348,5 +374,9 @@ fn a_finding_with_no_commit_or_no_file_is_not_trusted_for_a_scope_of_commits() {
 
 #[test]
 fn a_scope_of_commits_with_nothing_in_it_has_no_findings() {
-    assert!(normalise_commits(Vec::new(), &HashSet::new()).unwrap().is_empty());
+    assert!(
+        normalise_commits(Vec::new(), &HashSet::new())
+            .unwrap()
+            .is_empty()
+    );
 }
