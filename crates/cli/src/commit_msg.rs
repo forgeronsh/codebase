@@ -181,11 +181,26 @@ fn limits(cwd: &Path) -> Result<Limits, String> {
         })
 }
 
+/// The file names commitlint has: npm installs it as a `.cmd` on Windows, and a program may also
+/// be an `.exe`. Windows does not look for the first on its own, so each is tried by name.
+#[cfg(windows)]
+const FILE_NAMES: [&str; 2] = ["commitlint.cmd", "commitlint.exe"];
+#[cfg(not(windows))]
+const FILE_NAMES: [&str; 1] = [EXECUTABLE];
+
 /// The commitlint of the repository, from `node_modules/.bin` of the current folder or the
-/// nearest folder above it that has one, as npm finds it; else `commitlint` on the `PATH`.
+/// nearest folder above it that has one, as npm finds it; else the first on the `PATH`; else the
+/// bare name, which the run then reports as not found.
 fn find_commitlint(cwd: &Path) -> PathBuf {
-    cwd.ancestors()
-        .map(|folder| folder.join("node_modules/.bin").join(EXECUTABLE))
+    let local = cwd
+        .ancestors()
+        .map(|folder| folder.join("node_modules").join(".bin"));
+    let on_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    local
+        .chain(on_path)
+        .flat_map(|folder| FILE_NAMES.map(|name| folder.join(name)))
         .find(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from(EXECUTABLE))
 }

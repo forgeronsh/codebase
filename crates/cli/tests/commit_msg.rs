@@ -46,6 +46,11 @@ fn standin() -> PathBuf {
     path
 }
 
+/// The file name of commitlint (and of its stand-in) in `node_modules/.bin` or on the `PATH`.
+fn commitlint() -> String {
+    format!("commitlint{}", std::env::consts::EXE_SUFFIX)
+}
+
 struct Run {
     code: i32,
     stdout: String,
@@ -94,7 +99,7 @@ impl Repo {
         assert!(git.status().unwrap().success());
         let bin = root.join("node_modules/.bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::copy(standin(), bin.join("commitlint")).unwrap();
+        fs::copy(standin(), bin.join(commitlint())).unwrap();
         Self { root, replay }
     }
 
@@ -298,7 +303,7 @@ fn without_the_configuration_flag_the_stand_in_would_accept_which_the_test_above
     // This keeps the previous test honest: if the command forgot the flag, it would see exit 0.
     let repo = Repo::new("model");
     repo.replays("refused");
-    let output = Command::new(repo.root.join("node_modules/.bin/commitlint"))
+    let output = Command::new(repo.root.join("node_modules/.bin").join(commitlint()))
         .args(["--edit=x"])
         .env("COMMITLINT_STANDIN", &repo.replay)
         .output()
@@ -314,7 +319,7 @@ fn commitlint_is_found_on_the_path_when_the_repository_does_not_install_it() {
     fs::remove_dir_all(repo.root.join("node_modules")).unwrap();
     let bin = repo.root.parent().unwrap().join("path-bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(standin(), bin.join("commitlint")).unwrap();
+    fs::copy(standin(), bin.join(commitlint())).unwrap();
     let file = repo.message(b"Feat: add parser\n");
     let mut command = repo.command(&[&file.as_os_str().to_owned()]);
     command.env("PATH", &bin);
@@ -340,7 +345,7 @@ fn commitlint_not_found_is_no_result_and_never_an_acceptance() {
 #[test]
 fn commitlint_that_cannot_be_started_is_no_result() {
     let repo = Repo::new("not-started");
-    let program = repo.root.join("node_modules/.bin/commitlint");
+    let program = repo.root.join("node_modules/.bin").join(commitlint());
     fs::remove_file(&program).unwrap();
     fs::write(&program, "#!/bin/sh\n").unwrap();
     // A file that is no program: no execute bit.
