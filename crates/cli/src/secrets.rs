@@ -116,6 +116,17 @@ enum SecretsError {
         .0.display()
     )]
     InfoAttributes(PathBuf),
+    #[error(
+        "{} cannot be read ({kind}), and git may read it: it would set attributes for this \
+         clone, which change how git shows files; make it readable or remove it, then scan again",
+        .path.display()
+    )]
+    InfoAttributesUnreadable {
+        path: PathBuf,
+        kind: std::io::ErrorKind,
+    },
+    #[error("this is a bare repository, with no work tree: it cannot be scanned")]
+    Bare,
     #[error("{}: {problem}", .path.display())]
     Config { path: PathBuf, problem: String },
     #[error("the configuration of the scanner cannot be written in {}: {source}", .folder.display())]
@@ -158,25 +169,14 @@ fn locations(start: &Path) -> Locations {
 /// Codebase or the scanner runs: settings given to an outer git with `-c`, a configuration file
 /// named in place of the user's, and an external diff program.
 ///
-/// git's traces are removed too: they are printed on stderr, where anything from the scanner is
-/// an error (`run_scanner`).
-const GIT_UNSET: [&str; 16] = [
+/// git's traces are removed too, every variable whose name starts with `GIT_TRACE` (see
+/// [`unset_git_environment`]): they are printed on stderr, where anything from the scanner is an
+/// error (`run_scanner`).
+const GIT_UNSET: [&str; 4] = [
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG",
     "GIT_EXTERNAL_DIFF",
     "GIT_DIFF_OPTS",
-    "GIT_TRACE",
-    "GIT_TRACE2",
-    "GIT_TRACE2_EVENT",
-    "GIT_TRACE2_PERF",
-    "GIT_TRACE_PACK_ACCESS",
-    "GIT_TRACE_PACKET",
-    "GIT_TRACE_PACKFILE",
-    "GIT_TRACE_PERFORMANCE",
-    "GIT_TRACE_SETUP",
-    "GIT_TRACE_SHALLOW",
-    "GIT_TRACE_CURL",
-    "GIT_TRACE_REFS",
 ];
 
 /// The settings that make git show the repository as it is, whatever its configuration, the
@@ -284,6 +284,9 @@ fn neutral_git(order_file: &Path, no_grafts: &Path) -> Locations {
         ("GIT_NO_REPLACE_OBJECTS", "1".into()),
         // The attributes of the system are not read either.
         ("GIT_ATTR_NOSYSTEM", "1".into()),
+        (TRACE2_OFF[0], "0".into()),
+        (TRACE2_OFF[1], "0".into()),
+        (TRACE2_OFF[2], "0".into()),
         ("GIT_GRAFT_FILE", no_grafts.as_os_str().to_owned()),
         ("GIT_CONFIG_COUNT", settings.len().to_string().into()),
     ];
@@ -325,7 +328,12 @@ fn attributes_source(root: &Path, places: &Locations) -> Result<OsString, Secret
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         // A file that cannot be read may still be read by git.
-        Err(_) => return Err(SecretsError::InfoAttributes(info)),
+        Err(error) => {
+            return Err(SecretsError::InfoAttributesUnreadable {
+                path: info,
+                kind: error.kind(),
+            });
+        }
     }
     let printed = git(root, places, &["hash-object", "-t", "tree", "--stdin"])?;
     Ok(String::from_utf8_lossy(&printed).trim().into())
@@ -346,11 +354,24 @@ fn at_least_2_40(version: &str) -> bool {
 }
 
 /// Removes from `command` what the caller's environment would change git's output with.
+/// The traces [`neutral_git`] turns off are set, not removed.
 fn unset_git_environment(command: &mut Command) {
     for name in GIT_UNSET {
         command.env_remove(name);
     }
+    for (name, _) in std::env::vars_os() {
+        let trace = name
+            .to_str()
+            .is_some_and(|name| name.starts_with("GIT_TRACE") && !TRACE2_OFF.contains(&name));
+        if trace {
+            command.env_remove(name);
+        }
+    }
 }
+
+/// The trace2 targets, turned off: the environment comes before the user's and the system's
+/// configuration (`trace2.normalTarget` and the like), where git reads them.
+const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
 
 /// Where the repository is, for the scanner. It runs git in the git directory `source` (so that no
 /// `.gitleaksignore` of the work tree is read), with the pathspec `.`: once git knows a work tree,
@@ -542,9 +563,7 @@ fn toplevel(start: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
     let bare = git(start, places, &["rev-parse", "--is-bare-repository"])
         .is_ok_and(|printed| printed.trim_ascii() == b"true");
     if bare {
-        return Err(SecretsError::Git(
-            "this is a bare repository, with no work tree: it cannot be scanned".to_owned(),
-        ));
+        return Err(SecretsError::Bare);
     }
     let printed = git(start, places, &["rev-parse", "--show-toplevel"])?;
     let text = String::from_utf8_lossy(&printed);
