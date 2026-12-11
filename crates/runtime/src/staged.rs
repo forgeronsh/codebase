@@ -204,7 +204,17 @@ impl Aside {
             BTreeSet::new()
         };
         let mut conflicts = Vec::new();
+        let mut written = Vec::new();
         for file in self.partly.clone() {
+            // A run that fixes nothing leaves the staged content in place: a file that holds
+            // anything else was written by someone else meanwhile (the person's editor, another
+            // command). The unstaged part is not put over it. In a fix a change of the file is
+            // taken for the fix, and nothing tells the two apart.
+            if !fixed && self.written_meanwhile(&file) {
+                written.push(file.clone());
+                self.pending.retain(|pending| *pending != file);
+                continue;
+            }
             if let PutBack::Conflict = self.put_back(&file, changed.contains(&file))? {
                 conflicts.push(file.clone());
             }
@@ -219,6 +229,14 @@ impl Aside {
             self.stage(&fully)?;
         }
         self.done = true;
+        if !written.is_empty() {
+            // The folder stays: it holds the person's copies, which were not put back.
+            return Err(StagedError::NotRestored {
+                files: written,
+                dir: self.dir.clone(),
+                detail: "the file was written by something else during the run".to_owned(),
+            });
+        }
         fs::remove_dir_all(&self.dir).map_err(|source| StagedError::Io {
             what: format!("{} cannot be removed", self.dir.display()),
             source,
@@ -227,6 +245,18 @@ impl Aside {
             Ok(())
         } else {
             Err(StagedError::Conflicts { files: conflicts })
+        }
+    }
+
+    /// Whether the working-tree file no longer holds the staged content the run left in it.
+    fn written_meanwhile(&self, file: &str) -> bool {
+        match (
+            fs::read(self.on_disk(file)),
+            fs::read(self.copy(STAGED, file)),
+        ) {
+            (Ok(now), Ok(staged)) => now != staged,
+            // What cannot be read cannot be put back over safely.
+            _ => true,
         }
     }
 

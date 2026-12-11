@@ -1345,7 +1345,8 @@ fn a_file_written_by_someone_else_during_a_staged_check_is_kept_and_the_run_exit
     assert!(run.stderr.contains("src/unformatted.rs"), "{run:?}");
     // The other writer's change is still there, and so is the person's copy.
     assert!(
-        repo.read("src/unformatted.rs").contains("// another writer"),
+        repo.read("src/unformatted.rs")
+            .contains("// another writer"),
         "{run:?}"
     );
     let kept = fs::read_to_string(
