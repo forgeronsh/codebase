@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::Hook;
+use crate::{Hook, dispatcher, is_dispatcher};
 
 /// What is at a path of the hooks folder, as the caller read it without following links.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,22 +129,115 @@ pub enum PlanError {
 /// A [`PlanError`] when a hook cannot be kept without overwriting something; nothing is planned
 /// for any hook then.
 pub fn plan_install(dir: &Path, observed: &[Observed]) -> Result<Plan, PlanError> {
-    let _ = (dir, observed);
-    Ok(Plan { hooks: Vec::new() })
+    let hooks = observed
+        .iter()
+        .map(|seen| install_hook(dir, seen))
+        .collect::<Result<_, _>>()?;
+    Ok(Plan { hooks })
 }
 
 /// The plan of an uninstall from `dir`, from what is there. It never fails: what it does not
 /// know is left where it is.
 #[must_use]
 pub fn plan_uninstall(dir: &Path, observed: &[Observed]) -> Plan {
-    let _ = (dir, observed);
-    Plan { hooks: Vec::new() }
+    Plan {
+        hooks: observed
+            .iter()
+            .map(|seen| uninstall_hook(dir, seen))
+            .collect(),
+    }
+}
+
+/// Whether the slot holds a dispatcher Codebase wrote: a regular file, never a link, since a
+/// write through a link would overwrite the file it points to.
+fn is_ours(slot: &Slot) -> bool {
+    matches!(slot, Slot::File { text: Some(text) } if is_dispatcher(text))
+}
+
+fn install_hook(dir: &Path, seen: &Observed) -> Result<HookPlan, PlanError> {
+    let hook = seen.hook;
+    let path = dir.join(hook.name());
+    let chained = dir.join(hook.chained_name());
+    let text = dispatcher(hook);
+    let write = Step::Write {
+        path: path.clone(),
+        text: text.clone(),
+    };
+    let (outcome, steps) = if is_ours(&seen.slot) {
+        if seen.slot == (Slot::File { text: Some(text) }) {
+            (Outcome::Unchanged, Vec::new())
+        } else {
+            (Outcome::Updated, vec![write])
+        }
+    } else {
+        match seen.slot {
+            Slot::Missing => (Outcome::Installed, vec![write]),
+            Slot::Other => return Err(PlanError::NotAFile(path)),
+            Slot::File { .. } | Slot::Symlink if seen.chained_present => {
+                return Err(PlanError::ChainedInTheWay {
+                    hook: path,
+                    chained,
+                });
+            }
+            Slot::File { .. } | Slot::Symlink => (
+                Outcome::Chained,
+                vec![
+                    Step::Move {
+                        from: path,
+                        to: chained,
+                    },
+                    write,
+                ],
+            ),
+        }
+    };
+    Ok(HookPlan {
+        hook,
+        outcome,
+        steps,
+    })
+}
+
+fn uninstall_hook(dir: &Path, seen: &Observed) -> HookPlan {
+    let hook = seen.hook;
+    let path = dir.join(hook.name());
+    let chained = dir.join(hook.chained_name());
+    let (outcome, steps) = if is_ours(&seen.slot) {
+        if seen.chained_present {
+            (
+                Outcome::Restored,
+                vec![Step::Restore {
+                    from: chained,
+                    to: path,
+                }],
+            )
+        } else {
+            (Outcome::Removed, vec![Step::RemoveDispatcher { path }])
+        }
+    } else if seen.chained_present {
+        match seen.slot {
+            Slot::Missing => (
+                Outcome::Restored,
+                vec![Step::Move {
+                    from: chained,
+                    to: path,
+                }],
+            ),
+            Slot::File { .. } | Slot::Symlink | Slot::Other => (Outcome::Left, Vec::new()),
+        }
+    } else {
+        (Outcome::NotInstalled, Vec::new())
+    };
+    HookPlan {
+        hook,
+        outcome,
+        steps,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{dispatcher, is_dispatcher};
 
     const DIR: &str = "/repo/.git/hooks";
 

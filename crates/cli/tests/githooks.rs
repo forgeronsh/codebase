@@ -4,7 +4,8 @@
 //! its own empty template, and every `GIT_*` variable of the environment is dropped, since a
 //! hook that runs the tests sets `GIT_DIR`, which would point git at the clone.
 
-#![cfg(all(test, unix))]
+#![cfg(test)]
+#![cfg(unix)]
 
 use std::ffi::OsString;
 use std::fs;
@@ -39,7 +40,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        drop(fs::remove_dir_all(&self.0));
     }
 }
 
@@ -489,7 +490,7 @@ fn uninstalling_restores_the_original_hook_byte_for_byte_with_its_mode() {
     let work = repo(&root);
     let hooks = work.join(".git/hooks");
     // Not UTF-8, and a mode that is neither the default nor the dispatcher's.
-    let original: &[u8] = b"#!/bin/sh\n# caf\xe9 \xff\xfe\nexit 0\n";
+    let original: &[u8] = b"#!/bin/sh\n# \xe9 \xff\xfe\nexit 0\n";
     write_file(&hooks.join("pre-commit"), original, 0o750);
 
     assert!(codebase(&work, &["githooks", "install"]).status.success());
