@@ -40,10 +40,11 @@
 //!   On 101 the output is read only if it ends with a `build-finished` that says `success:
 //!   false` and holds at least one error, every error being a lint finding by the rule above;
 //!   anything else (a successful build, no error) is refused. On 0 and 1 the `build-finished`
-//!   must say `success: true`. A 101 run read this way is not the whole workspace: cargo does
-//!   not compile the crates that depend on one whose lints are denied, so their failures (a
-//!   type error, a build script that fails) are not in the output, and the run fails with the
-//!   denied lints alone, never as a clean result (question CB-210).
+//!   must say `success: true`. A 101 run read this way is not the whole workspace: once a
+//!   crate fails on its denied lints, cargo starts no other crate, so the crates not compiled by
+//!   then (its dependents always, others depending on cargo's job order) are missing from the
+//!   output with their failures (a type error, a build script that fails), and the run fails
+//!   with the denied lints alone, never as a clean result (question CB-210).
 //!   A suggestion clippy or rustc makes is the finding's fix: the first `children` entry whose
 //!   spans carry a `suggested_replacement` gives one edit per such span, its text the
 //!   replacement, and its description the entry's message. The fix is safe only when every one
