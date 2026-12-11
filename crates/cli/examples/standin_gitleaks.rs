@@ -28,7 +28,10 @@
 //! What it does to be hostile, in the fields and the places a scanner could put the value:
 //! when unredacted, `Secret`, `Match`, `Line` and `Description` hold it; `Fingerprint` holds the
 //! sha256 of it in hex, and `STANDIN_MODE=chatty` also prints it on stderr. `STANDIN_MODE=fail`
-//! prints it on stderr and exits 3, as a scanner that crashed. `STANDIN_RECORD`, a file the
+//! prints it on stderr and exits 3, as a scanner that crashed; `STANDIN_MODE=crash` exits 1 with
+//! nothing on stdout and nothing on stderr, the same code as "found something", and
+//! `STANDIN_MODE=empty-exit-1` exits 1 with a report that holds no finding, and
+//! `STANDIN_MODE=garbage` exits 0 and prints text that is not a report. `STANDIN_RECORD`, a file the
 //! test names, receives the arguments it got, one per line, then `--- config`, then the text of
 //! the configuration file it was given, then `--- ignore`, then the text of the file named by
 //! `--gitleaks-ignore-path` (`(none)` without it). In a history, `Fingerprint` starts with the
@@ -73,6 +76,17 @@ fn main() -> ExitCode {
     if mode == "fail" {
         eprintln!("fatal: cannot scan: {value}");
         return ExitCode::from(3);
+    }
+    if mode == "crash" {
+        return ExitCode::from(1);
+    }
+    if mode == "empty-exit-1" {
+        println!("[]");
+        return ExitCode::from(1);
+    }
+    if mode == "garbage" {
+        println!("not a report: {value}");
+        return ExitCode::from(0);
     }
     let revisions = args
         .iter()
