@@ -157,11 +157,26 @@ fn locations(start: &Path) -> Locations {
 /// The variables of the caller's environment that change what git prints, removed from every git
 /// Codebase or the scanner runs: settings given to an outer git with `-c`, a configuration file
 /// named in place of the user's, and an external diff program.
-const GIT_UNSET: [&str; 4] = [
+///
+/// git's traces are removed too: they are printed on stderr, where anything from the scanner is
+/// an error (`run_scanner`).
+const GIT_UNSET: [&str; 16] = [
     "GIT_CONFIG_PARAMETERS",
     "GIT_CONFIG",
     "GIT_EXTERNAL_DIFF",
     "GIT_DIFF_OPTS",
+    "GIT_TRACE",
+    "GIT_TRACE2",
+    "GIT_TRACE2_EVENT",
+    "GIT_TRACE2_PERF",
+    "GIT_TRACE_PACK_ACCESS",
+    "GIT_TRACE_PACKET",
+    "GIT_TRACE_PACKFILE",
+    "GIT_TRACE_PERFORMANCE",
+    "GIT_TRACE_SETUP",
+    "GIT_TRACE_SHALLOW",
+    "GIT_TRACE_CURL",
+    "GIT_TRACE_REFS",
 ];
 
 /// The settings that make git show the repository as it is, whatever its configuration, the
@@ -171,7 +186,7 @@ const GIT_UNSET: [&str; 4] = [
 /// each pass a secret with "no findings". `GIT_CONFIG_COUNT` comes after every configuration
 /// file, so these values win; the caller's own `GIT_CONFIG_KEY_<n>` past this count are not read.
 fn neutral_git(order_file: &Path, no_grafts: &Path) -> Locations {
-    let settings: [(&'static str, &'static str, &'static str, OsString); 12] = [
+    let settings: [(&'static str, &'static str, &'static str, OsString); 15] = [
         (
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_VALUE_0",
@@ -244,9 +259,31 @@ fn neutral_git(order_file: &Path, no_grafts: &Path) -> Locations {
             "diff.orderFile",
             order_file.as_os_str().to_owned(),
         ),
+        // A file past this size is shown as binary, every line of it hidden: the largest value
+        // git reads everywhere (an `unsigned long` is 32 bits on Windows).
+        (
+            "GIT_CONFIG_KEY_12",
+            "GIT_CONFIG_VALUE_12",
+            "core.bigFileThreshold",
+            "4095m".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_13",
+            "GIT_CONFIG_VALUE_13",
+            "diff.srcPrefix",
+            "a/".into(),
+        ),
+        (
+            "GIT_CONFIG_KEY_14",
+            "GIT_CONFIG_VALUE_14",
+            "diff.dstPrefix",
+            "b/".into(),
+        ),
     ];
     let mut neutral: Locations = vec![
         ("GIT_NO_REPLACE_OBJECTS", "1".into()),
+        // The attributes of the system are not read either.
+        ("GIT_ATTR_NOSYSTEM", "1".into()),
         ("GIT_GRAFT_FILE", no_grafts.as_os_str().to_owned()),
         ("GIT_CONFIG_COUNT", settings.len().to_string().into()),
     ];
@@ -276,13 +313,19 @@ fn attributes_source(root: &Path, places: &Locations) -> Result<OsString, Secret
     )?;
     let text = String::from_utf8_lossy(&printed);
     let info = root.join(text.trim_end_matches(['\n', '\r']));
-    if let Ok(attributes) = std::fs::read_to_string(&info)
-        && attributes
-            .lines()
-            .map(str::trim)
-            .any(|line| !line.is_empty() && !line.starts_with('#'))
-    {
-        return Err(SecretsError::InfoAttributes(info));
+    match std::fs::read(&info) {
+        Ok(attributes) => {
+            let set = attributes
+                .split(|byte| *byte == b'\n')
+                .map(<[u8]>::trim_ascii)
+                .any(|line| !line.is_empty() && !line.starts_with(b"#"));
+            if set {
+                return Err(SecretsError::InfoAttributes(info));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        // A file that cannot be read may still be read by git.
+        Err(_) => return Err(SecretsError::InfoAttributes(info)),
     }
     let printed = git(root, places, &["hash-object", "-t", "tree", "--stdin"])?;
     Ok(String::from_utf8_lossy(&printed).trim().into())
@@ -496,6 +539,13 @@ fn git(root: &Path, places: &Locations, args: &[&str]) -> Result<Vec<u8>, Secret
 
 /// The root of the repository `start` is in.
 fn toplevel(start: &Path, places: &Locations) -> Result<PathBuf, SecretsError> {
+    let bare = git(start, places, &["rev-parse", "--is-bare-repository"])
+        .is_ok_and(|printed| printed.trim_ascii() == b"true");
+    if bare {
+        return Err(SecretsError::Git(
+            "this is a bare repository, with no work tree: it cannot be scanned".to_owned(),
+        ));
+    }
     let printed = git(start, places, &["rev-parse", "--show-toplevel"])?;
     let text = String::from_utf8_lossy(&printed);
     let line = text.trim_end_matches(['\n', '\r']);
