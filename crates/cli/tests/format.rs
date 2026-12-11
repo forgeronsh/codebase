@@ -1047,3 +1047,40 @@ fn a_partly_staged_file_whose_name_has_spaces_and_accents_is_handled_like_any_ot
     );
     assert!(!repo.left_over());
 }
+
+/// A staged symlink whose working-tree entry the person replaced by a regular file, and a target
+/// that may have an unstaged edit of its own: whatever the mode, neither is lost, and nothing is
+/// written through the link.
+#[cfg(unix)]
+#[test]
+fn a_staged_symlink_replaced_by_an_unstaged_regular_file_is_left_as_the_person_left_it() {
+    use std::os::unix::fs::symlink;
+
+    for edited_target in [false, true] {
+        for mode in ["--check", "--fix"] {
+            let repo = Repo::new(&format!("symlink-{edited_target}-{}", &mode[2..]));
+            let target = "pub fn target() {}\n";
+            repo.write("src/target.rs", target);
+            symlink("target.rs", repo.root.join("src/link.rs")).unwrap();
+            repo.stage(&["src/target.rs", "src/link.rs"]);
+            fs::remove_file(repo.root.join("src/link.rs")).unwrap();
+            let mine = "// my own file, not staged\npub fn mine() {}\n";
+            repo.write("src/link.rs", mine);
+            let target_now = if edited_target {
+                format!("{target}{UNSTAGED_TAIL}")
+            } else {
+                target.to_owned()
+            };
+            repo.write("src/target.rs", &target_now);
+            let index = repo.index();
+            let run = repo.codebase(&["format", "--staged", mode]);
+            let label = format!("{mode}, edited target {edited_target}: {run:?}");
+            let meta = fs::symlink_metadata(repo.root.join("src/link.rs")).unwrap();
+            assert!(!meta.file_type().is_symlink(), "{label}");
+            assert_eq!(repo.read("src/link.rs"), mine, "{label}");
+            assert_eq!(repo.read("src/target.rs"), target_now, "{label}");
+            assert_eq!(repo.index(), index, "{label}");
+            assert!(!repo.left_over(), "{label}");
+        }
+    }
+}
