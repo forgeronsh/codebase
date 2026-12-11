@@ -826,65 +826,83 @@ fn format_without_a_mode_still_needs_one_with_staged_and_lint_has_no_staged_scop
     assert!(lint.stderr.contains("--staged"), "{lint:?}");
 }
 
+/// A `--staged --check` of a repository whose staged file also has unstaged changes, started with
+/// a provider that says it started and then waits for much longer than a test does. Returns once
+/// the provider has started, that is, once the unstaged part is set aside. Unix only: the
+/// provider is a shell.
+#[cfg(unix)]
+fn a_run_waiting_in_its_provider(repo: &Repo, label: &str) -> std::process::Child {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    repo.write(
+        ".codebase/adapters/rustfmt.toml",
+        "name = \"rustfmt\"\nprovider = \"rustfmt\"\nexecutable = \"sh\"\n\n\
+         [intentions.format]\noutput = \"rustfmt-diff\"\n\
+         capabilities = [\"check\", \"files\", \"position\"]\nscope = \"files\"\n\
+         check = [\"-c\", \": > started; exec sleep 60\", \"sh\", \"--\", \"{files}\"]\n\
+         languages = [\"rust\"]\n",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codebase"))
+        .args(["format", "--staged", "--check"])
+        .current_dir(&repo.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let limit = Instant::now() + Duration::from_secs(60);
+    let started = repo.root.join("started");
+    while !started.exists() {
+        // A run that ends before its provider started has nothing to interrupt.
+        assert!(child.try_wait().unwrap().is_none(), "{label}: ended early");
+        assert!(
+            Instant::now() < limit,
+            "{label}: the provider did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // By now the unstaged part is set aside: the file holds the staged content only.
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED, "{label}");
+    child
+}
+
+/// Sends `signal` to the run and waits for it to end.
+#[cfg(unix)]
+fn signal_and_wait(child: &mut std::process::Child, signal: &str) -> std::process::ExitStatus {
+    use std::time::{Duration, Instant};
+
+    let sent = Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let limit = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= limit {
+            child.kill().unwrap();
+            panic!("{signal}: the run did not end after the signal");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Signals reach the process by `kill`, and the provider is a shell: Unix only. The restore on
 /// failure is the same code on every platform and is held by the tests above.
 #[cfg(unix)]
 #[test]
 fn an_interrupted_run_restores_the_unstaged_part() {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
     for signal in ["INT", "TERM"] {
         let repo = Repo::new(&format!("interrupted-{}", signal.to_lowercase()));
         repo.stage(&["src/unformatted.rs"]);
         let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
         repo.write("src/unformatted.rs", &edited);
-        // A provider that says it started, then waits for much longer than the test does.
-        repo.write(
-            ".codebase/adapters/rustfmt.toml",
-            "name = \"rustfmt\"\nprovider = \"rustfmt\"\nexecutable = \"sh\"\n\n\
-             [intentions.format]\noutput = \"rustfmt-diff\"\n\
-             capabilities = [\"check\", \"files\", \"position\"]\nscope = \"files\"\n\
-             check = [\"-c\", \": > started; exec sleep 60\", \"sh\", \"--\", \"{files}\"]\n\
-             languages = [\"rust\"]\n",
-        );
         let index = repo.index();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_codebase"))
-            .args(["format", "--staged", "--check"])
-            .current_dir(&repo.root)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let limit = Instant::now() + Duration::from_secs(60);
-        let started = repo.root.join("started");
-        while !started.exists() {
-            // A run that ends before its provider started has nothing to interrupt.
-            assert!(child.try_wait().unwrap().is_none(), "{signal}: ended early");
-            assert!(
-                Instant::now() < limit,
-                "{signal}: the provider did not start"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // By now the unstaged part is set aside: the file holds the staged content only.
-        assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED, "{signal}");
-        let sent = Command::new("kill")
-            .arg(format!("-{signal}"))
-            .arg(child.id().to_string())
-            .status()
-            .unwrap();
-        assert!(sent.success());
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if Instant::now() >= limit {
-                child.kill().unwrap();
-                panic!("{signal}: the run did not end after the signal");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let mut child = a_run_waiting_in_its_provider(&repo, signal);
+        let status = signal_and_wait(&mut child, signal);
         assert_eq!(status.code(), Some(2), "{signal}");
         assert_eq!(
             repo.read("src/unformatted.rs").as_bytes(),
@@ -893,6 +911,41 @@ fn an_interrupted_run_restores_the_unstaged_part() {
         assert_eq!(repo.index(), index, "{signal}");
         assert!(!repo.left_over(), "{signal}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_run_leaves_the_unstaged_part_recoverable_and_the_next_run_refuses_to_overwrite_it() {
+    let repo = Repo::new("killed");
+    repo.stage(&["src/unformatted.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    let mut child = a_run_waiting_in_its_provider(&repo, "KILL");
+    let status = signal_and_wait(&mut child, "KILL");
+    assert_eq!(status.code(), None, "ended by the signal");
+    // Nothing could be put back, so the folder holds the only copy, at the repository's path.
+    assert!(repo.left_over());
+    let copy = repo
+        .top
+        .join(".git/codebase-staged/worktree/src/unformatted.rs");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), edited);
+    // The next run says so and touches nothing, so the copy is not overwritten.
+    let run = repo.codebase(&["format", "--staged", "--check"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("codebase-staged"), "{run:?}");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), edited);
+    // The recovery the message gives works.
+    fs::copy(&copy, repo.root.join("src/unformatted.rs")).unwrap();
+    fs::remove_dir_all(repo.top.join(".git/codebase-staged")).unwrap();
+    assert_eq!(repo.read("src/unformatted.rs"), edited);
+    // With the real provider again, the run goes through.
+    repo.write(
+        ".codebase/adapters/rustfmt.toml",
+        include_str!("fixtures/format/.codebase/adapters/rustfmt.toml"),
+    );
+    let again = repo.codebase(&["format", "--staged", "--check"]);
+    assert_eq!(again.code, Some(1), "{again:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), edited);
 }
 
 #[test]
@@ -968,4 +1021,29 @@ fn a_file_put_back_keeps_the_permissions_it_had() {
         assert_eq!(permissions, 0o755, "{mode}");
         assert!(repo.read("src/unformatted.rs").contains("// not staged"));
     }
+}
+
+#[test]
+fn a_partly_staged_file_whose_name_has_spaces_and_accents_is_handled_like_any_other() {
+    let repo = Repo::new("partly-odd-name");
+    let name = "src/h\u{e9}llo w\u{f6}rld.rs";
+    let reference = Repo::new("partly-odd-name-reference");
+    reference.write("src/other.rs", OTHER);
+    reference.format_with_rustfmt(&["src/other.rs"]);
+    let formatted = reference.read("src/other.rs");
+    repo.write(name, &format!("{OTHER}\npub fn tidy() {{}}\n"));
+    repo.stage(&[name]);
+    let edited = format!("{OTHER}\npub fn tidy() {{}}\n{UNSTAGED_TAIL}");
+    repo.write(name, &edited);
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(
+        repo.staged(name),
+        format!("{formatted}\npub fn tidy() {{}}\n")
+    );
+    assert_eq!(
+        repo.read(name),
+        format!("{formatted}\npub fn tidy() {{}}\n{UNSTAGED_TAIL}")
+    );
+    assert!(!repo.left_over());
 }

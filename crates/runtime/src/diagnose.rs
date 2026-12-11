@@ -24,6 +24,12 @@
 //! `codebase format --fix` is the same run behind a step that writes (see [`fix`]): the providers
 //! are asked to fix the selected files, then the check runs again and is the result.
 //!
+//! A run has a [`Scope`]: the whole selection, or only the files staged in git, on their staged
+//! content (see [`crate::staged`]). The staged scope sets the unstaged part of staged files aside
+//! before anything reads a file, and puts it back at the end or on any error, so every provider
+//! and hook of the run sees the staged content; a provider that cannot be limited to files is
+//! refused there.
+//!
 //! `codebase format --check` is this run on the `format` intention, as `codebase lint` is on `lint`:
 //! the intention crates give the [`Kind`] and what is their own.
 //!
