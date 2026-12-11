@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use super::{Asked, Findings, OutputError, Status, read};
 use crate::adapter::OutputFormat;
-use crate::diagnostics::{Diagnostic, Location, Region, Severity};
+use crate::diagnostics::{Diagnostic, Edit, Fix, Location, Region, Safety, Severity};
 
 const PROVIDER: &str = "stand-in";
 
@@ -633,14 +633,41 @@ fn a_captured_clippy_output_reads_each_finding_once() {
                 Severity::Warning,
                 "unneeded `return` statement",
             )
-            .at(Location::file("src/lib.rs").region(Region::line(n(2)).columns(n(5), n(17)))),
+            .at(Location::file("src/lib.rs").region(Region::line(n(2)).columns(n(5), n(17))))
+            .with_fix(
+                Fix::new(
+                    Safety::Safe,
+                    Edit::new(
+                        "src/lib.rs",
+                        Region::line(n(2)).columns(n(5), n(17)),
+                        "x * 2"
+                    )
+                )
+                .with_edit(Edit::new(
+                    "src/lib.rs",
+                    Region::line(n(2)).columns(n(17), n(18)),
+                    ""
+                ))
+                .described("remove `return`")
+            ),
             Diagnostic::new(
                 PROVIDER,
                 "unused_variables",
                 Severity::Warning,
                 "unused variable: `unused`",
             )
-            .at(Location::file("src/main.rs").region(Region::line(n(2)).columns(n(9), n(15)))),
+            .at(Location::file("src/main.rs").region(Region::line(n(2)).columns(n(9), n(15))))
+            .with_fix(
+                Fix::new(
+                    Safety::Safe,
+                    Edit::new(
+                        "src/main.rs",
+                        Region::line(n(2)).columns(n(9), n(15)),
+                        "_unused"
+                    )
+                )
+                .described("if this is intentional, prefix it with an underscore")
+            ),
         ]
     );
     assert_eq!(findings.files_checked, 0);
@@ -923,14 +950,15 @@ fn a_cargo_output_in_another_dialect_is_refused() {
 
 #[test]
 fn a_cargo_output_exit_status_is_judged_as_for_every_dialect() {
-    assert_eq!(
+    // 101 is read by this dialect, but a successful build contradicts it (CB-203).
+    assert!(matches!(
         refused(
             OutputFormat::CargoJson,
             Status::Exited(101),
             CLIPPY.as_bytes()
         ),
-        OutputError::Failed(Status::Exited(101))
-    );
+        OutputError::Malformed { reason, .. } if reason.contains("succeeded")
+    ));
     assert_eq!(
         refused(OutputFormat::CargoJson, Status::Killed, CLIPPY.as_bytes()),
         OutputError::Failed(Status::Killed)
@@ -973,4 +1001,249 @@ fn a_replay_whose_on_by_default_note_moved_is_one_finding() {
         .filter(|d| d.message.contains("unused variable: `b`"))
         .count();
     assert_eq!(b, 1, "{:?}", findings.diagnostics);
+}
+
+/// What `cargo clippy --workspace --all-targets --message-format=json -- -D warnings` printed on
+/// the Rust lint fixture of the CLI tests (`crates/cli/tests/fixtures/lint-rust`), captured with
+/// clippy 0.1.93 (rust 1.93.0) on 2026-12-11, cargo exiting with 101: the three defects as errors,
+/// each printed for the lib and the lib test target, and a `build-finished` with `success: false`.
+const CLIPPY_DENIED: &str =
+    include_str!("../../tests/fixtures/cargo-json/clippy-0.1.93-denied.jsonl");
+
+/// The same run with a function returning `"text"` for a `u32` added: a type error, E0308, next
+/// to the denied lint `unused_variables`, and cargo exiting with 101.
+const CLIPPY_TYPE_ERROR: &str =
+    include_str!("../../tests/fixtures/cargo-json/clippy-0.1.93-type-error.jsonl");
+
+/// The same run with an unclosed delimiter added: a syntax error, which has no code.
+const CLIPPY_SYNTAX_ERROR: &str =
+    include_str!("../../tests/fixtures/cargo-json/clippy-0.1.93-syntax-error.jsonl");
+
+const DENIED: Status = Status::Exited(101);
+
+const CARGO_FAILED_BUILD: &str = "{\"reason\":\"build-finished\",\"success\":false}";
+
+/// Records ended by a `build-finished` that says the build failed, as cargo prints it on 101.
+fn cargo_denied_output(records: &[String]) -> String {
+    let mut text = records.join("\n");
+    text.push('\n');
+    text.push_str(CARGO_FAILED_BUILD);
+    text.push('\n');
+    text
+}
+
+fn denied_refused(stdout: &str) -> OutputError {
+    refused(OutputFormat::CargoJson, DENIED, stdout.as_bytes())
+}
+
+#[test]
+fn denied_lints_on_exit_101_are_one_error_per_defect() {
+    let findings = cargo_ok(DENIED, CLIPPY_DENIED);
+    let found: Vec<_> = findings
+        .diagnostics
+        .iter()
+        .map(|d| {
+            let region = d.location.as_ref().unwrap().region.unwrap();
+            (
+                d.rule.as_str(),
+                d.severity,
+                d.location.as_ref().unwrap().path.as_str(),
+                region.start_line.get(),
+                region.start_column.unwrap().get(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("unused_variables", Severity::Error, "src/lib.rs", 5, 9),
+            (
+                "clippy::bool_comparison",
+                Severity::Error,
+                "src/lib.rs",
+                10,
+                5
+            ),
+            ("clippy::ptr_arg", Severity::Error, "src/lib.rs", 13, 22),
+        ]
+    );
+}
+
+#[test]
+fn clippy_suggestions_are_fixes_with_their_safety() {
+    let findings = cargo_ok(DENIED, CLIPPY_DENIED);
+    let fix = |rule: &str| {
+        findings
+            .diagnostics
+            .iter()
+            .find(|d| d.rule == rule)
+            .and_then(|d| d.fix.clone())
+            .unwrap_or_else(|| panic!("{rule} has no fix"))
+    };
+    let comparison = fix("clippy::bool_comparison");
+    assert_eq!(comparison.safety(), Safety::Safe);
+    assert_eq!(comparison.description(), Some("try"));
+    assert_eq!(
+        comparison.edits(),
+        [Edit::new(
+            "src/lib.rs",
+            Region::line(n(10)).columns(n(5), n(17)),
+            "flag"
+        )]
+    );
+    // clippy is not sure of `&[u32]`: its applicability is `Unspecified`.
+    let slice = fix("clippy::ptr_arg");
+    assert_eq!(slice.safety(), Safety::Unsafe);
+    assert_eq!(slice.edits()[0].text, "&[u32]");
+    assert_eq!(fix("unused_variables").edits()[0].text, "_spare");
+}
+
+/// A message with one suggestion of the given applicability.
+fn suggested(applicability: Option<&str>, file: &str) -> String {
+    let mut record: serde_json::Value = serde_json::from_str(&cargo_message(
+        "warning",
+        Some("clippy::bool_comparison"),
+        &[cargo_span("src/lib.rs", (10, 5), (10, 17))],
+    ))
+    .unwrap();
+    record["message"]["children"] = serde_json::json!([{
+        "level": "help",
+        "message": "try",
+        "spans": [{
+            "file_name": file,
+            "is_primary": true,
+            "line_start": 10,
+            "column_start": 5,
+            "line_end": 10,
+            "column_end": 17,
+            "suggested_replacement": "flag",
+            "suggestion_applicability": applicability,
+        }],
+        "children": [],
+    }]);
+    record.to_string()
+}
+
+#[test]
+fn only_a_machine_applicable_suggestion_is_a_safe_fix() {
+    for (applicability, safety) in [
+        (Some("MachineApplicable"), Safety::Safe),
+        (Some("MaybeIncorrect"), Safety::Unsafe),
+        (Some("HasPlaceholders"), Safety::Unsafe),
+        (Some("Unspecified"), Safety::Unsafe),
+        (Some("SomethingNew"), Safety::Unsafe),
+        (None, Safety::Unsafe),
+    ] {
+        let output = cargo_output(&[suggested(applicability, "src/lib.rs")]);
+        let findings = cargo_ok(Status::Exited(0), &output);
+        let fix = findings.diagnostics[0].fix.as_ref().unwrap();
+        assert_eq!(fix.safety(), safety, "{applicability:?}");
+    }
+}
+
+#[test]
+fn a_fix_outside_the_root_is_refused() {
+    for file in ["/etc/passwd", "../outside.rs", "src/../../x.rs"] {
+        cargo_malformed(&cargo_output(&[suggested(Some("MachineApplicable"), file)]));
+    }
+}
+
+#[test]
+fn a_compiler_error_never_reads_as_a_result() {
+    // Under -D warnings, cargo exits with 101 for the type error as for the lints.
+    assert!(matches!(
+        denied_refused(CLIPPY_TYPE_ERROR),
+        OutputError::Malformed { reason, .. } if reason.contains("E0308")
+    ));
+    // A syntax error has no code at all.
+    assert!(matches!(
+        denied_refused(CLIPPY_SYNTAX_ERROR),
+        OutputError::Malformed { reason, .. } if reason.contains("no rule code")
+    ));
+    // A compiler error is refused on 0 and 1 as well, even with a successful build-finished.
+    let span = cargo_span("src/lib.rs", (3, 1), (3, 4));
+    let typed = cargo_output(&[cargo_message("error", Some("E0308"), &[span])]);
+    for status in [Status::Exited(0), Status::Exited(1)] {
+        assert!(
+            read(
+                OutputFormat::CargoJson,
+                PROVIDER,
+                status,
+                typed.as_bytes(),
+                &Asked::default()
+            )
+            .is_err()
+        );
+    }
+    // A codeless error with no place (a failed link) is a failed build too.
+    let link = cargo_denied_output(&[cargo_message("error", None, &[])]);
+    denied_refused(&link);
+}
+
+#[test]
+fn exit_101_needs_a_failed_build_holding_a_lint_error() {
+    let span = || cargo_span("src/lib.rs", (3, 1), (3, 4));
+    let lint = cargo_message("error", Some("clippy::unwrap_used"), &[span()]);
+    // rustc's summary after denied lints is no finding, and no failure.
+    let mut aborting: serde_json::Value =
+        serde_json::from_str(&cargo_message("error", None, &[])).unwrap();
+    aborting["message"]["message"] = serde_json::json!("aborting due to 1 previous error");
+    let accepted = cargo_denied_output(&[lint.clone(), aborting.to_string()]);
+    assert_eq!(cargo_ok(DENIED, &accepted).diagnostics.len(), 1);
+    // Only warnings: nothing explains the failure.
+    let warned = cargo_denied_output(&[cargo_message(
+        "warning",
+        Some("clippy::unwrap_used"),
+        &[span()],
+    )]);
+    denied_refused(&warned);
+    // A build that says it succeeded contradicts 101.
+    denied_refused(&cargo_output(std::slice::from_ref(&lint)));
+    // No build-finished at all.
+    denied_refused(&format!("{lint}\n"));
+    // Nothing printed.
+    assert_eq!(denied_refused(""), OutputError::Empty);
+}
+
+#[test]
+fn every_truncation_of_a_denied_clippy_output_is_refused() {
+    for end in 0..CLIPPY_DENIED.len() {
+        if !CLIPPY_DENIED.is_char_boundary(end) {
+            continue;
+        }
+        assert!(
+            read(
+                OutputFormat::CargoJson,
+                PROVIDER,
+                DENIED,
+                &CLIPPY_DENIED.as_bytes()[..end],
+                &Asked::default()
+            )
+            .is_err(),
+            "a cut at byte {end} was read"
+        );
+    }
+}
+
+#[test]
+fn only_cargo_json_reads_exit_101() {
+    for format in [
+        OutputFormat::CodebaseJson,
+        OutputFormat::CodebaseLines,
+        OutputFormat::Sarif,
+        OutputFormat::RustfmtDiff,
+    ] {
+        assert_eq!(
+            refused(format, DENIED, b"anything\n"),
+            OutputError::Failed(DENIED)
+        );
+    }
+    assert_eq!(
+        refused(
+            OutputFormat::CargoJson,
+            Status::Exited(2),
+            CLIPPY_DENIED.as_bytes()
+        ),
+        OutputError::Failed(Status::Exited(2))
+    );
 }
