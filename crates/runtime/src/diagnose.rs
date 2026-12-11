@@ -310,6 +310,9 @@ fn run_mode(
         (Mode::Check, _) => Vec::new(),
         // The one adapter of an unrouted run has the scope `workspace`: it gets no file list.
         (Mode::Fix, Plan::Single(adapter)) => {
+            // The capability first, as a routed run looks at it: an adapter that does not
+            // declare `fix` is refused for that, not for its scope.
+            adapter.require(intention, &[Capability::Check, Capability::Fix])?;
             return Err(DiagnoseError::FixNotLimited {
                 adapter: adapter.name().to_owned(),
                 intention: intention.to_owned(),
