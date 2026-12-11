@@ -446,11 +446,15 @@ impl Painter {
         let dot = self.paint(Role::Dim, symbols.dot);
         let checked = self.paint(
             Role::Dim,
-            &format!(
-                "{} checked in {}",
-                plural(report.files_checked, "file", "files"),
-                duration(report.duration_ms)
-            ),
+            &if report.files_unknown {
+                format!("in {}", duration(report.duration_ms))
+            } else {
+                format!(
+                    "{} checked in {}",
+                    plural(report.files_checked, "file", "files"),
+                    duration(report.duration_ms)
+                )
+            },
         );
         let uncovered: String = self
             .uncovered(report, "  ")

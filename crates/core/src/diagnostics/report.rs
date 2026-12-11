@@ -168,6 +168,9 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// How many files the providers checked.
     pub files_checked: u32,
+    /// Whether the providers gave no count of files (clippy prints none): the terminal view then
+    /// does not print one, and `files_checked` stays 0 in the JSON document.
+    pub files_unknown: bool,
     /// How long the command took.
     pub duration_ms: u64,
     /// The text of the files the findings point to, by path.
@@ -223,6 +226,7 @@ impl Report {
             tool_version: tool_version.into(),
             diagnostics,
             files_checked: 0,
+            files_unknown: false,
             duration_ms: 0,
             sources: BTreeMap::new(),
             refused_sources: BTreeSet::new(),
@@ -240,6 +244,13 @@ impl Report {
     #[must_use]
     pub const fn files_checked(mut self, files: u32) -> Self {
         self.files_checked = files;
+        self
+    }
+
+    /// The same result, marked as having no count of files checked.
+    #[must_use]
+    pub const fn files_checked_unknown(mut self) -> Self {
+        self.files_unknown = true;
         self
     }
 

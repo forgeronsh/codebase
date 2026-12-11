@@ -456,6 +456,8 @@ fn scope_of(adapter: &Adapter, intention: &str) -> Option<Scope> {
 struct Provided {
     diagnostics: Vec<Diagnostic>,
     files_checked: u32,
+    /// Whether a workspace-scoped provider ran and gave no count of files.
+    files_unknown: bool,
     duration_ms: u64,
     /// The files no adapter covered, with their types.
     uncovered: Vec<(String, String)>,
@@ -470,6 +472,11 @@ impl Provided {
         let report = Report::new(env!("CARGO_PKG_VERSION"), self.diagnostics)
             .files_checked(self.files_checked)
             .duration_ms(self.duration_ms);
+        let report = if self.files_unknown {
+            report.files_checked_unknown()
+        } else {
+            report
+        };
         let report = self
             .uncovered
             .into_iter()
@@ -505,6 +512,7 @@ fn run_routed(
     let mut merged = Provided {
         diagnostics: Vec::new(),
         files_checked: 0,
+        files_unknown: false,
         duration_ms: 0,
         uncovered: routing
             .uncovered()
@@ -540,6 +548,7 @@ fn run_routed(
             .diagnostics
             .extend(hook::within(provided.diagnostics, &own));
         merged.files_checked = merged.files_checked.saturating_add(provided.files_checked);
+        merged.files_unknown |= provided.files_unknown;
         merged.batched.extend(provided.batched);
     }
     merged.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -583,6 +592,7 @@ fn check(
     let mut provided = Provided {
         diagnostics: Vec::new(),
         files_checked: 0,
+        files_unknown: false,
         duration_ms: 0,
         uncovered: Vec::new(),
         failed: Vec::new(),
@@ -604,6 +614,7 @@ fn check(
         seen.extend(new.iter().map(identity));
         provided.diagnostics.extend(new);
         provided.files_checked = provided.files_checked.saturating_add(next.files_checked);
+        provided.files_unknown |= next.files_unknown;
         provided.duration_ms = provided.duration_ms.saturating_add(next.duration_ms);
     }
     if count > 1 {
@@ -770,6 +781,8 @@ fn check_once(
     Ok(Provided {
         diagnostics: findings.diagnostics,
         files_checked: findings.files_checked,
+        files_unknown: findings.files_checked == 0
+            && scope_of(adapter, intention) == Some(Scope::Workspace),
         duration_ms,
         uncovered: Vec::new(),
         failed: Vec::new(),
