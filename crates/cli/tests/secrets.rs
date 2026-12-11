@@ -1210,15 +1210,42 @@ fn a_range_does_not_read_the_staged_files_nor_the_history_the_unreachable_index(
 
 // ---- round 2 of the review: merge commits, and a range at the edge of a shallow clone
 
-/// Whether git, run in `root` away from any repository the test runs in, succeeds. A merge that
-/// conflicts does not.
-fn git_succeeds(root: &Path, args: &[&str]) -> bool {
+/// Runs git in `root`, away from any repository the test runs in and with the identity of the
+/// tests (a merge makes a commit, and a runner may have none), and returns its output.
+fn git_try(root: &Path, args: &[&str]) -> Output {
     let mut git = Command::new("git");
-    git.args(args).current_dir(root);
+    git.args([
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "merge.autoStash=false",
+    ])
+    .args(args)
+    .current_dir(root);
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
         git.env_remove(name);
     }
-    git.output().unwrap().status.success()
+    git.output().unwrap()
+}
+
+/// Whether git succeeds. A merge that conflicts does not.
+fn git_succeeds(root: &Path, args: &[&str]) -> bool {
+    git_try(root, args).status.success()
+}
+
+/// Runs git and says why when it fails, with what it printed.
+fn git_must(root: &Path, args: &[&str]) {
+    let output = git_try(root, args);
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// A repository where `main` and `side` change the same line, and the merge that resolves the
@@ -1265,10 +1292,10 @@ fn a_secret_added_by_a_merge_without_a_conflict_is_reported_too() {
     repo.commit_clean("side.txt", "side");
     git(&repo.root, &["checkout", "-q", "-"]);
     let before = repo.commit_clean("main.txt", "main");
-    assert!(git_succeeds(
+    git_must(
         &repo.root,
-        &["merge", "-q", "--no-commit", "--no-ff", "side"]
-    ));
+        &["merge", "-q", "--no-commit", "--no-ff", "side"],
+    );
     let merge = repo.commit_adding("dir/evil.txt", "a merge that adds a file");
     let range = format!("{before}..HEAD");
     for args in [&["--history"][..], &["--range", &range][..]] {
@@ -1288,10 +1315,7 @@ fn a_merge_that_only_combines_its_parents_adds_no_finding_and_a_side_secret_is_o
     let on_side = repo.commit_adding("on-side.txt", "a secret on side");
     git(&repo.root, &["checkout", "-q", "-"]);
     repo.commit_clean("main.txt", "main goes on");
-    assert!(git_succeeds(
-        &repo.root,
-        &["merge", "-q", "--no-edit", "--no-ff", "side"]
-    ));
+    git_must(&repo.root, &["merge", "-q", "--no-edit", "--no-ff", "side"]);
     let merge = git_out(&repo.root, &["rev-parse", "HEAD"]);
     let range = format!("{base}..HEAD");
     for args in [
@@ -1336,10 +1360,7 @@ fn merges_are_read_as_what_they_changed_only_when_the_scope_holds_one() {
     assert_eq!(run.code, Some(0), "{run:?}");
     let (args, ..) = repo.recorded_all();
     assert!(!args.iter().any(|arg| arg.contains("remerge")), "{args:?}");
-    assert!(git_succeeds(
-        &repo.root,
-        &["merge", "-q", "--no-edit", "--no-ff", "side"]
-    ));
+    git_must(&repo.root, &["merge", "-q", "--no-edit", "--no-ff", "side"]);
     let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
     let run = repo.run(&["--range", &format!("{base}..HEAD")]);
     assert_eq!(run.code, Some(0), "{run:?}");
@@ -1397,10 +1418,7 @@ fn a_range_that_reaches_the_edge_of_a_shallow_clone_is_refused_not_read_as_short
     let clone = shallow_clone(&repo, "shallow-edge-clone", "1");
     // The base is fetched, and not what is between it and the head: the range lists the head
     // only, and the commit with the secret is not there.
-    assert!(git_succeeds(
-        &clone,
-        &["fetch", "-q", "--depth", "1", "origin", &base]
-    ));
+    git_must(&clone, &["fetch", "-q", "--depth", "1", "origin", &base]);
     let range = format!("{base}..{head}");
     assert_eq!(
         git_out(&clone, &["rev-list", &range]).lines().count(),
