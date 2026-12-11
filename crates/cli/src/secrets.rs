@@ -75,6 +75,8 @@ enum SecretsError {
         .0
     )]
     Usage(String),
+    #[error("{0}")]
+    Interrupts(String),
     #[error("`{revision}` is not a commit of this repository{}", if *.shallow { SHALLOW_HINT } else { "" })]
     NotACommit { revision: String, shallow: bool },
     #[error(
@@ -369,6 +371,20 @@ fn unset_git_environment(command: &mut Command) {
     }
 }
 
+/// Removes from the scanner's environment every `GITLEAKS_*` variable: gitleaks reads its
+/// configuration, its ignore file, its rules and its report options from them, and a caller's
+/// variable would replace what Codebase gives it on the command line or hide a finding.
+fn unset_scanner_environment(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_str()
+            .is_some_and(|name| name.to_ascii_uppercase().starts_with("GITLEAKS_"))
+        {
+            command.env_remove(name);
+        }
+    }
+}
+
 /// The trace2 targets, turned off: the environment comes before the user's and the system's
 /// configuration (`trace2.normalTarget` and the like), where git reads them.
 const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
@@ -409,6 +425,11 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
     let (request, json) = parse(args)?;
     let started = Instant::now();
     let start = std::env::current_dir().map_err(SecretsError::CurrentDir)?;
+    // An interrupt (Ctrl-C, SIGTERM, SIGHUP) stops the run through the runner, and so ends it
+    // by its own return: the temporary folder below is removed by its `Drop`, which a signal
+    // that ended the process would skip.
+    codebase_runtime::interrupt::install()
+        .map_err(|error| SecretsError::Interrupts(error.to_string()))?;
     let folder = ConfigurationFolder::create()?;
     let mut places = locations(&start);
     places.extend(neutral_git(&folder.order, &folder.no_grafts));
@@ -451,9 +472,11 @@ fn secrets(args: &[String]) -> Result<u8, SecretsError> {
     };
     let mut report = Report::new(env!("CARGO_PKG_VERSION"), diagnostics)
         .duration_ms(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-    if let Some(files) = files_checked {
-        report = report.files_checked(files);
-    }
+    // A scan of commits counts commits, not files: it must not read as a scan of 0 files.
+    report = match files_checked {
+        Some(files) => report.files_checked(files),
+        None => report.files_checked_unknown(),
+    };
     let code = report.exit_code();
     if json {
         let document = to_json(&report).map_err(|error| SecretsError::Json(error.to_string()))?;
@@ -855,8 +878,19 @@ fn limits(root: &Path) -> Result<Limits, SecretsError> {
     let text = std::fs::read_to_string(&path)
         .map_err(|error| config(format!("cannot be read: {error}")))?;
     let parsed = Config::parse(&text).map_err(|error| config(error.message().to_owned()))?;
-    Ok(parsed.limits())
+    // A security check's limits are not the repository's alone to set: a pull request that
+    // lowered them would make the check fail on every run, and one that raised them without end
+    // would hang a hook. The configuration moves them between the defaults and a ceiling.
+    Ok(parsed.limits().within(
+        Limits::DEFAULT_TIMEOUT_SECONDS..=SECRETS_MAX_TIMEOUT_SECONDS,
+        Limits::DEFAULT_OUTPUT_MIB..=SECRETS_MAX_OUTPUT_MIB,
+    ))
 }
+
+/// The longest a repository's configuration can make a scan run, in seconds: an hour.
+const SECRETS_MAX_TIMEOUT_SECONDS: u64 = 3600;
+/// The most a repository's configuration can let a scan print, in mebibytes.
+const SECRETS_MAX_OUTPUT_MIB: u64 = 1024;
 
 /// What the scanner is called in a message about a run of it, without the files it is given.
 fn command_name(scope: &Scope) -> String {
@@ -897,6 +931,7 @@ fn run_scanner(
         .envs(scanner_places(places, &source))
         .current_dir(root);
     unset_git_environment(&mut provider);
+    unset_scanner_environment(&mut provider);
     let bounds = runner::Limits {
         timeout: limits.timeout(),
         output_bytes: usize::try_from(limits.output_bytes()).unwrap_or(usize::MAX),

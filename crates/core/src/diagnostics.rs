@@ -208,6 +208,9 @@ pub struct Diagnostic {
     /// The central rule of the equivalence class of `rule`. Private on purpose: only the rule map
     /// sets it ([`rule_map`]), never a provider's output, so that it cannot claim one.
     central: Option<String>,
+    /// The commit it was found in, when the provider scans commits: an object id the reader
+    /// checked. The sentence of the message may say it too, for a person; nothing reads it back.
+    pub commit: Option<String>,
 }
 
 impl Diagnostic {
@@ -227,6 +230,7 @@ impl Diagnostic {
             location: None,
             fix: None,
             central: None,
+            commit: None,
         }
     }
 
@@ -234,6 +238,13 @@ impl Diagnostic {
     #[must_use]
     pub fn at(mut self, location: Location) -> Self {
         self.location = Some(location);
+        self
+    }
+
+    /// The same finding, in a commit.
+    #[must_use]
+    pub fn in_commit(mut self, id: impl Into<String>) -> Self {
+        self.commit = Some(id.into());
         self
     }
 

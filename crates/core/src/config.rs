@@ -81,6 +81,25 @@ impl Limits {
     /// The largest output limit the configuration accepts, in mebibytes.
     pub const MAX_OUTPUT_MIB: u64 = 4096;
 
+    /// The limits with the timeout and the output limit brought into the given ranges, in
+    /// seconds and in mebibytes: for a check whose limits a repository's configuration may move,
+    /// but only so far.
+    #[must_use]
+    pub fn within(
+        self,
+        timeout_seconds: std::ops::RangeInclusive<u64>,
+        output_mib: std::ops::RangeInclusive<u64>,
+    ) -> Self {
+        Self {
+            timeout_seconds: self
+                .timeout_seconds
+                .clamp(*timeout_seconds.start(), *timeout_seconds.end()),
+            output_mib: self
+                .output_mib
+                .clamp(*output_mib.start(), *output_mib.end()),
+        }
+    }
+
     /// How long a run may take.
     #[must_use]
     pub const fn timeout(&self) -> Duration {

@@ -1901,3 +1901,97 @@ fn a_range_of_a_shallow_clone_that_is_complete_is_scanned() {
     assert!(run.stdout.contains("new.txt:3"), "{}", run.stdout);
     assert!(run.stdout.contains(&added), "{}", run.stdout);
 }
+
+/// A SIGTERM during the scan ends the run by its own return, so that the temporary folder of the
+/// run goes: no `codebase-secrets-*` is left in the temporary folder, and the run gives no result.
+#[cfg(unix)]
+#[test]
+fn a_run_stopped_by_sigterm_leaves_no_temporary_folder() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let repo = Repo::new("sigterm");
+    repo.stage_secret("a.txt");
+    let mut command = repo.command(&["--staged"]);
+    command
+        .env("STANDIN_MODE", "hang")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    // The stand-in writes its record as soon as it starts: the scan is running.
+    let limit = Instant::now() + Duration::from_secs(60);
+    while !repo.record.exists() {
+        assert!(Instant::now() < limit, "the scanner never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < limit, "the run did not end after SIGTERM");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(2), "{status:?}");
+    let left: Vec<String> = fs::read_dir(&repo.tmp)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("codebase-secrets-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_gitleaks_variable_of_the_environment_does_not_reach_the_scanner() {
+    // The stand-in fails when any `GITLEAKS_*` variable reaches it: the run is a clean pass.
+    let repo = Repo::new("gitleaks-env");
+    repo.write("a.txt", "nothing\n");
+    repo.stage("a.txt");
+    let run = repo.run_with(
+        &["--staged"],
+        &[
+            ("GITLEAKS_CONFIG", "/nonexistent"),
+            ("GITLEAKS_ENABLE_RULES", "none"),
+        ],
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn a_repository_cannot_lower_the_limits_of_the_scan_below_the_defaults() {
+    // The configuration asks for a timeout of 1 s; the stand-in takes 2: the scan still ends, as
+    // the limit is kept at the default (300 s).
+    let repo = Repo::new("limits-floor");
+    repo.write(
+        ".codebase/config.toml",
+        "[limits]\ntimeout_seconds = 1\noutput_mib = 1\n",
+    );
+    repo.write("a.txt", "nothing\n");
+    repo.stage("a.txt");
+    let run = repo.run_with(&["--staged"], &[("STANDIN_MODE", "slow")]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn a_scan_of_commits_does_not_say_it_checked_0_files() {
+    let repo = Repo::new("commits-no-files");
+    repo.commit_clean("a.txt", "one");
+    repo.commit_clean("b.txt", "two");
+    repo.commit_clean("c.txt", "three");
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("files checked"), "{}", run.stdout);
+    let document = json(&repo.run(&["--history", "--json"]));
+    assert_eq!(document["summary"]["files_unknown"], true, "{document}");
+    // The staged scope counts the files it was given.
+    repo.write("d.txt", "four\n");
+    repo.stage("d.txt");
+    let staged = json(&repo.run(&["--staged", "--json"]));
+    assert_eq!(staged["summary"]["files_unknown"], false, "{staged}");
+    assert_eq!(staged["summary"]["files_checked"], 1, "{staged}");
+}
