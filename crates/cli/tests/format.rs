@@ -51,23 +51,33 @@ const FORMATTED: &str = include_str!("fixtures/format/src/formatted.rs");
 
 /// A copy of the format fixture, a git repository whose files are not yet added.
 struct Repo {
+    /// The folder `.codebase` is in, where the command runs.
     root: PathBuf,
+    /// The folder git's repository is in: `root`, or a folder above it.
+    top: PathBuf,
 }
 
 impl Repo {
     fn new(test: &str) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        Self::in_folder(test, None)
+    }
+
+    /// The fixture in `folder` of the git repository, when there is one: the repository is above
+    /// the folder `.codebase` is in.
+    fn in_folder(test: &str, folder: Option<&str>) -> Self {
+        let top = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("format")
             .join(test);
-        if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
+        if top.exists() {
+            fs::remove_dir_all(&top).unwrap();
         }
+        let root = folder.map_or_else(|| top.clone(), |folder| top.join(folder));
         copy_tree(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format"),
             &root,
         );
-        git(&root, &["init", "-q"]);
-        Self { root }
+        git(&top, &["init", "-q"]);
+        Self { root, top }
     }
 
     fn write(&self, file: &str, text: &str) {
@@ -444,4 +454,443 @@ fn a_fix_that_does_not_end_normally_is_a_failed_provider_and_gives_exit_2() {
         "{run:?}"
     );
     assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+// `--staged`: the selection is what git has in its index, and a staged file that also has
+// unstaged changes is checked and fixed as staged, its unstaged part set aside meanwhile.
+
+/// Another file rustfmt would change. No module declares it, so rustfmt reads it only when it is
+/// given.
+const OTHER: &str = "pub fn other(a:i32)->i32{a}\n";
+
+/// Lines a person added to a file after staging it. They come after the last line of the
+/// fixture, so rustfmt's changes are not next to them.
+const UNSTAGED_TAIL: &str = "\n// not staged\n";
+
+impl Repo {
+    fn git_output(&self, args: &[&str]) -> String {
+        let mut git = Command::new("git");
+        git.args(args).current_dir(&self.root);
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            git.env_remove(name);
+        }
+        let output = git.output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn stage(&self, files: &[&str]) {
+        let mut args = vec!["add", "--"];
+        args.extend(files);
+        self.git_output(&args);
+    }
+
+    /// What the index holds for `file`.
+    fn staged(&self, file: &str) -> String {
+        self.git_output(&["cat-file", "-p", &format!(":{file}")])
+    }
+
+    /// The whole index: mode, blob and path of every entry.
+    fn index(&self) -> String {
+        self.git_output(&["ls-files", "-s"])
+    }
+
+    /// Whether a run left something set aside in git's folder.
+    fn left_over(&self) -> bool {
+        self.top.join(".git").join("codebase-staged").exists()
+    }
+}
+
+#[test]
+fn staged_check_reports_only_the_staged_file() {
+    let repo = Repo::new("staged-check");
+    repo.write("src/other.rs", OTHER);
+    repo.stage(&["src/unformatted.rs"]);
+    // Without the scope both files are findings, so the scope is what leaves one out.
+    let whole = repo.codebase(&["format", "--check", "--json"]);
+    assert_eq!(whole.code, Some(1), "{whole:?}");
+    assert_eq!(
+        whole.document()["diagnostics"].as_array().unwrap().len(),
+        2,
+        "{whole:?}"
+    );
+    for args in [
+        ["format", "--staged", "--check", "--json"],
+        ["format", "--check", "--json", "--staged"],
+    ] {
+        let run = repo.codebase(&args);
+        assert_eq!(run.code, Some(1), "{run:?}");
+        let document = run.document();
+        let diagnostics = document["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{run:?}");
+        assert_eq!(diagnostics[0]["location"]["path"], "src/unformatted.rs");
+        assert_eq!(document["summary"]["files_checked"], 1, "{run:?}");
+        assert!(!run.stdout.contains("other.rs"), "{run:?}");
+    }
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn staged_fix_formats_and_stages_the_staged_file_and_leaves_the_unstaged_one_byte_identical() {
+    let repo = Repo::new("staged-fix");
+    let expected = formatted_by_rustfmt("staged-fix");
+    repo.write("src/other.rs", OTHER);
+    repo.stage(&["src/unformatted.rs"]);
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), expected);
+    // The fix is part of what will be committed.
+    assert_eq!(repo.staged("src/unformatted.rs"), expected);
+    assert_eq!(repo.read("src/other.rs").as_bytes(), OTHER.as_bytes());
+    // Nothing else was staged.
+    assert_eq!(
+        repo.git_output(&["diff", "--cached", "--name-only"]).trim(),
+        "src/unformatted.rs"
+    );
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_partly_staged_file_is_checked_as_staged_and_its_unstaged_part_comes_back_unchanged() {
+    let repo = Repo::new("partly-check");
+    // The commit would hold the formatted file; the working tree has gone back to unformatted text.
+    repo.write("src/unformatted.rs", &formatted_by_rustfmt("partly-check"));
+    repo.stage(&["src/unformatted.rs"]);
+    repo.write("src/unformatted.rs", UNFORMATTED);
+    let index = repo.index();
+    // The working-tree copy is a finding, so a pass can only come from the staged content.
+    let whole = repo.codebase(&["format", "--check"]);
+    assert_eq!(whole.code, Some(1), "{whole:?}");
+    let run = repo.codebase(&["format", "--staged", "--check"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+    assert_eq!(repo.index(), index);
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_partly_staged_file_whose_staged_content_is_unformatted_is_a_finding_whatever_the_working_tree_holds()
+ {
+    let repo = Repo::new("partly-check-finding");
+    let formatted = formatted_by_rustfmt("partly-check-finding");
+    repo.stage(&["src/unformatted.rs"]);
+    repo.write("src/unformatted.rs", &formatted);
+    let index = repo.index();
+    let run = repo.codebase(&["format", "--staged", "--check", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    assert_eq!(document["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(repo.read("src/unformatted.rs"), formatted);
+    assert_eq!(repo.index(), index);
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_fix_of_a_partly_staged_file_is_staged_and_the_unstaged_part_comes_back_on_top_of_it() {
+    let repo = Repo::new("partly-fix");
+    let expected = formatted_by_rustfmt("partly-fix");
+    repo.stage(&["src/unformatted.rs"]);
+    repo.write(
+        "src/unformatted.rs",
+        &format!("{UNFORMATTED}{UNSTAGED_TAIL}"),
+    );
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    // The commit gets the staged content, formatted, and not a line the person did not stage.
+    assert_eq!(repo.staged("src/unformatted.rs"), expected);
+    // The working tree keeps the unstaged lines, on top of the fix.
+    assert_eq!(
+        repo.read("src/unformatted.rs"),
+        format!("{expected}{UNSTAGED_TAIL}")
+    );
+    let unstaged = repo.git_output(&["diff", "--", "src/unformatted.rs"]);
+    assert!(unstaged.contains("+// not staged"), "{unstaged}");
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_partly_staged_file_that_needs_no_fix_gets_its_unstaged_part_back_byte_for_byte() {
+    let repo = Repo::new("partly-noop");
+    let formatted = formatted_by_rustfmt("partly-noop");
+    repo.write("src/unformatted.rs", &formatted);
+    repo.stage(&["src/unformatted.rs"]);
+    // Unformatted, as the unstaged part may be: the run must not see it, so must not fix it.
+    let unstaged = format!("{formatted}\npub fn extra( ) {{}}\n");
+    repo.write("src/unformatted.rs", &unstaged);
+    let index = repo.index();
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(
+        repo.read("src/unformatted.rs").as_bytes(),
+        unstaged.as_bytes()
+    );
+    assert_eq!(repo.index(), index);
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_fix_that_touches_the_lines_of_an_unstaged_change_exits_2_names_the_file_and_changes_nothing() {
+    let repo = Repo::new("partly-conflict");
+    repo.stage(&["src/unformatted.rs"]);
+    // The unstaged change is on the line rustfmt rewrites.
+    let edited = UNFORMATTED.replacen(
+        "pub fn add(a:i32,b:i32)->i32{",
+        "pub fn add(a:i32,b:i32,c:i32)->i32{",
+        1,
+    );
+    assert_ne!(edited, UNFORMATTED);
+    repo.write("src/unformatted.rs", &edited);
+    let index = repo.index();
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("src/unformatted.rs"), "{run:?}");
+    // The unstaged change is where it was, byte for byte, and nothing was staged.
+    assert_eq!(
+        repo.read("src/unformatted.rs").as_bytes(),
+        edited.as_bytes()
+    );
+    assert_eq!(repo.index(), index);
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_run_that_ends_with_a_failed_provider_still_restores_the_unstaged_part() {
+    let repo = Repo::new("partly-failed");
+    repo.write("src/broken.rs", "fn broken( {\n");
+    repo.stage(&["src/unformatted.rs", "src/broken.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    let index = repo.index();
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--staged", mode, "--json"]);
+        assert_eq!(run.code, Some(2), "{mode}: {run:?}");
+        assert_eq!(
+            repo.read("src/unformatted.rs").as_bytes(),
+            edited.as_bytes()
+        );
+        assert_eq!(repo.index(), index, "{mode}");
+        assert!(!repo.left_over(), "{mode}");
+    }
+}
+
+#[test]
+fn a_refusal_after_the_unstaged_part_was_set_aside_still_restores_it() {
+    // The staged `lib.rs` declares modules the selection leaves out, and rustfmt would rewrite
+    // the unformatted one: the fix refuses, after the unstaged part of `lib.rs` was set aside.
+    let repo = Repo::new("partly-refused");
+    repo.stage(&["src/lib.rs"]);
+    let edited = format!("{}// not staged\n", repo.read("src/lib.rs"));
+    repo.write("src/lib.rs", &edited);
+    let index = repo.index();
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("not in the selection"), "{run:?}");
+    assert_eq!(repo.read("src/lib.rs").as_bytes(), edited.as_bytes());
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+    assert_eq!(repo.index(), index);
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn with_nothing_staged_the_run_passes_and_starts_no_provider() {
+    let repo = Repo::new("nothing-staged");
+    repo.write("src/other.rs", OTHER);
+    // A provider that cannot be found would make the run exit 2: a pass shows none was started.
+    adapter_with(&repo, |text| {
+        text.replace(
+            "executable = \"rustfmt\"",
+            "executable = \"no-such-formatter\"",
+        )
+    });
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--staged", mode, "--json"]);
+        assert_eq!(run.code, Some(0), "{mode}: {run:?}");
+        let document = run.document();
+        assert_eq!(document["ok"], true, "{mode}");
+        assert_eq!(document["failed"].as_array().unwrap().len(), 0, "{mode}");
+        assert_eq!(document["diagnostics"].as_array().unwrap().len(), 0);
+        assert_eq!(document["summary"]["files_checked"], 0, "{mode}");
+    }
+    assert_eq!(repo.read("src/other.rs"), OTHER);
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
+}
+
+#[test]
+fn an_adapter_that_cannot_be_limited_to_the_staged_files_gives_exit_2_before_anything_is_set_aside()
+{
+    let repo = Repo::new("staged-workspace");
+    adapter_with(&repo, |text| {
+        text.replace("\"check\", \"fix\", \"files\", ", "\"check\", \"fix\", ")
+            .replace("scope = \"files\"\n", "")
+            .replace(", \"--\", \"{files}\"]", "]")
+            .replace(
+                "executable = \"rustfmt\"",
+                "executable = \"no-such-formatter\"",
+            )
+    });
+    repo.stage(&["src/unformatted.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--staged", mode]);
+        assert_eq!(run.code, Some(2), "{mode}: {run:?}");
+        assert!(run.stdout.is_empty(), "{mode}: {run:?}");
+        assert!(run.stderr.contains("`rustfmt`"), "{mode}: {run:?}");
+        assert!(run.stderr.contains("workspace"), "{mode}: {run:?}");
+        assert!(run.stderr.contains("--staged"), "{mode}: {run:?}");
+        assert!(!run.stderr.contains("cannot be found"), "{mode}: {run:?}");
+    }
+    assert_eq!(
+        repo.read("src/unformatted.rs").as_bytes(),
+        edited.as_bytes()
+    );
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn a_run_refuses_to_start_over_what_an_earlier_run_left_set_aside() {
+    let repo = Repo::new("left-over");
+    repo.stage(&["src/unformatted.rs"]);
+    let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+    repo.write("src/unformatted.rs", &edited);
+    let left = repo.top.join(".git").join("codebase-staged");
+    fs::create_dir_all(left.join("worktree").join("src")).unwrap();
+    let copy = left.join("worktree").join("src").join("unformatted.rs");
+    fs::write(&copy, "an earlier run's copy\n").unwrap();
+    for mode in ["--check", "--fix"] {
+        let run = repo.codebase(&["format", "--staged", mode]);
+        assert_eq!(run.code, Some(2), "{mode}: {run:?}");
+        assert!(run.stdout.is_empty(), "{mode}: {run:?}");
+        assert!(run.stderr.contains("codebase-staged"), "{mode}: {run:?}");
+        assert_eq!(
+            repo.read("src/unformatted.rs").as_bytes(),
+            edited.as_bytes()
+        );
+        // What the earlier run left is not touched: it may be the only copy.
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            "an earlier run's copy\n"
+        );
+    }
+}
+
+#[test]
+fn staged_files_of_a_repository_above_the_folder_are_the_folder_s_only() {
+    let repo = Repo::in_folder("staged-folder", Some("project"));
+    let expected = formatted_by_rustfmt("staged-folder");
+    fs::write(repo.top.join("outside.rs"), OTHER).unwrap();
+    repo.stage(&["src/unformatted.rs", "../outside.rs"]);
+    repo.write(
+        "src/unformatted.rs",
+        &format!("{UNFORMATTED}{UNSTAGED_TAIL}"),
+    );
+    let run = repo.codebase(&["format", "--staged", "--check", "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = run.document();
+    let diagnostics = document["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{run:?}");
+    assert_eq!(diagnostics[0]["location"]["path"], "src/unformatted.rs");
+    let run = repo.codebase(&["format", "--staged", "--fix"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(repo.staged("src/unformatted.rs"), expected);
+    assert_eq!(
+        repo.read("src/unformatted.rs"),
+        format!("{expected}{UNSTAGED_TAIL}")
+    );
+    // The file staged outside the folder is not the folder's: not fixed, still as staged.
+    assert_eq!(
+        fs::read_to_string(repo.top.join("outside.rs")).unwrap(),
+        OTHER
+    );
+    assert!(!repo.left_over());
+}
+
+#[test]
+fn format_without_a_mode_still_needs_one_with_staged_and_lint_has_no_staged_scope() {
+    let repo = Repo::new("staged-usage");
+    let run = repo.codebase(&["format", "--staged"]);
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("--check"), "{run:?}");
+    // The staged scope of lint is another ticket: lint still refuses the option.
+    let lint = repo.codebase(&["lint", "--staged"]);
+    assert_eq!(lint.code, Some(2), "{lint:?}");
+    assert!(lint.stderr.contains("--staged"), "{lint:?}");
+}
+
+/// Signals reach the process by `kill`, and the provider is a shell: Unix only. The restore on
+/// failure is the same code on every platform and is held by the tests above.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_run_restores_the_unstaged_part() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    for signal in ["INT", "TERM"] {
+        let repo = Repo::new(&format!("interrupted-{}", signal.to_lowercase()));
+        repo.stage(&["src/unformatted.rs"]);
+        let edited = format!("{UNFORMATTED}{UNSTAGED_TAIL}");
+        repo.write("src/unformatted.rs", &edited);
+        // A provider that says it started, then waits for much longer than the test does.
+        repo.write(
+            ".codebase/adapters/rustfmt.toml",
+            "name = \"rustfmt\"\nprovider = \"rustfmt\"\nexecutable = \"sh\"\n\n\
+             [intentions.format]\noutput = \"rustfmt-diff\"\n\
+             capabilities = [\"check\", \"files\", \"position\"]\nscope = \"files\"\n\
+             check = [\"-c\", \": > started; exec sleep 60\", \"sh\", \"{files}\"]\n\
+             languages = [\"rust\"]\n",
+        );
+        let index = repo.index();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_codebase"))
+            .args(["format", "--staged", "--check"])
+            .current_dir(&repo.root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let limit = Instant::now() + Duration::from_secs(60);
+        let started = repo.root.join("started");
+        while !started.exists() {
+            // A run that ends before its provider started has nothing to interrupt.
+            assert!(child.try_wait().unwrap().is_none(), "{signal}: ended early");
+            assert!(
+                Instant::now() < limit,
+                "{signal}: the provider did not start"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // By now the unstaged part is set aside: the file holds the staged content only.
+        assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED, "{signal}");
+        let sent = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= limit {
+                child.kill().unwrap();
+                panic!("{signal}: the run did not end after the signal");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(2), "{signal}");
+        assert_eq!(
+            repo.read("src/unformatted.rs").as_bytes(),
+            edited.as_bytes()
+        );
+        assert_eq!(repo.index(), index, "{signal}");
+        assert!(!repo.left_over(), "{signal}");
+    }
 }
