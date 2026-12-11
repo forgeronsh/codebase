@@ -615,17 +615,19 @@ fn outside_a_repository_the_commands_fail_with_a_message() {
 }
 
 #[test]
-fn the_step_of_a_hook_does_nothing_yet_and_only_the_two_hooks_exist() {
+fn the_step_of_a_hook_runs_its_check_and_only_the_two_hooks_exist() {
     let root = TempDir::new();
     let work = repo(&root);
+    // Nothing is staged, so there is nothing to scan: the step of pre-commit gives no output.
     let run = codebase(&work, &["githooks", "run", "pre-commit"]);
-    assert!(run.status.success());
+    assert!(run.status.success(), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
+    // A message file that does not exist gives no verdict, which is a refusal.
     let msg = codebase(
         &work,
         &["githooks", "run", "commit-msg", ".git/COMMIT_EDITMSG"],
     );
-    assert!(msg.status.success());
+    assert_eq!(msg.status.code(), Some(2));
     let other = codebase(&work, &["githooks", "run", "pre-push"]);
     assert_eq!(other.status.code(), Some(2));
 }
