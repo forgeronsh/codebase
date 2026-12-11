@@ -211,6 +211,9 @@ fn settle(
 struct Guard {
     files: BTreeMap<String, Vec<u8>>,
     links: BTreeMap<String, std::path::PathBuf>,
+    /// Every file that was there before the pass, the selection's included: a file in this set
+    /// is never the tool's creation, so it is never removed.
+    present: BTreeSet<String>,
 }
 
 impl Guard {
@@ -228,6 +231,7 @@ impl Guard {
         let mut found = Vec::new();
         walk(root, root, &mut found);
         for file in found {
+            guard.present.insert(file.clone());
             let covered = FileType::of_path(&file).is_some_and(|kind| languages.contains(&kind));
             if covered && !own.contains(file.as_str()) {
                 guard.keep(root, &file);
@@ -275,8 +279,7 @@ impl Guard {
         let mut now = Vec::new();
         walk(root, root, &mut now);
         for file in now {
-            let known = self.files.contains_key(&file) || self.links.contains_key(&file);
-            if !known && self.covers(&file) {
+            if !self.present.contains(&file) && self.covers(&file) {
                 std::fs::remove_file(root.join(&file)).ok();
                 touched(&file);
             }
@@ -289,6 +292,8 @@ impl Guard {
     }
 
     /// Whether the guard watches the kind of this file: those it took, by type.
+    ///
+    /// Only a file that was not there before the pass is asked: see `present`.
     fn covers(&self, file: &str) -> bool {
         let kind = FileType::of_path(file);
         kind.is_some()
@@ -320,7 +325,11 @@ fn walk(root: &Path, folder: &Path, found: &mut Vec<String>) {
             continue;
         };
         if kind.is_dir() {
-            if entry.file_name() != ".git" {
+            // `.git` is not the repository's files, and the `target` folder at the root is
+            // where the build writes: its generated sources are not the tool's creations, and
+            // reading them every pass costs more than it guards.
+            let build_folder = folder == root && entry.file_name() == "target";
+            if entry.file_name() != ".git" && !build_folder {
                 walk(root, &path, found);
             }
         } else if let Ok(relative) = path.strip_prefix(root) {
