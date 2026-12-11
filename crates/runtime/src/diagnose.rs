@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use codebase_core::adapter::{Adapter, Capability, RequestError, Scope as Tool};
+use codebase_core::adapter::{Adapter, Capability, OutputFormat, RequestError, Scope as Tool};
 use codebase_core::config::{
     ADAPTER_EXTENSION, ADAPTERS_FOLDER, CONFIG_FILE, Codebase, FOLDER, Limits,
 };
@@ -696,6 +696,9 @@ fn check(
     // can report one file in several batches: it is one finding, as the id of a finding says.
     // Only a finding that an earlier batch reported is dropped; all the findings of one output
     // are kept, even two of one rule at one place, which the provider printed on purpose.
+    // A format finding is one per file, whatever line it gives: a file printed under two
+    // configurations is one (CB-191).
+    let by_file = granted.output() == OutputFormat::RustfmtDiff;
     let mut seen: HashSet<String> = HashSet::new();
     for batch in batches {
         let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
@@ -703,9 +706,9 @@ fn check(
         let new: Vec<Diagnostic> = next
             .diagnostics
             .into_iter()
-            .filter(|diagnostic| !seen.contains(&identity(diagnostic)))
+            .filter(|diagnostic| !seen.contains(&identity(diagnostic, by_file)))
             .collect();
-        seen.extend(new.iter().map(identity));
+        seen.extend(new.iter().map(|diagnostic| identity(diagnostic, by_file)));
         provided.diagnostics.extend(new);
         provided.files_checked = provided.files_checked.saturating_add(next.files_checked);
         provided.files_unknown |= next.files_unknown;
@@ -721,16 +724,21 @@ fn check(
 }
 
 /// What the id of a finding in the JSON document is made of: the provider, the rule and the
-/// place. Two findings with the same identity are one.
-fn identity(diagnostic: &Diagnostic) -> String {
+/// place. Two findings with the same identity are one. A finding with no location has nothing
+/// to tell it from another of its rule but its message, which then takes part; a format finding
+/// (`by_file`) is one per file, so its line does not.
+fn identity(diagnostic: &Diagnostic, by_file: bool) -> String {
     let mut key = format!("{}\0{}", diagnostic.provider, diagnostic.rule);
     if let Some(location) = &diagnostic.location {
         key.push('\0');
         key.push_str(&location.path);
-        if let Some(region) = location.region {
+        if let (Some(region), false) = (location.region, by_file) {
             let column = region.start_column.map_or(0, NonZeroU32::get);
             key.push_str(&format!("\0{}:{column}", region.start_line));
         }
+    } else {
+        key.push('\0');
+        key.push_str(&diagnostic.message);
     }
     key
 }
@@ -955,6 +963,7 @@ fn adapter_file(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codebase_core::diagnostics::{Location, Region, Severity};
 
     /// `codebase lint`, as the lint crate gives it: the runtime knows no intention.
     const LINT: Kind = Kind {
@@ -1227,6 +1236,72 @@ mod tests {
             .map(|diagnostic| format!("{:?}", diagnostic.location))
             .collect();
         assert_eq!(ids.len(), 1);
+    }
+
+    #[test]
+    fn a_file_printed_in_two_batches_under_two_configurations_is_one_finding() {
+        let _serial = serial();
+        // `a.rs` declares `sub/m.rs`, which has a `rustfmt.toml` of its own: batch one prints it
+        // under the root's configuration (first change on line 1), batch two under its own
+        // (first change on line 2). One file, one finding, whichever line each batch gives.
+        let root = module_crate("module-two-configurations");
+        std::fs::write(root.join("rustfmt.toml"), "tab_spaces = 2\n").unwrap();
+        std::fs::create_dir_all(root.join("src/sub")).unwrap();
+        std::fs::write(
+            root.join("src/sub/rustfmt.toml"),
+            "tab_spaces = 4\nmax_width = 40\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/a.rs"), "#[path = \"sub/m.rs\"]\nmod m;\n").unwrap();
+        std::fs::write(
+            root.join("src/sub/m.rs"),
+            "pub fn ok() -> i32 {\n    0\n}\n\npub const LONG: [i32; 3] = [1000000, 2000000, 3000000];\n",
+        )
+        .unwrap();
+        std::fs::remove_file(root.join("src/c.rs")).unwrap();
+        let adapter = rustfmt_adapter();
+        let files = vec!["src/a.rs".to_owned(), "src/sub/m.rs".to_owned()];
+        let granted = adapter.require("format", &[Capability::Check]).unwrap();
+        let fixed =
+            batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
+        // The budget holds the longest path alone, never the two together: two batches.
+        let budget = fixed + batches::fixed_cost("", &files[1..]);
+        let provided = check(&root, &adapter, "format", &files, Limits::default(), budget)
+            .unwrap_or_else(|error| panic!("rustfmt failed: {error}"));
+        assert_eq!(provided.batched, vec![("rustfmt".to_owned(), 2)]);
+        assert_eq!(found(&provided), vec!["src/sub/m.rs".to_owned()]);
+    }
+
+    fn located(rule: &str, message: &str, path: Option<&str>, line: u32) -> Diagnostic {
+        let diagnostic = Diagnostic::new("p", rule, Severity::Warning, message);
+        match path {
+            Some(path) => diagnostic
+                .at(Location::file(path).region(Region::line(NonZeroU32::new(line).unwrap()))),
+            None => diagnostic,
+        }
+    }
+
+    #[test]
+    fn two_findings_with_no_location_and_two_messages_are_two_findings() {
+        // A finding with no location (cargo-json makes them) is told from another of its rule
+        // by its message: a later batch printing a different one adds it.
+        let first = located("cfg", "unexpected cfg `a`", None, 0);
+        let other = located("cfg", "unexpected cfg `b`", None, 0);
+        assert_ne!(identity(&first, false), identity(&other, false));
+        // The same finding printed again is still one, and a located one is still told by its place.
+        assert_eq!(identity(&first, false), identity(&first.clone(), false));
+        let at_one = located("r", "m", Some("a.rs"), 1);
+        let at_two = located("r", "other message", Some("a.rs"), 1);
+        assert_eq!(identity(&at_one, false), identity(&at_two, false));
+        assert_ne!(
+            identity(&at_one, false),
+            identity(&located("r", "m", Some("a.rs"), 2), false)
+        );
+        // A format finding is one per file: its line does not tell two apart.
+        assert_eq!(
+            identity(&located("r", "m", Some("a.rs"), 1), true),
+            identity(&located("r", "m", Some("a.rs"), 9), true)
+        );
     }
 
     #[test]
