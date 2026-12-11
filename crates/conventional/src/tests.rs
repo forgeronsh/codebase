@@ -4,8 +4,8 @@ use std::path::Path;
 use codebase_core::output::{Status, commitlint};
 
 use super::{
-    CONFIG, CONFIG_FILE, FORMATTER, FORMATTER_FILE, Finding, Level, NoVerdict, Verdict, arguments,
-    verdict,
+    CONFIG, CONFIG_FILE, Checked, FORMATTER, FORMATTER_FILE, Finding, Level, NoVerdict,
+    RangeOutcome, Verdict, arguments, range_outcome, range_report, verdict,
 };
 
 const REFUSED: &str = r#"{"valid":false,"errorCount":2,"warningCount":0,"results":[{"valid":false,"errors":[{"level":2,"valid":false,"name":"type-case","message":"type must be lower-case"},{"level":2,"valid":false,"name":"type-enum","message":"type must be one of [feat, fix]"}],"warnings":[],"input":"Feat: add parser"}]}
@@ -206,4 +206,115 @@ fn the_report_cannot_drive_the_terminal_with_what_commitlint_or_the_message_hold
     assert!(!report.contains('\u{7}'));
     // Lines of the message stay lines of the message, each indented.
     assert!(report.contains("  Feat: \u{fffd}[2Jadd\u{fffd} parser\n  \u{fffd}]0;x\n"));
+}
+
+fn checked(commit: &str, stdout: &str, code: i32) -> Checked {
+    Checked {
+        commit: commit.to_owned(),
+        result: verdict(Status::Exited(code), stdout.as_bytes()).map_err(|error| error.to_string()),
+    }
+}
+
+fn no_verdict(commit: &str) -> Checked {
+    Checked {
+        commit: commit.to_owned(),
+        result: Err("commitlint ended with exit code 9".to_owned()),
+    }
+}
+
+#[test]
+fn a_refusal_in_a_range_names_the_commit_the_rules_and_the_message() {
+    let verdict = verdict(Status::Exited(1), REFUSED.as_bytes()).unwrap();
+    assert_eq!(
+        verdict.report_for("3f2a9c1"),
+        "codebase: commit 3f2a9c1 refused by commitlint (2 errors)\n\
+         \x20 error type-case: type must be lower-case\n\
+         \x20 error type-enum: type must be one of [feat, fix]\n\
+         the message:\n\
+         \x20 Feat: add parser\n"
+    );
+}
+
+#[test]
+fn a_warning_in_a_range_names_the_commit_and_a_clean_commit_says_nothing() {
+    let warned = verdict(Status::Exited(0), WARNED.as_bytes()).unwrap();
+    assert_eq!(
+        warned.report_for("3f2a9c1"),
+        "codebase: commit 3f2a9c1 accepted by commitlint (1 warning)\n\
+         \x20 warning body-leading-blank: body must have leading blank line\n"
+    );
+    let clean = verdict(Status::Exited(0), CLEAN.as_bytes()).unwrap();
+    assert_eq!(clean.report_for("3f2a9c1"), "");
+}
+
+#[test]
+fn a_range_of_accepted_messages_is_accepted_and_says_nothing() {
+    let range = [checked("aaaaaaa", CLEAN, 0), checked("bbbbbbb", CLEAN, 0)];
+    assert_eq!(range_outcome(&range), RangeOutcome::Accepted);
+    assert_eq!(range_report(&range), "");
+}
+
+#[test]
+fn one_refused_message_refuses_the_range_and_only_that_commit_is_named() {
+    let range = [
+        checked("aaaaaaa", CLEAN, 0),
+        checked("bbbbbbb", REFUSED, 1),
+        checked("ccccccc", CLEAN, 0),
+    ];
+    assert_eq!(range_outcome(&range), RangeOutcome::Refused);
+    let report = range_report(&range);
+    assert!(
+        report.contains("commit bbbbbbb refused by commitlint (2 errors)"),
+        "{report}"
+    );
+    assert!(report.contains("error type-case"), "{report}");
+    assert!(
+        !report.contains("aaaaaaa") && !report.contains("ccccccc"),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("codebase: 3 commits checked, 1 refused, 0 without a verdict\n"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_commit_without_a_verdict_is_never_an_acceptance_of_the_range() {
+    let range = [checked("aaaaaaa", CLEAN, 0), no_verdict("bbbbbbb")];
+    assert_eq!(range_outcome(&range), RangeOutcome::NoVerdict);
+    let report = range_report(&range);
+    assert!(
+        report.contains(
+            "codebase: no verdict on commit bbbbbbb: commitlint ended with exit code 9\n"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("codebase: 2 commits checked, 0 refused, 1 without a verdict\n"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_refusal_wins_over_a_missing_verdict_and_both_are_told() {
+    let range = [no_verdict("aaaaaaa"), checked("bbbbbbb", REFUSED, 1)];
+    assert_eq!(range_outcome(&range), RangeOutcome::Refused);
+    let report = range_report(&range);
+    assert!(report.contains("no verdict on commit aaaaaaa"), "{report}");
+    assert!(report.contains("commit bbbbbbb refused"), "{report}");
+}
+
+#[test]
+fn a_warning_does_not_refuse_the_range_but_is_told() {
+    let range = [checked("aaaaaaa", WARNED, 0)];
+    assert_eq!(range_outcome(&range), RangeOutcome::Accepted);
+    assert!(range_report(&range).contains("commit aaaaaaa accepted by commitlint (1 warning)"));
+}
+
+#[test]
+fn a_range_of_one_commit_says_commit_and_not_commits() {
+    assert!(
+        range_report(&[checked("aaaaaaa", REFUSED, 1)])
+            .ends_with("codebase: 1 commit checked, 1 refused, 0 without a verdict\n")
+    );
 }

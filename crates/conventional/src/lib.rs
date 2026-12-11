@@ -154,7 +154,45 @@ pub fn verdict(status: Status, stdout: &[u8]) -> Result<Verdict, NoVerdict> {
     })
 }
 
+/// A commit of a range and commitlint's verdict on its message, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// The commit, by its short hash.
+    pub commit: String,
+    /// The verdict, or the reason there is none.
+    pub result: Result<Verdict, String>,
+}
+
+/// What a range comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeOutcome {
+    /// Every message was accepted.
+    Accepted,
+    /// At least one message was refused.
+    Refused,
+    /// Some message has no verdict, and none was refused.
+    NoVerdict,
+}
+
+/// What the range comes to.
+#[must_use]
+pub fn range_outcome(_checked: &[Checked]) -> RangeOutcome {
+    RangeOutcome::Accepted
+}
+
+/// What to tell the person about the range.
+#[must_use]
+pub fn range_report(_checked: &[Checked]) -> String {
+    String::new()
+}
+
 impl Verdict {
+    /// The report, naming `commit`.
+    #[must_use]
+    pub fn report_for(&self, _commit: &str) -> String {
+        String::new()
+    }
+
     /// Whether commitlint accepts the message.
     #[must_use]
     pub const fn is_accepted(&self) -> bool {
