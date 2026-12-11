@@ -115,8 +115,8 @@ pub enum DiagnoseError {
     )]
     NoUnsafeLevel { adapter: String },
     #[error(
-        "adapter `{adapter}`: its fix also changed `{file}`, which is not in the selection: the \
-         file was put back, but the files of the selection may have been fixed; run the command \
+        "adapter `{adapter}`: its fix also changed `{file}`, which is not in the selection: \
+         put back (or removed, if the tool created it), but the files of the selection may have been fixed; run the command \
          again without `--fix` to see what remains"
     )]
     FixReached { adapter: String, file: String },

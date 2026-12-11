@@ -29,6 +29,7 @@ use std::path::Path;
 use codebase_core::adapter::{Adapter, Capability, Scope};
 use codebase_core::config::Codebase;
 use codebase_core::diagnostics::report::{FailedProvider, reason};
+use codebase_core::filetype::FileType;
 use codebase_core::routing::route;
 
 use super::{DiagnoseError, check, command_line, provider_failure, scope_of, start};
@@ -130,6 +131,7 @@ pub(super) fn run(
         match settle(
             root,
             plan,
+            intention,
             selection.left_out,
             level.max_passes,
             limits,
@@ -177,27 +179,21 @@ fn digests(root: &Path, files: &[String]) -> BTreeMap<String, Option<u64>> {
 fn settle(
     root: &Path,
     plan: &Planned<'_>,
+    intention: &str,
     left_out: &[String],
     max: u32,
     limits: Limits,
     budget: usize,
 ) -> Result<u32, DiagnoseError> {
-    // The bytes of the files a workspace tool could reach and must not change, to put back.
-    let kept: BTreeMap<&str, Vec<u8>> = match plan.scope {
-        Scope::Workspace => left_out
-            .iter()
-            .filter_map(|file| {
-                std::fs::read(root.join(file))
-                    .ok()
-                    .map(|bytes| (file.as_str(), bytes))
-            })
-            .collect(),
-        Scope::Files => BTreeMap::new(),
+    // What a workspace tool could reach and must not change, as it is before the first pass.
+    let guard = match plan.scope {
+        Scope::Workspace => Guard::take(root, plan, intention, left_out),
+        Scope::Files => Guard::default(),
     };
     repeat(max, || {
         let before = digests(root, plan.files);
         fix_once(root, plan, limits, budget)?;
-        if let Some(file) = restore(root, &kept) {
+        if let Some(file) = guard.restore(root) {
             return Err(DiagnoseError::FixReached {
                 adapter: plan.adapter.name().to_owned(),
                 file,
@@ -207,18 +203,134 @@ fn settle(
     })
 }
 
-/// Puts back every file of `kept` that the tool changed, and names the first.
-fn restore(root: &Path, kept: &BTreeMap<&str, Vec<u8>>) -> Option<String> {
-    let mut first = None;
-    for (file, bytes) in kept {
+/// What a workspace tool's fix must leave as it found it: every file of the adapter's languages
+/// that is not in the selection, whether git lists it or not (a generated file git ignores is
+/// still somebody's), and every file git lists that a hook left out, whatever its type. Files
+/// are kept by their bytes and links by their target, and nothing is followed.
+#[derive(Default)]
+struct Guard {
+    files: BTreeMap<String, Vec<u8>>,
+    links: BTreeMap<String, std::path::PathBuf>,
+}
+
+impl Guard {
+    fn take(root: &Path, plan: &Planned<'_>, intention: &str, left_out: &[String]) -> Self {
+        let own: BTreeSet<&str> = plan.files.iter().map(String::as_str).collect();
+        let languages: BTreeSet<FileType> = plan
+            .adapter
+            .intention(intention)
+            .map(|served| served.languages().collect())
+            .unwrap_or_default();
+        let mut guard = Self::default();
+        for file in left_out {
+            guard.keep(root, file);
+        }
+        let mut found = Vec::new();
+        walk(root, root, &mut found);
+        for file in found {
+            let covered = FileType::of_path(&file).is_some_and(|kind| languages.contains(&kind));
+            if covered && !own.contains(file.as_str()) {
+                guard.keep(root, &file);
+            }
+        }
+        guard
+    }
+
+    fn keep(&mut self, root: &Path, file: &str) {
         let path = root.join(file);
-        if std::fs::read(&path).ok().as_ref() != Some(bytes) {
-            // A write that fails leaves the file as the tool made it: the error still names it.
-            std::fs::write(&path, bytes).ok();
-            first.get_or_insert_with(|| (*file).to_owned());
+        if let Ok(target) = std::fs::read_link(&path) {
+            self.links.insert(file.to_owned(), target);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            self.files.insert(file.to_owned(), bytes);
         }
     }
-    first
+
+    /// Puts back what the tool changed (files, links) and removes what it created among the files
+    /// the guard covers, and names every path it touched.
+    fn restore(&self, root: &Path) -> Option<String> {
+        let mut all: BTreeSet<String> = BTreeSet::new();
+        let mut touched = |file: &str| {
+            all.insert(file.to_owned());
+        };
+        for (file, bytes) in &self.files {
+            let path = root.join(file);
+            let unchanged = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+                && std::fs::read(&path).ok().as_ref() == Some(bytes);
+            if !unchanged {
+                // A write that fails leaves the file as the tool made it: the error names it.
+                std::fs::remove_file(&path).ok();
+                std::fs::write(&path, bytes).ok();
+                touched(file);
+            }
+        }
+        for (file, target) in &self.links {
+            let path = root.join(file);
+            if std::fs::read_link(&path).ok().as_ref() != Some(target) {
+                std::fs::remove_file(&path).ok();
+                restore_link(target, &path);
+                touched(file);
+            }
+        }
+        // A file of the guarded kinds that was not there before is the tool's own creation.
+        let mut now = Vec::new();
+        walk(root, root, &mut now);
+        for file in now {
+            let known = self.files.contains_key(&file) || self.links.contains_key(&file);
+            if !known && self.covers(&file) {
+                std::fs::remove_file(root.join(&file)).ok();
+                touched(&file);
+            }
+        }
+        if all.is_empty() {
+            None
+        } else {
+            Some(all.into_iter().collect::<Vec<_>>().join("`, `"))
+        }
+    }
+
+    /// Whether the guard watches the kind of this file: those it took, by type.
+    fn covers(&self, file: &str) -> bool {
+        let kind = FileType::of_path(file);
+        kind.is_some()
+            && self
+                .files
+                .keys()
+                .chain(self.links.keys())
+                .any(|kept| FileType::of_path(kept) == kind)
+    }
+}
+
+#[cfg(unix)]
+fn restore_link(target: &Path, path: &Path) {
+    std::os::unix::fs::symlink(target, path).ok();
+}
+
+#[cfg(not(unix))]
+fn restore_link(_target: &Path, _path: &Path) {}
+
+/// Every file under `folder`, as paths relative to `root` with `/`, links included and not
+/// followed, `.git` left out.
+fn walk(root: &Path, folder: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if entry.file_name() != ".git" {
+                walk(root, &path, found);
+            }
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            let parts: Vec<String> = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            found.push(parts.join("/"));
+        }
+    }
 }
 
 /// The arguments of the fix of an adapter that can fix and be checked after, with the tool's
