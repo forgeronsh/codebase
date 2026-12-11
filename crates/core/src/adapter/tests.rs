@@ -642,6 +642,23 @@ fn a_file_scope_needs_the_placeholder_once_after_the_end_of_options() {
 }
 
 #[test]
+fn the_fix_of_a_file_scoped_adapter_ends_with_the_end_of_options() {
+    let fixing = FILE_LINTER
+        .replace("[\"check\", \"files\"]", "[\"check\", \"fix\", \"files\"]");
+    // The routed files follow the `fix` arguments: `--` last, so that no file is read as an option.
+    let good = fixing.replace("languages", "fix = [\"--fix\", \"--\"]\nlanguages");
+    assert!(Adapter::parse(&good).is_ok());
+    let bare = fixing.replace("languages", "fix = [\"--fix\"]\nlanguages");
+    let message = parse_err(&bare);
+    assert!(message.contains("intentions.lint.fix"), "{message}");
+    assert!(message.contains("`--`"), "{message}");
+    let inside = fixing.replace("languages", "fix = [\"--\", \"--fix\"]\nlanguages");
+    assert!(parse_err(&inside).contains("intentions.lint.fix"));
+    // A workspace-scoped adapter has no files after its `fix`: no such rule.
+    assert!(Adapter::parse(&OXLINT.replace("[\"--fix\"]", "[\"--fix\", \"--strict\"]")).is_ok());
+}
+
+#[test]
 fn a_file_scope_without_check_arguments_is_refused() {
     let source = FILE_LINTER
         .replace("[\"check\", \"files\"]", "[\"files\"]")
