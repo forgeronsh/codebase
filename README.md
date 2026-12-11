@@ -115,6 +115,28 @@ Each run says whether its provider ran to the end, in `invocations[0].executionS
 
 Without `-- -D warnings`, clippy's findings stay warnings: they are reported, and the lint exits with `0`. Either way, each finding has its file, line, column and clippy's rule (`clippy::bool_comparison`, or `unused_variables` for a lint of rustc), once, although cargo prints it again for each target and from its cache. A suggestion clippy prints comes as the finding's fix, safe when clippy marks it `MachineApplicable`, unsafe otherwise; `codebase lint` does not apply it. A build error cargo reports (a type error, a syntax error) is never read as a result: the adapter gives none, and the lint exits with `2`. With `-D warnings`, though, cargo starts no other crate once one fails on its denied lints: the crates not compiled by then (those that depend on it always, others depending on cargo's job order) are missing from its output, with their errors (a type error, a build script that fails). The lint exits with `1` on the denied lints and says nothing of those crates until the lints are fixed (question CB-210). The rules are in [Output dialects](docs/projects.md#output-dialects).
 
+## Leave files out of an intention
+
+By default every file git lists (tracked, or not tracked and not ignored) goes to the intentions. A repository that tracks files on purpose that an intention would refuse, such as a deliberately unformatted test fixture or vendored code, leaves them out in `.codebase/ignore.toml`, one section per intention:
+
+```toml
+# .codebase/ignore.toml
+[all]                                   # every intention
+paths = ["vendor/"]
+
+[format]
+paths = ["tests/fixtures/**/unformatted.rs"]
+
+[lint]
+paths = []
+```
+
+- The sections are `all`, `format` and `lint`. Another section, another field, or `paths` that is not a list of strings is refused, with the line, so that a typo does not leave files in. The file is optional: without it, nothing changes.
+- `paths` are patterns as in a `.gitignore` at the root of the repository: a folder ends with `/`, `!` brings a path back, a later pattern wins. As in git, a path cannot come back when a folder that holds it is left out. An empty line, or a line that starts with `#`, is not a pattern. The repository's own `.gitignore` is not read here: git ignores those files already.
+- An intention leaves out the patterns of `[all]` and of its own section. What `[format]` leaves out, `lint` still checks, and the reverse.
+- A file left out is not an error and not silent: it is listed in `skipped` with the reason `ignored` (`skipped, ignored: 2 files` in the terminal), and, when the files are routed to tools, `files_checked` does not count it.
+- A tool that runs on the whole workspace with no file list still runs on all of it; the findings it gives in a file left out are dropped from the result, and `files_checked` is what the tool reports.
+
 ## Documentation
 
 - [Exit codes and limits of a run](docs/exit-codes-and-limits.md): what `codebase lint` returns, and the timeout and output limits of a provider or a hook.

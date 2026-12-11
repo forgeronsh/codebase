@@ -57,6 +57,8 @@ pub mod skip {
     pub const NOT_UTF8: &str = "not_utf8";
     /// A part of the path is more than a name on some platform (`\`, `:` or NUL).
     pub const INVALID_PART: &str = "invalid_part";
+    /// The repository's `.codebase/ignore.toml` leaves the file out of this intention.
+    pub const IGNORED: &str = "ignored";
 }
 
 /// A file that discovery left out on purpose, so that it is listed rather than skipped in
