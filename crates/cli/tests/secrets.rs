@@ -55,17 +55,14 @@ fn git(root: &Path, args: &[&str]) {
     assert!(git.status().unwrap().success(), "git {args:?}");
 }
 
-/// Puts `git` in `bin`, so that a `PATH` made of `bin` alone still finds it.
-fn link_git(bin: &Path) {
-    let found = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let found = String::from_utf8(found.stdout).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(found.trim(), bin.join("git")).unwrap();
-    #[cfg(not(unix))]
-    fs::copy(found.trim(), bin.join("git.exe")).unwrap();
+/// The folder of the `git` the tests run, found in the `PATH` as the system finds it, so that a
+/// `PATH` made of the stand-in's folder and this one finds git and nothing else.
+fn git_folder() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    let name = format!("git{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&path)
+        .find(|folder| folder.join(&name).is_file())
+        .expect("git is on the PATH")
 }
 
 /// A temporary repository, with the folders a run needs beside it.
@@ -99,8 +96,6 @@ impl Repo {
             bin.join(format!("gitleaks{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
-        // `git` stays reachable in the `PATH` of a run, which holds nothing else.
-        link_git(&bin);
         git(&root, &["init", "-q"]);
         Self {
             root,
@@ -133,8 +128,15 @@ impl Repo {
             .arg("secrets")
             .args(args)
             .current_dir(&self.root)
-            .env("PATH", &self.bin)
+            // The stand-in's folder, then git's: the run finds nothing else, in particular no
+            // gitleaks of the machine.
+            .env(
+                "PATH",
+                std::env::join_paths([&self.bin, &git_folder()]).unwrap(),
+            )
             .env("TMPDIR", &self.tmp)
+            .env("TMP", &self.tmp)
+            .env("TEMP", &self.tmp)
             .env("NO_COLOR", "1")
             .env("STANDIN_SECRET", &self.value)
             .env("STANDIN_RECORD", &self.record)
