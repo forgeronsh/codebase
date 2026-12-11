@@ -470,9 +470,10 @@ fn a_file_rustfmt_cannot_parse_gives_exit_2_after_a_fix() {
         "{run:?}"
     );
     assert_eq!(document["failed"][0]["adapter"], "rustfmt");
-    // The broken file is not rewritten; what rustfmt formatted of the others before it met the
-    // error is its own business, not asserted.
+    // The check that comes before the fix gave no result, so the adapter is not fixed at all: the
+    // broken file is not rewritten, and neither is the unformatted file next to it.
     assert_eq!(repo.read("src/broken.rs"), "fn broken( {\n");
+    assert_eq!(repo.read("src/unformatted.rs"), UNFORMATTED);
 }
 
 #[test]

@@ -45,7 +45,11 @@
 //! check = ["--format=sarif", "--", "{files}"]
 //! languages = ["typescript"]
 //! ```
-//! (with the capability `fix`, `fix = ["--write", "--"]` would follow.)
+//! (with the capability `fix`, `fix = ["--write", "--"]` would follow.) A formatter adapter must
+//! also keep the files its `check` reports and the files its `fix` writes the same: Codebase
+//! runs the `check` on the routed files before a `fix` and refuses when a file outside them
+//! would change, which only holds if both modes walk the same files (as rustfmt's do, through
+//! the `mod` declarations).
 //!
 //! A provider's arguments are reached only through the [`Granted`] intention that
 //! [`Adapter::require`] returns once it has checked the capabilities a request needs:
