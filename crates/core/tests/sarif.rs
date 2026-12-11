@@ -432,3 +432,229 @@ fn dots_inside_a_segment_name_are_kept() {
     }
     assert_eq!(from_sarif(&document).unwrap(), located_in(&paths));
 }
+
+// Valid SARIF 2.1.0 that other tools emit, as opposed to the core's own: each document is first
+// checked against the schema, so that the test cannot read something the schema refuses.
+
+/// Reads a document the schema accepts.
+fn read_valid(document: &Value) -> Vec<Diagnostic> {
+    let text = document.to_string();
+    assert_valid(&text);
+    from_sarif(&text).unwrap()
+}
+
+/// A log of one run of the tool `tool` with these `results`.
+fn log(driver: Value, results: Value) -> Value {
+    serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{ "tool": { "driver": driver }, "results": results }],
+    })
+}
+
+fn located(uri: &str, region: Value) -> Value {
+    serde_json::json!([{
+        "physicalLocation": { "artifactLocation": { "uri": uri }, "region": region }
+    }])
+}
+
+#[test]
+fn runs_and_results_may_be_null() {
+    let none = serde_json::json!({ "version": "2.1.0", "runs": null });
+    assert!(read_valid(&none).is_empty());
+    // `results` is null in the log of a tool that failed to start (3.14.23); the schema says
+    // array only, so this one is not checked against it.
+    let run = serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{ "tool": { "driver": { "name": "t" } }, "results": null }],
+    });
+    assert!(from_sarif(&run.to_string()).unwrap().is_empty());
+}
+
+#[test]
+fn a_message_given_by_id_is_looked_up_in_the_rule_then_in_the_global_strings() {
+    let driver = serde_json::json!({
+        "name": "t",
+        "globalMessageStrings": {
+            "shared": { "text": "Global {0}." },
+            "both": { "text": "from the globals" },
+        },
+        "rules": [{
+            "id": "r1",
+            "messageStrings": { "own": { "text": "Unused \"{0}\" at line {1}; {{braces}}." }, "both": { "text": "from the rule" } },
+        }],
+    });
+    let results = serde_json::json!([
+        { "ruleId": "r1", "message": { "id": "own", "arguments": ["x", "7"] } },
+        { "ruleId": "r1", "message": { "id": "shared", "arguments": ["y"] } },
+        { "ruleId": "r1", "message": { "id": "both" } },
+    ]);
+    let read = read_valid(&log(driver, results));
+    let messages: Vec<&str> = read.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Unused \"x\" at line 7; {braces}.",
+            "Global y.",
+            "from the rule"
+        ]
+    );
+}
+
+#[test]
+fn a_message_id_nobody_defines_is_still_refused() {
+    let results = serde_json::json!([{ "ruleId": "r", "message": { "id": "missing" } }]);
+    let text = log(serde_json::json!({ "name": "t" }), results).to_string();
+    assert_valid(&text);
+    assert!(from_sarif(&text).is_err());
+}
+
+#[test]
+fn a_text_message_fills_its_placeholders_and_braces_round_trip() {
+    let results = serde_json::json!([
+        { "ruleId": "r", "message": { "text": "Variable '{0}' is uninitialized.", "arguments": ["pBuffer"] } },
+    ]);
+    let read = read_valid(&log(serde_json::json!({ "name": "t" }), results));
+    assert_eq!(read[0].message, "Variable 'pBuffer' is uninitialized.");
+    // What the core writes, it reads back, whatever braces the message has.
+    let diagnostics = vec![
+        Diagnostic::new(
+            "t",
+            "r",
+            Severity::Error,
+            "expected `{` or `}`, not {0} or {{",
+        )
+        .at(Location::file("a.rs").region(Region::line(n(1)))),
+    ];
+    let written = to_sarif(&diagnostics).unwrap();
+    assert_valid(&written);
+    assert_eq!(from_sarif(&written).unwrap(), diagnostics);
+}
+
+#[test]
+fn a_region_given_by_offsets_alone_keeps_the_file_without_a_region() {
+    let region = serde_json::json!({ "charOffset": 10, "charLength": 3 });
+    let results = serde_json::json!([
+        { "ruleId": "r", "message": { "text": "m" }, "locations": located("src/a.rs", region) },
+    ]);
+    let read = read_valid(&log(serde_json::json!({ "name": "t" }), results));
+    assert_eq!(read[0].location, Some(Location::file("src/a.rs")));
+    let region = serde_json::json!({ "byteOffset": 4, "byteLength": 1 });
+    let results = serde_json::json!([
+        { "ruleId": "r", "message": { "text": "m" }, "locations": located("src/a.rs", region) },
+    ]);
+    let read = read_valid(&log(serde_json::json!({ "name": "t" }), results));
+    assert_eq!(read[0].location, Some(Location::file("src/a.rs")));
+}
+
+#[test]
+fn a_physical_location_without_an_artifact_location_is_a_finding_without_a_file() {
+    let results = serde_json::json!([{
+        "ruleId": "r",
+        "message": { "text": "m" },
+        "locations": [{ "physicalLocation": { "address": { "absoluteAddress": 4096 } } }],
+    }]);
+    let read = read_valid(&log(serde_json::json!({ "name": "t" }), results));
+    assert_eq!(read[0].location, None);
+}
+
+#[test]
+fn an_artifact_location_given_by_index_is_the_uri_of_that_artifact() {
+    let document = serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{
+            "tool": { "driver": { "name": "t" } },
+            "artifacts": [{ "location": { "uri": "src/one.rs" } }, { "location": { "uri": "src/two%20x.rs" } }],
+            "results": [{
+                "ruleId": "r",
+                "message": { "text": "m" },
+                "locations": [{ "physicalLocation": {
+                    "artifactLocation": { "index": 1 },
+                    "region": { "startLine": 3 },
+                } }],
+            }],
+        }],
+    });
+    let read = read_valid(&document);
+    assert_eq!(
+        read[0].location,
+        Some(Location::file("src/two x.rs").region(Region::line(n(3))))
+    );
+}
+
+#[test]
+fn a_rule_named_by_rule_id_or_by_index_gives_its_id() {
+    let driver = serde_json::json!({
+        "name": "t",
+        "rules": [{ "id": "first" }, { "id": "second" }],
+    });
+    let results = serde_json::json!([
+        { "rule": { "id": "first" }, "message": { "text": "m" } },
+        { "ruleIndex": 1, "message": { "text": "m" } },
+        { "rule": { "index": 0 }, "message": { "text": "m" } },
+    ]);
+    let read = read_valid(&log(driver, results));
+    let rules: Vec<&str> = read.iter().map(|d| d.rule.as_str()).collect();
+    assert_eq!(rules, ["first", "second", "first"]);
+}
+
+#[test]
+fn a_result_without_a_level_takes_it_from_its_kind_then_its_rule() {
+    let driver = serde_json::json!({
+        "name": "t",
+        "rules": [
+            { "id": "strict", "defaultConfiguration": { "level": "error" } },
+            { "id": "plain" },
+            { "id": "overridden", "defaultConfiguration": { "level": "error" } },
+        ],
+    });
+    let document = serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{
+            "tool": { "driver": driver },
+            "invocations": [{
+                "executionSuccessful": true,
+                "ruleConfigurationOverrides": [
+                    { "descriptor": { "index": 2 }, "configuration": { "level": "note" } },
+                ],
+            }],
+            "results": [
+                { "ruleId": "strict", "message": { "text": "m" } },
+                { "ruleId": "plain", "message": { "text": "m" } },
+                { "message": { "text": "m" } },
+                { "ruleId": "plain", "kind": "pass", "message": { "text": "m" } },
+                { "ruleId": "plain", "kind": "fail", "message": { "text": "m" } },
+                { "ruleId": "strict", "kind": "review", "message": { "text": "m" } },
+                { "ruleId": "overridden", "ruleIndex": 2, "provenance": { "invocationIndex": 0 }, "message": { "text": "m" } },
+            ],
+        }],
+    });
+    let read = read_valid(&document);
+    let severities: Vec<Severity> = read.iter().map(|d| d.severity).collect();
+    assert_eq!(
+        severities,
+        [
+            Severity::Error,
+            Severity::Warning,
+            Severity::Warning,
+            Severity::Info,
+            Severity::Warning,
+            Severity::Info,
+            Severity::Info,
+        ]
+    );
+}
+
+#[test]
+fn a_fix_region_given_by_offsets_alone_is_refused() {
+    let results = serde_json::json!([{
+        "ruleId": "r",
+        "message": { "text": "m" },
+        "fixes": [{ "artifactChanges": [{
+            "artifactLocation": { "uri": "a.rs" },
+            "replacements": [{ "deletedRegion": { "charOffset": 1, "charLength": 2 } }],
+        }] }],
+    }]);
+    let text = log(serde_json::json!({ "name": "t" }), results).to_string();
+    assert_valid(&text);
+    assert!(from_sarif(&text).is_err());
+}
