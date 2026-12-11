@@ -874,7 +874,7 @@ fn check_once(
         diagnostics: findings.diagnostics,
         files_checked: findings.files_checked,
         files_unknown: findings.files_checked == 0
-            && scope_of(adapter, intention) == Some(Scope::Workspace),
+            && scope_of(adapter, intention) == Some(Tool::Workspace),
         duration_ms,
         uncovered: Vec::new(),
         failed: Vec::new(),
