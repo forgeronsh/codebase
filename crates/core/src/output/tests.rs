@@ -719,7 +719,7 @@ fn a_cargo_output_must_end_with_a_successful_build_finished() {
     let twice = format!("{message}\n{CARGO_FINISHED}\n{CARGO_FINISHED}\n");
     cargo_malformed(&twice);
     let after = format!("{message}\n{CARGO_FINISHED}\n{message}\n");
-    assert!(cargo_malformed(&after).contains("after"), "{after}");
+    assert!(cargo_malformed(&after).contains("follow"), "{after}");
     let none = format!("{message}\n");
     assert!(cargo_malformed(&none).contains("build-finished"));
     let unterminated = format!("{message}\n{CARGO_FINISHED}");
@@ -740,13 +740,14 @@ fn cargo_records_out_of_the_grammar_are_refused() {
         cargo_message("error: internal compiler error", Some("ice"), &[]),
         String::new(),
     ] {
-        cargo_malformed(&cargo_output(&[bad.clone()]));
+        let output = cargo_output(&[bad]);
+        cargo_malformed(&output);
         assert!(
             read(
                 OutputFormat::CargoJson,
                 PROVIDER,
                 Status::Exited(1),
-                cargo_output(&[bad]).as_bytes()
+                output.as_bytes()
             )
             .is_err()
         );
@@ -859,7 +860,11 @@ fn impossible_cargo_positions_and_paths_are_refused() {
         cargo_span("a\\b.rs", (1, 1), (1, 2)),
         cargo_span("", (1, 1), (1, 2)),
     ] {
-        let output = cargo_output(&[cargo_message("warning", Some("r"), &[span.clone()])]);
+        let output = cargo_output(&[cargo_message(
+            "warning",
+            Some("r"),
+            std::slice::from_ref(&span),
+        )]);
         let reason = cargo_malformed(&output);
         assert!(!reason.is_empty(), "{span}");
     }

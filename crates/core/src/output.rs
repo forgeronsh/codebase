@@ -7,21 +7,35 @@
 //! normally when it exits with 0 (nothing found) or 1 (findings); exiting with 1 while printing
 //! no finding is a contradiction, and refused too.
 //!
-//! The adapter's `output` names the format:
+//! The adapter's `output` names the dialect of what the provider prints, the exact shape and not
+//! only its syntax, and each dialect has exactly one reader here. A dialect is added with the
+//! first adapter that needs it, with a test on an output captured from the real provider.
 //!
-//! - `json`: one document, `{"filesChecked": 3, "results": [...]}`, each result
+//! - `codebase-json`: one document, `{"filesChecked": 3, "results": [...]}`, each result
 //!   `{"file", "line", "column", "endColumn"?, "severity", "ruleId", "message"}` with severity 2
 //!   for an error and 1 for a warning. No other key is accepted.
-//! - `lines`: one tab-separated record per line, `finding`, path, line, column, end column (`-`
+//! - `codebase-lines`: one tab-separated record per line, `finding`, path, line, column, end column (`-`
 //!   when none), severity (`error`, `warning`, `info`), rule and message, then a last line
 //!   `checked`, files checked, number of findings, ended by a new line. The count must match.
 //! - `sarif`: a SARIF 2.1.0 log ([`crate::diagnostics::sarif::from_sarif`]) of at least one run,
 //!   none of whose invocations says `executionSuccessful: false`. The paths and regions of its
 //!   results and of their fixes are checked as those of the other formats (a fix's edit may be
 //!   empty: it inserts). It gives no number of files checked.
+//! - `cargo-json`: cargo's `--message-format=json`, as `cargo clippy` prints it: one JSON record
+//!   per line, each with a `reason`, the last a `build-finished` that says `success: true`.
+//!   The findings are the `compiler-message` records whose level is `warning` or `error`,
+//!   located by the first primary span (a finding with a rule and no span has no location) and
+//!   named by the code the message carries, as it is printed: `clippy::needless_return` for
+//!   clippy, `unused_variables` for a rustc lint, which comes without the `clippy::` prefix.
+//!   Cargo checks a crate once per target and replays its messages each time, so a finding
+//!   printed again in the same place with the same rule, severity and message is one finding.
+//!   A message with no rule and no span (a count of warnings) is not a finding; one with a span
+//!   and no rule is refused, and so is a level other than `warning`, `error`, `note`, `help` and
+//!   `failure-note`. Other `reason`s are no finding. It gives no number of files checked.
 //!
-//! Whatever the format, a finding's provider is the adapter's, not a name the output claims.
+//! Whatever the dialect, a finding's provider is the adapter's, not a name the output claims.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -76,17 +90,18 @@ pub enum OutputError {
         /// Where the first invalid byte is.
         offset: usize,
     },
-    /// Text that is not the format the adapter declares, or not all of it.
+    /// Text that is not the dialect the adapter declares, or not all of it.
     #[error("printed {format} output that cannot be read: {reason}")]
     Malformed {
-        /// The format the adapter declares.
+        /// The dialect the adapter declares.
         format: OutputFormat,
         /// What is wrong, and where.
         reason: String,
     },
 }
 
-/// Reads what a provider printed on stdout, given how it ended.
+/// Reads what a provider printed on stdout, in the dialect its adapter declares, given how it
+/// ended.
 ///
 /// # Errors
 ///
@@ -113,9 +128,10 @@ pub fn read(
     }
     let malformed = |reason: String| OutputError::Malformed { format, reason };
     let findings = match format {
-        OutputFormat::Json => read_json(provider, text).map_err(malformed)?,
-        OutputFormat::Lines => read_lines(provider, text).map_err(malformed)?,
+        OutputFormat::CodebaseJson => read_json(provider, text).map_err(malformed)?,
+        OutputFormat::CodebaseLines => read_lines(provider, text).map_err(malformed)?,
         OutputFormat::Sarif => read_sarif(provider, text).map_err(malformed)?,
+        OutputFormat::CargoJson => read_cargo(provider, text).map_err(malformed)?,
     };
     if status == Status::Exited(1) && findings.diagnostics.is_empty() {
         return Err(OutputError::FindingsMissing);
@@ -319,6 +335,142 @@ fn read_sarif(provider: &str, text: &str) -> Result<Findings, String> {
         diagnostics,
         files_checked: 0,
     })
+}
+
+/// One line of cargo's JSON: only `reason` is read, then, for a message, what a finding needs.
+#[derive(Deserialize)]
+struct CargoRecord {
+    reason: String,
+    #[serde(default)]
+    success: Option<bool>,
+    #[serde(default)]
+    message: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct CargoMessage {
+    level: String,
+    message: String,
+    code: Option<CargoCode>,
+    spans: Vec<CargoSpan>,
+}
+
+#[derive(Deserialize)]
+struct CargoCode {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct CargoSpan {
+    file_name: String,
+    is_primary: bool,
+    line_start: u32,
+    line_end: u32,
+    column_start: u32,
+    column_end: u32,
+}
+
+fn read_cargo(provider: &str, text: &str) -> Result<Findings, String> {
+    let Some(body) = text.strip_suffix('\n') else {
+        return Err("the output does not end with a new line, so it may be cut short".to_owned());
+    };
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut finished = false;
+    for (index, line) in body.split('\n').enumerate() {
+        let number = index + 1;
+        let at = |reason: String| format!("line {number}: {reason}");
+        if finished {
+            return Err(at(
+                "nothing may follow the `build-finished` record".to_owned()
+            ));
+        }
+        let record: CargoRecord =
+            serde_json::from_str(line).map_err(|error| at(error.to_string()))?;
+        match record.reason.as_str() {
+            "build-finished" => match record.success {
+                Some(true) => finished = true,
+                Some(false) => return Err(at("the build did not succeed".to_owned())),
+                None => return Err(at("the `build-finished` record has no `success`".to_owned())),
+            },
+            "compiler-message" => {
+                let message = record
+                    .message
+                    .ok_or_else(|| at("a `compiler-message` record has no `message`".to_owned()))?;
+                let message: CargoMessage = serde_json::from_value(message)
+                    .map_err(|error| at(format!("the `message` cannot be read: {error}")))?;
+                if let Some(diagnostic) = cargo_finding(provider, message).map_err(at)?
+                    && seen.insert(diagnostic.clone())
+                {
+                    diagnostics.push(diagnostic);
+                }
+            }
+            // Artifacts, build scripts and whatever a later cargo prints: none is a finding.
+            _ => {}
+        }
+    }
+    if !finished {
+        return Err(
+            "no `build-finished` record ends the output, so it may be cut short".to_owned(),
+        );
+    }
+    Ok(Findings {
+        diagnostics,
+        files_checked: 0,
+    })
+}
+
+/// The finding a cargo message is, if it is one.
+fn cargo_finding(provider: &str, message: CargoMessage) -> Result<Option<Diagnostic>, String> {
+    let severity = match message.level.as_str() {
+        "error" => Severity::Error,
+        "warning" => Severity::Warning,
+        // These explain a finding, or say where cargo stopped: they are not findings.
+        "note" | "help" | "failure-note" => return Ok(None),
+        other => return Err(format!("the level `{other}` is not one this reader knows")),
+    };
+    let Some(code) = message.code else {
+        // A count of warnings, or "aborting due to": no rule, no place. A message with a place
+        // and no rule is a finding that cannot be named, which is not skipped.
+        return if message.spans.is_empty() {
+            Ok(None)
+        } else {
+            Err(format!("`{}` has a span but no rule code", message.message))
+        };
+    };
+    if code.code.trim().is_empty() {
+        return Err("the rule is blank".to_owned());
+    }
+    let diagnostic = Diagnostic::new(provider, &code.code, severity, &message.message);
+    if message.spans.is_empty() {
+        return Ok(Some(diagnostic));
+    }
+    let span = message
+        .spans
+        .iter()
+        .find(|span| span.is_primary)
+        .ok_or("the message has spans but none is primary, so it has no place")?;
+    check_path(&span.file_name)?;
+    let line = NonZeroU32::new(span.line_start).ok_or("line 0 does not exist: lines start at 1")?;
+    let column =
+        NonZeroU32::new(span.column_start).ok_or("column 0 does not exist: columns start at 1")?;
+    let end_line =
+        NonZeroU32::new(span.line_end).ok_or("line 0 does not exist: lines start at 1")?;
+    let end_column =
+        NonZeroU32::new(span.column_end).ok_or("column 0 does not exist: columns start at 1")?;
+    let region = Region::line(line).column(column);
+    let region = if (end_line, end_column) == (line, column) {
+        // A span of no width is a point.
+        region
+    } else if end_line == line {
+        region.columns(column, end_column)
+    } else {
+        region.to(end_line, end_column)
+    };
+    check_region(region, false)?;
+    Ok(Some(
+        diagnostic.at(Location::file(&span.file_name).region(region)),
+    ))
 }
 
 /// A region that can exist: it does not end before it starts, and a finding's region is not

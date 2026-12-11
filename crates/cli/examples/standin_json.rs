@@ -1,5 +1,5 @@
 //! A stand-in provider of lint that prints one JSON document: the fixture of the lint tests for
-//! the adapter output `json`. See `support/standin.rs`.
+//! the adapter output `codebase-json`. See `support/standin.rs`.
 
 #[path = "support/standin.rs"]
 mod standin;
