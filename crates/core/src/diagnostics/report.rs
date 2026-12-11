@@ -103,6 +103,17 @@ pub struct FailedProvider {
     pub message: String,
 }
 
+/// A file-scoped provider that ran more than once because its file list passed the command-line
+/// budget (decision CB-65). A tool whose check of a file depends on the others it is given sees
+/// only its batch, so its findings can differ from those of a single run.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Batched {
+    /// The adapter that runs the provider.
+    pub adapter: String,
+    /// How many runs it took, at least 2.
+    pub batches: u32,
+}
+
 /// The result of one command that produces diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -127,6 +138,9 @@ pub struct Report {
     pub skipped: Vec<Skipped>,
     /// The providers that gave no result, in any order: the views sort them.
     pub failed: Vec<FailedProvider>,
+    /// The providers that ran in several batches, in any order: the views sort them. Information:
+    /// it changes neither [`Report::ok`] nor the exit code.
+    pub batched: Vec<Batched>,
 }
 
 /// The exit code when the command could not give the full result.
@@ -166,6 +180,7 @@ impl Report {
             uncovered: Vec::new(),
             skipped: Vec::new(),
             failed: Vec::new(),
+            batched: Vec::new(),
         }
     }
 
@@ -230,6 +245,24 @@ impl Report {
     pub fn failed(mut self, failed: FailedProvider) -> Self {
         self.failed.push(failed);
         self
+    }
+
+    /// The same result, noting that a provider ran in `batches` batches.
+    #[must_use]
+    pub fn batched(mut self, adapter: impl Into<String>, batches: u32) -> Self {
+        self.batched.push(Batched {
+            adapter: adapter.into(),
+            batches,
+        });
+        self
+    }
+
+    /// The providers that ran in several batches, by adapter name.
+    #[must_use]
+    pub fn batched_ordered(&self) -> Vec<&Batched> {
+        let mut ordered: Vec<&Batched> = self.batched.iter().collect();
+        ordered.sort();
+        ordered
     }
 
     /// The failed providers by adapter name, then command.

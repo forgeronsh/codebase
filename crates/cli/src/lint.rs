@@ -5,8 +5,9 @@
 //! exception, and whose adapter is workspace-scoped, runs that adapter once, as it always did.
 //! Any other intention is routed: the selection (the files git lists, narrowed by the `before`
 //! hook) goes through [`codebase_core::routing::route`], and each adapter that got files runs
-//! exactly once, in name order: a workspace-scoped one at the root with no file list, a
-//! file-scoped one with all its files in one invocation. A provider's findings count only on
+//! once, in name order: a workspace-scoped one at the root with no file list, a file-scoped one
+//! with all its files in one invocation, or, when that command line would pass the budget of the
+//! system, in as few batches as fit (decision CB-65). A provider's findings count only on
 //! the files routed to it, whatever it printed. The files no adapter covers go into the
 //! result's list of uncovered files, by type; a file whose name has no known type is listed
 //! with the type `unknown`. The files discovery leaves out (a link, a path that is not UTF-8, a
@@ -55,6 +56,7 @@ use codebase_core::hook;
 use codebase_core::output::{self, OutputError, Status};
 use codebase_core::routing::{RouteError, route};
 
+use crate::batches;
 use crate::hooks::{HookError, Hooks};
 use crate::repository::{self, LoadError};
 use crate::runner::{self, RunError};
@@ -149,12 +151,13 @@ fn lint(args: &[String]) -> Result<u8, LintError> {
         *files = hook::read_before(files, &answer).map_err(|error| before.refused(error))?;
     }
     let mut provided = match plan {
-        Plan::Single(adapter) => check(&loaded.root, adapter, &[], limits)?,
+        Plan::Single(adapter) => check(&loaded.root, adapter, &[], limits, batches::budget())?,
         Plan::Routed => run_routed(
             &loaded.root,
             &loaded.codebase,
             selection.as_deref().unwrap_or_default(),
             limits,
+            batches::budget(),
         )?,
     };
     let selected: Option<BTreeSet<String>> = selection.map(|files| files.into_iter().collect());
@@ -236,6 +239,8 @@ struct Provided {
     uncovered: Vec<(String, String)>,
     /// The providers that gave no result.
     failed: Vec<FailedProvider>,
+    /// The providers that ran in several batches, with how many.
+    batched: Vec<(String, u32)>,
 }
 
 impl Provided {
@@ -248,6 +253,12 @@ impl Provided {
             .into_iter()
             .fold(report, |report, (path, file_type)| {
                 report.uncovered(path, file_type)
+            });
+        let report = self
+            .batched
+            .into_iter()
+            .fold(report, |report, (adapter, batches)| {
+                report.batched(adapter, batches)
             });
         self.failed
             .into_iter()
@@ -264,6 +275,7 @@ fn run_routed(
     codebase: &Codebase,
     files: &[String],
     limits: Limits,
+    budget: usize,
 ) -> Result<Provided, LintError> {
     let routing = route(codebase, INTENTION, files)?;
     let started = Instant::now();
@@ -280,12 +292,13 @@ fn run_routed(
             })
             .collect(),
         failed: Vec::new(),
+        batched: Vec::new(),
     };
     for routed in routing.routes() {
         let adapter = codebase
             .adapter(routed.adapter())
             .ok_or_else(|| LintError::NotLoaded(routed.adapter().to_owned()))?;
-        let provided = match check(root, adapter, routed.files(), limits) {
+        let provided = match check(root, adapter, routed.files(), limits, budget) {
             Ok(provided) => provided,
             Err(LintError::Provider(failed)) => {
                 // The next providers run: their findings do not depend on this one.
@@ -301,14 +314,72 @@ fn run_routed(
             .diagnostics
             .extend(hook::within(provided.diagnostics, &own));
         merged.files_checked = merged.files_checked.saturating_add(provided.files_checked);
+        merged.batched.extend(provided.batched);
     }
     merged.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(merged)
 }
 
-/// Runs the provider with the `check` arguments for `files` within the limits and reads what
-/// it printed. A workspace-scoped provider gets no file list.
+/// Runs the provider on `files` and reads what it printed. A workspace-scoped provider runs
+/// once and gets no file list. A file-scoped one runs once with every file while its command
+/// line fits the `budget`, and past it once per batch, one after the other (decision CB-65):
+/// the batches' findings and `files_checked` are merged. A batch that fails is the failure of the
+/// provider, and so is a file that alone passes the budget.
 fn check(
+    root: &Path,
+    adapter: &Adapter,
+    files: &[String],
+    limits: Limits,
+    budget: usize,
+) -> Result<Provided, LintError> {
+    if scope_of(adapter) != Some(Scope::Files) {
+        return check_once(root, adapter, files, limits);
+    }
+    let granted = adapter.require(INTENTION, &[Capability::Check])?;
+    // Without files the placeholder is gone: what is left is the part of the line that every
+    // batch pays.
+    let fixed_args = granted.check_args_for(&[]).unwrap_or_default();
+    let fixed = batches::fixed_cost(adapter.executable(), &fixed_args);
+    let batches = batches::split(fixed, files, budget).map_err(|too_long| {
+        LintError::Provider(FailedProvider {
+            adapter: adapter.name().to_owned(),
+            command: command_line(adapter.executable(), &fixed_args),
+            reason: reason::START,
+            message: format!(
+                "cannot be started: the path `{}` alone makes a command line of {} bytes, past \
+                 the budget of {budget} bytes, so no batch of files can hold it",
+                too_long.file, too_long.cost
+            ),
+        })
+    })?;
+    let count = batches.len();
+    let mut provided = Provided {
+        diagnostics: Vec::new(),
+        files_checked: 0,
+        duration_ms: 0,
+        uncovered: Vec::new(),
+        failed: Vec::new(),
+        batched: Vec::new(),
+    };
+    for batch in batches {
+        let batch: Vec<String> = batch.into_iter().map(str::to_owned).collect();
+        let next = check_once(root, adapter, &batch, limits)?;
+        provided.diagnostics.extend(next.diagnostics);
+        provided.files_checked = provided.files_checked.saturating_add(next.files_checked);
+        provided.duration_ms = provided.duration_ms.saturating_add(next.duration_ms);
+    }
+    if count > 1 {
+        provided.batched.push((
+            adapter.name().to_owned(),
+            u32::try_from(count).unwrap_or(u32::MAX),
+        ));
+    }
+    Ok(provided)
+}
+
+/// Runs the provider once with the `check` arguments for `files` within the limits and reads
+/// what it printed.
+fn check_once(
     root: &Path,
     adapter: &Adapter,
     files: &[String],
@@ -398,6 +469,7 @@ fn check(
         duration_ms,
         uncovered: Vec::new(),
         failed: Vec::new(),
+        batched: Vec::new(),
     })
 }
 
@@ -517,6 +589,117 @@ fn style() -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file-scoped stand-in provider, an example that `cargo test` builds.
+    fn standin() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        let path = exe
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("examples")
+            .join(format!("standin_scoped{}", std::env::consts::EXE_SUFFIX));
+        assert!(
+            path.is_file(),
+            "{} is missing: the stand-ins are examples, built by `cargo test`",
+            path.display()
+        );
+        path
+    }
+
+    fn files_adapter() -> Adapter {
+        Adapter::parse(&format!(
+            "name = \"ts-files\"\nprovider = \"standin-files\"\nexecutable = '{}'\n\n\
+             [intentions.lint]\noutput = \"lines\"\n\
+             capabilities = [\"check\", \"files\", \"position\", \"rule\"]\n\
+             scope = \"files\"\ncheck = [\"--check\", \"--files\", \"--\", \"{{files}}\"]\n\
+             languages = [\"typescript\"]\n",
+            standin().display()
+        ))
+        .unwrap()
+    }
+
+    fn names(count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("src/file{n:02}.ts")).collect()
+    }
+
+    /// The budget that holds the line of this adapter with `count` files of `names`.
+    fn budget_for(adapter: &Adapter, count: usize) -> usize {
+        let granted = adapter.require(INTENTION, &[Capability::Check]).unwrap();
+        let fixed =
+            batches::fixed_cost(adapter.executable(), &granted.check_args_for(&[]).unwrap());
+        fixed + count * batches::fixed_cost("", &names(1))
+    }
+
+    fn found(provided: &Provided) -> Vec<String> {
+        let mut paths: Vec<String> = provided
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| diagnostic.location.as_ref())
+            .map(|location| location.path.clone())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn a_list_that_fits_the_budget_is_one_run_and_is_not_reported_as_batched() {
+        let adapter = files_adapter();
+        let files = names(5);
+        let provided = check(
+            Path::new("."),
+            &adapter,
+            &files,
+            Limits::default(),
+            budget_for(&adapter, 5),
+        )
+        .unwrap();
+        assert_eq!(provided.files_checked, 5);
+        assert_eq!(found(&provided), files);
+        assert!(provided.batched.is_empty());
+    }
+
+    #[test]
+    fn a_list_past_the_budget_runs_in_batches_whose_results_are_merged() {
+        let adapter = files_adapter();
+        let files = names(5);
+        let provided = check(
+            Path::new("."),
+            &adapter,
+            &files,
+            Limits::default(),
+            budget_for(&adapter, 2),
+        )
+        .unwrap();
+        // Every file was checked once, whichever batch it was in.
+        assert_eq!(provided.files_checked, 5);
+        assert_eq!(found(&provided), files);
+        assert_eq!(provided.batched, vec![("ts-files".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn a_file_that_alone_passes_the_budget_fails_the_provider_and_is_named() {
+        let adapter = files_adapter();
+        let files = names(3);
+        let Err(LintError::Provider(failed)) = check(
+            Path::new("."),
+            &adapter,
+            &files,
+            Limits::default(),
+            budget_for(&adapter, 0),
+        ) else {
+            panic!("the run should have failed");
+        };
+        assert_eq!(failed.adapter, "ts-files");
+        assert_eq!(failed.reason, reason::START);
+        assert!(
+            failed.message.contains("src/file00.ts"),
+            "{}",
+            failed.message
+        );
+        // The command shown is the fixed part: it does not echo the list.
+        assert!(!failed.command.contains("file01"), "{}", failed.command);
+    }
 
     #[test]
     fn a_long_command_line_is_cut_and_counted() {

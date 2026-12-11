@@ -83,6 +83,12 @@ struct Document<'a> {
     /// Added within v1 (CB-62, CB-66); its empty value is an empty list, which means discovery
     /// left nothing out, as in a document written before the key existed.
     skipped: Vec<SkippedJson<'a>>,
+    /// The providers that ran in several batches because their file list passed the command-line
+    /// budget, by adapter name (CB-65). Added within v1; its empty value is an empty list, which
+    /// means every provider ran once, as in a document written before the key existed. It changes
+    /// neither `ok` nor `exit`. A tool whose check of a file depends on the others it is given
+    /// saw only its batch, so its findings can differ from those of a single run.
+    batched: Vec<BatchedJson<'a>>,
     next: Vec<&'a str>,
 }
 
@@ -110,6 +116,14 @@ struct FailedJson<'a> {
     /// Why: `not_found`, `start`, `timeout`, `output_limit`, `exit_code` or `unreadable`.
     reason: &'static str,
     message: &'a str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct BatchedJson<'a> {
+    /// The adapter that runs the provider.
+    adapter: &'a str,
+    /// How many runs it took, at least 2.
+    batches: u32,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -237,6 +251,14 @@ impl<'a> Document<'a> {
                 .map(|file| SkippedJson {
                     path: &file.path,
                     reason: file.reason,
+                })
+                .collect(),
+            batched: report
+                .batched_ordered()
+                .into_iter()
+                .map(|batched| BatchedJson {
+                    adapter: &batched.adapter,
+                    batches: batched.batches,
                 })
                 .collect(),
             next: report

@@ -111,6 +111,7 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                 .map(|diagnostic| painter.quiet_line(diagnostic) + "\n")
                 .chain(painter.uncovered(report, ""))
                 .chain(painter.skipped(report, ""))
+                .chain(painter.batched(report))
                 .chain(painter.failed(report))
                 .collect(),
             stderr: String::new(),
@@ -127,7 +128,11 @@ pub fn render(report: &Report, mode: Mode, style: Style) -> Rendered {
                     painter.diagnostic(report, diagnostic, most_useful == Some(index))
                 })
                 .collect();
-            blocks.push(painter.summary(report) + &painter.failed(report).collect::<String>());
+            blocks.push(
+                painter.summary(report)
+                    + &painter.batched(report).collect::<String>()
+                    + &painter.failed(report).collect::<String>(),
+            );
             let stderr = if report.diagnostics.is_empty() {
                 String::new()
             } else {
@@ -480,6 +485,17 @@ impl Painter {
             "{symbol} {first} {dot} {checked}\n  {}\n{uncovered}",
             second.join(&format!(" {dot} "))
         )
+    }
+
+    /// One line per provider that ran in several batches, by adapter. Information, not a failure.
+    fn batched<'a>(&'a self, report: &'a Report) -> impl Iterator<Item = String> + 'a {
+        report.batched_ordered().into_iter().map(move |batched| {
+            format!(
+                "{} ran in {} batches: its file list passed the command-line limit\n",
+                self.text(&batched.adapter),
+                batched.batches
+            )
+        })
     }
 
     /// One line per provider that gave no result, by adapter: its reason and the first line of

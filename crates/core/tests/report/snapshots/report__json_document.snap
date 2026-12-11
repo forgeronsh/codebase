@@ -164,6 +164,7 @@ expression: to_json(&fixture()).unwrap()
   "uncovered": [],
   "failed": [],
   "skipped": [],
+  "batched": [],
   "next": [
     "codebase lint --fix",
     "codebase lint --fix --unsafe"
