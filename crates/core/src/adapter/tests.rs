@@ -643,8 +643,7 @@ fn a_file_scope_needs_the_placeholder_once_after_the_end_of_options() {
 
 #[test]
 fn the_fix_of_a_file_scoped_adapter_ends_with_the_end_of_options() {
-    let fixing = FILE_LINTER
-        .replace("[\"check\", \"files\"]", "[\"check\", \"fix\", \"files\"]");
+    let fixing = FILE_LINTER.replace("[\"check\", \"files\"]", "[\"check\", \"fix\", \"files\"]");
     // The routed files follow the `fix` arguments: `--` last, so that no file is read as an option.
     let good = fixing.replace("languages", "fix = [\"--fix\", \"--\"]\nlanguages");
     assert!(Adapter::parse(&good).is_ok());
