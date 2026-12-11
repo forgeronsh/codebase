@@ -305,7 +305,7 @@ fn tracked_files_are_listed_too() {
 #[test]
 fn a_malformed_manifest_is_an_error_naming_its_file() {
     let repo = polyglot();
-    let path = repo.write(&["packages/ui/package.json"], "{ \"name\": ");
+    let path = repo.write(&["packages", "ui", "package.json"], "{ \"name\": ");
     let listed = files(repo.path()).unwrap();
     let error = projects(repo.path(), &listed).unwrap_err();
     let shown = error.to_string();
@@ -320,7 +320,7 @@ fn a_malformed_manifest_is_an_error_naming_its_file() {
 fn a_manifest_over_the_size_limit_is_an_error_naming_its_file() {
     let repo = polyglot();
     let big = format!("{{ \"name\": \"{}\" }}", "x".repeat(1 << 20));
-    let path = repo.write(&["packages/ui/package.json"], &big);
+    let path = repo.write(&["packages", "ui", "package.json"], &big);
     let listed = files(repo.path()).unwrap();
     let error = projects(repo.path(), &listed).unwrap_err();
     let shown = error.to_string();
@@ -332,7 +332,9 @@ fn a_manifest_over_the_size_limit_is_an_error_naming_its_file() {
     assert!(shown.contains("larger than"), "{shown}");
 }
 
-/// A name that is a separator or a drive on Windows is not read as one name anywhere.
+/// A name that is a separator or a drive on Windows is not read as one name anywhere. Only a Unix
+/// file system can hold such a name, so only there can the test create them.
+#[cfg(unix)]
 #[test]
 fn a_part_of_a_listed_path_that_is_not_a_plain_name_is_not_listed() {
     let repo = polyglot();

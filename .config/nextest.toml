@@ -5,3 +5,8 @@ fail-fast = false
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# The command-line limit measure passes and prints what it measured: its output is the result.
+[[profile.ci.overrides]]
+filter = 'test(command_line_limit_is_measured_and_printed)'
+success-output = "immediate"
