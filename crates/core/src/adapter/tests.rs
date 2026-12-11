@@ -658,3 +658,39 @@ fn only_a_file_scoped_check_may_hold_the_placeholder() {
     let fix = OXLINT.replace("[\"--fix\"]", "[\"--fix\", \"--\", \"{files}\"]");
     assert!(parse_err(&fix).contains("intentions.lint.fix"));
 }
+
+#[test]
+fn an_adapter_may_declare_how_its_executable_prints_the_version() {
+    let with = OXLINT.replace(
+        "executable = \"oxlint\"",
+        "executable = \"oxlint\"\nversion = [\"--version\"]",
+    );
+    let adapter = Adapter::parse(&with).unwrap();
+    assert_eq!(
+        adapter.version_args(),
+        Some(["--version".to_owned()].as_slice())
+    );
+    assert_eq!(Adapter::parse(OXLINT).unwrap().version_args(), None);
+}
+
+#[test]
+fn an_empty_or_blank_version_is_refused_and_named() {
+    let empty = OXLINT.replace(
+        "executable = \"oxlint\"",
+        "executable = \"oxlint\"\nversion = []",
+    );
+    let message = parse_err(&empty);
+    assert!(
+        message.contains("version") && message.contains("empty"),
+        "{message}"
+    );
+    let blank = OXLINT.replace(
+        "executable = \"oxlint\"",
+        "executable = \"oxlint\"\nversion = [\"-V\", \" \"]",
+    );
+    let message = parse_err(&blank);
+    assert!(
+        message.contains("version") && message.contains("position 2"),
+        "{message}"
+    );
+}

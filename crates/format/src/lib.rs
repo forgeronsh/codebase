@@ -20,6 +20,7 @@ use codebase_runtime::diagnose::{self, DiagnoseError, Diagnosed, Kind};
 const CHECK: Kind = Kind {
     intention: "format",
     command: "codebase format --check",
+    central_rules: false,
     changed: true,
 };
 
@@ -27,6 +28,7 @@ const CHECK: Kind = Kind {
 const FIX: Kind = Kind {
     intention: "format",
     command: "codebase format --fix",
+    central_rules: false,
     changed: true,
 };
 

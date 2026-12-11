@@ -44,7 +44,7 @@
 //! unrouted adapter with no hook has no selection and nothing is filtered; routing or a hook
 //! there fails, because git cannot list the files.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,6 +57,7 @@ use codebase_core::config::{
 use codebase_core::diagnostics::Diagnostic;
 use codebase_core::diagnostics::json::to_json;
 use codebase_core::diagnostics::report::{FailedProvider, Report, reason};
+use codebase_core::diagnostics::rule_map::RuleMap;
 use codebase_core::filetype::FileType;
 use codebase_core::hook;
 use codebase_core::output::{self, Asked, OutputError, Status};
@@ -75,6 +76,8 @@ pub struct Kind {
     pub intention: &'static str,
     /// The command line, for a message.
     pub command: &'static str,
+    /// Whether the findings get the central rule of the rule map, beside the provider's own.
+    pub central_rules: bool,
     /// Whether the command takes `--changed` and `--base REF`, which keep the files changed
     /// since a base.
     pub changed: bool,
@@ -285,17 +288,38 @@ fn run_mode(
     report.tool_version = version.to_owned();
     // What discovery left out is the result's to say, whatever a hook does to the findings.
     report.skipped = skipped;
+    // The central rules come from the map shipped with Codebase and from nowhere else. They are
+    // given before the `after` hook so that it sees them, and again after it so that it cannot
+    // set one.
+    let versions = if kind.central_rules {
+        let providers = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.provider.clone())
+            .collect();
+        versions::read(&loaded.root, &loaded.codebase, &providers, limits)
+    } else {
+        BTreeMap::new()
+    };
+    let rule_map = RuleMap::shipped();
+    if kind.central_rules {
+        report = report.central_rules(&rule_map, &versions);
+    }
     if let (Some(after), Some(selected)) = (&hooks.after, &selected) {
         let document = to_json(&report).map_err(|error| DiagnoseError::Json(error.to_string()))?;
         let answer = after.run(&loaded.root, document, limits)?;
         let changed = hook::read_after(&answer).map_err(|error| after.refused(error))?;
         report.diagnostics = hook::within(changed, selected);
+        if kind.central_rules {
+            report = report.central_rules(&rule_map, &versions);
+        }
     }
     let report = with_sources(report, &loaded.root);
     Ok(Diagnosed { report, json })
 }
 
 mod fixes;
+mod versions;
 
 /// How the intention runs.
 enum Plan<'a> {
@@ -741,6 +765,7 @@ mod tests {
         intention: "lint",
         changed: false,
         command: "codebase lint",
+        central_rules: true,
     };
 
     /// The runner stops and reaps every child of the process that its run did not start (it is a
