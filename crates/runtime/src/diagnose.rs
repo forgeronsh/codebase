@@ -78,6 +78,9 @@ pub struct Kind {
     pub command: &'static str,
     /// Whether the findings get the central rule of the rule map, beside the provider's own.
     pub central_rules: bool,
+    /// Whether the command takes `--changed` and `--base REF`, which keep the files changed
+    /// since a base.
+    pub changed: bool,
 }
 
 /// The type given to an uncovered file whose name has no known type.
@@ -88,6 +91,10 @@ const UNKNOWN_TYPE: &str = "unknown";
 pub enum DiagnoseError {
     #[error("unknown option `{option}`: run `{command}`, or `{command} --json` for an agent")]
     Usage { option: String, command: String },
+    #[error("`--base` needs a base to compare with: `--base REF`")]
+    BaseValue,
+    #[error("`--base REF` names the base of `--changed`: add `--changed`, or drop `--base`")]
+    BaseAlone,
     #[error("the current folder cannot be read: {0}")]
     CurrentDir(std::io::Error),
     #[error(transparent)]
@@ -183,9 +190,16 @@ fn run_mode(
 ) -> Result<Diagnosed, DiagnoseError> {
     let intention = kind.intention;
     let mut json = false;
-    for arg in args {
+    let mut changed = false;
+    let mut base: Option<&str> = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--changed" if kind.changed => changed = true,
+            "--base" if kind.changed => {
+                base = Some(rest.next().ok_or(DiagnoseError::BaseValue)?.as_str());
+            }
             other => {
                 return Err(DiagnoseError::Usage {
                     option: other.to_owned(),
@@ -193,6 +207,9 @@ fn run_mode(
                 });
             }
         }
+    }
+    if base.is_some() && !changed {
+        return Err(DiagnoseError::BaseAlone);
     }
     let start = std::env::current_dir().map_err(DiagnoseError::CurrentDir)?;
     let loaded = repository::load(&start)?;
@@ -203,12 +220,22 @@ fn run_mode(
     // or a run with a hook cannot do without it, and fails when git cannot list the files. A run
     // of one unrouted adapter and no hook has no use for it outside a repository: there is no
     // selection, and nothing is filtered.
-    let needs_selection = hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix;
-    let (mut selection, skipped) = match repository::list(&loaded.root) {
+    let needs_selection =
+        hooks.any() || matches!(plan, Plan::Routed) || mode == Mode::Fix || changed;
+    let (mut selection, mut skipped) = match repository::list(&loaded.root) {
         Ok(listing) => (Some(listing.files), listing.skipped),
         Err(LoadError::Git { .. }) if !needs_selection => (None, Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    // `--changed` keeps the files changed since the base, among those the selection holds: a
+    // file git ignores, or one the change deleted, is not in it, and no provider gets it.
+    if changed {
+        let changed = repository::changed(&loaded.root, base)?;
+        if let Some(files) = &mut selection {
+            files.retain(|file| changed.contains(file));
+        }
+        skipped.retain(|left_out| changed.contains(&left_out.path));
+    }
     if let (Some(before), Some(files)) = (&hooks.before, &mut selection) {
         let request = hook::before_request(intention, files)
             .map_err(|error| DiagnoseError::Json(error.to_string()))?;
@@ -736,6 +763,7 @@ mod tests {
     /// `codebase lint`, as the lint crate gives it: the runtime knows no intention.
     const LINT: Kind = Kind {
         intention: "lint",
+        changed: false,
         command: "codebase lint",
         central_rules: true,
     };
