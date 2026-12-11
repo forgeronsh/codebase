@@ -8,13 +8,16 @@
 //! - the scope: with `--staged` it reads the content of the index (`git diff --cached`, then
 //!   `git show :path`), never the working tree; `STANDIN_MODE=working-tree` makes it a scanner
 //!   that reads the working tree anyway, to see what Codebase does with a report that names a
-//!   file that is not staged;
+//!   file that is not staged. With `--log-opts=<revisions>` it reads the lines each commit of
+//!   `git rev-list <revisions>` adds (`git show -U0`), and a leak names its commit, as gitleaks'
+//!   does; `STANDIN_MODE=all-commits` makes it a scanner that reads every commit anyway, to see
+//!   what Codebase does with a report that names a commit outside the scope;
 //! - the configuration: `--config` first, else the `.gitleaks.toml` of the folder it runs in,
 //!   whose `paths = ["..."]` allowlist excludes files, as gitleaks' does;
 //! - the ignore files: the `.gitleaksignore` of the folder named by `--gitleaks-ignore-path` (or the
 //!   file itself), and the one of the scan's source, the last argument when it is not an option
-//!   (else the folder it runs in), each line `path:rule:line` hiding a leak, as gitleaks 8.30.1
-//!   reads both whatever it is told;
+//!   (else the folder it runs in), each line `path:rule:line` (`commit:path:rule:line` for a leak of
+//!   a commit) hiding a leak, as gitleaks 8.30.1 reads both whatever it is told;
 //! - `gitleaks:allow` on a line, unless `--ignore-gitleaks-allow` is given;
 //! - redaction: with `--redact` or `--redact=100` the value fields print `REDACTED`, unless
 //!   `STANDIN_UNREDACTED` is set, which prints the value whatever it was told.
@@ -25,7 +28,8 @@
 //! prints it on stderr and exits 3, as a scanner that crashed. `STANDIN_RECORD`, a file the
 //! test names, receives the arguments it got, one per line, then `--- config`, then the text of
 //! the configuration file it was given, then `--- ignore`, then the text of the file named by
-//! `--gitleaks-ignore-path` (`(none)` without it).
+//! `--gitleaks-ignore-path` (`(none)` without it). In a history, `Fingerprint` starts with the
+//! commit, as gitleaks' does.
 //!
 //! It exits 1 when it found something, else 0, and prints `[]` in that case.
 
@@ -67,9 +71,13 @@ fn main() -> ExitCode {
         eprintln!("fatal: cannot scan: {value}");
         return ExitCode::from(3);
     }
-    if !args.iter().any(|arg| arg == "--staged") || args.first().map(String::as_str) != Some("git")
-    {
-        eprintln!("stand-in: only `git --staged` is known");
+    let revisions = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--log-opts="))
+        .map(str::to_owned);
+    let staged_scope = args.iter().any(|arg| arg == "--staged");
+    if args.first().map(String::as_str) != Some("git") || staged_scope == revisions.is_some() {
+        eprintln!("stand-in: only `git --staged` and `git --log-opts=<revisions>` are known");
         return ExitCode::from(2);
     }
     let redacted = args
@@ -86,24 +94,30 @@ fn main() -> ExitCode {
         Vec::new()
     };
     let hidden = ignored(&args);
-    let files = if mode == "working-tree" {
-        working_tree()
-    } else {
-        staged()
+    let sources = match &revisions {
+        Some(revisions) => commits(revisions, mode == "all-commits"),
+        None if mode == "working-tree" => whole(working_tree()),
+        None => whole(staged()),
     };
     let mut leaks = Vec::new();
     if !value.is_empty() {
-        for (path, text) in files {
-            if excluded.contains(&path) {
+        for source in sources {
+            let path = &source.path;
+            if excluded.contains(path) {
                 continue;
             }
-            for (index, line) in text.lines().enumerate() {
-                let fingerprint = format!("{path}:standin-secret:{}", index + 1);
+            for (number, line) in &source.lines {
+                let place = format!("{path}:standin-secret:{number}");
+                let fingerprint = if source.commit.is_empty() {
+                    place
+                } else {
+                    format!("{}:{place}", source.commit)
+                };
                 if hidden.contains(&fingerprint) {
                     continue;
                 }
                 if line.contains(&value) && !(allow_comments && line.contains("gitleaks:allow")) {
-                    leaks.push(leak(&path, index + 1, line, &value, redacted));
+                    leaks.push(leak(&source, *number, line, &value, redacted));
                 }
             }
         }
@@ -157,21 +171,114 @@ fn ignored(args: &[String]) -> Vec<String> {
     fingerprints
 }
 
+/// The lines of one file, as a scan reads them: all of a staged file, those a commit adds.
+struct Source {
+    /// The commit, empty for a file of the index or the working tree.
+    commit: String,
+    path: String,
+    /// Each line with its number in the file.
+    lines: Vec<(usize, String)>,
+}
+
+fn whole(files: Vec<(String, String)>) -> Vec<Source> {
+    files
+        .into_iter()
+        .map(|(path, text)| Source {
+            commit: String::new(),
+            path,
+            lines: text
+                .lines()
+                .enumerate()
+                .map(|(index, line)| (index + 1, line.to_owned()))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The lines added by the commits of `git rev-list <revisions>` (every commit with
+/// `everything`), merges left out, as `git log -p -U0` shows them to gitleaks.
+fn commits(revisions: &str, everything: bool) -> Vec<Source> {
+    let list = if everything {
+        git(&["rev-list", "--all"])
+    } else {
+        git(&["rev-list", revisions])
+    };
+    let mut sources = Vec::new();
+    for commit in list.lines() {
+        if !git(&["rev-list", "--no-walk", "--min-parents=2", commit]).is_empty() {
+            continue;
+        }
+        let diff = git(&[
+            "-c",
+            "core.quotepath=off",
+            "show",
+            "-U0",
+            "--format=",
+            "--no-color",
+            "--no-ext-diff",
+            commit,
+        ]);
+        let mut path: Option<String> = None;
+        let mut next = 0;
+        let mut in_hunk = false;
+        let mut found: Vec<Source> = Vec::new();
+        for line in diff.lines() {
+            if line.starts_with("diff --git") {
+                in_hunk = false;
+            } else if !in_hunk && line.starts_with("+++ ") {
+                path = line.strip_prefix("+++ b/").map(str::to_owned);
+            } else if line.starts_with("@@") {
+                in_hunk = true;
+                next = line
+                    .split_whitespace()
+                    .nth(2)
+                    .and_then(|part| part.trim_start_matches('+').split(',').next())
+                    .and_then(|start| start.parse().ok())
+                    .unwrap_or(1);
+            } else if let (true, Some(added), Some(path)) =
+                (in_hunk, line.strip_prefix('+'), path.as_ref())
+            {
+                if found.last().is_none_or(|last| last.path != *path) {
+                    found.push(Source {
+                        commit: commit.to_owned(),
+                        path: path.clone(),
+                        lines: Vec::new(),
+                    });
+                }
+                if let Some(last) = found.last_mut() {
+                    last.lines.push((next, added.to_owned()));
+                }
+                next += 1;
+            }
+        }
+        sources.extend(found);
+    }
+    sources
+}
+
 /// The record of one leak, with every field gitleaks 8.30.1 prints.
-fn leak(path: &str, line_number: usize, line: &str, value: &str, redacted: bool) -> String {
+fn leak(source: &Source, line_number: usize, line: &str, value: &str, redacted: bool) -> String {
+    let path = source.path.as_str();
+    let commit = source.commit.as_str();
+    let fingerprint_start = if commit.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{commit}:{path}")
+    };
     let shown = if redacted { "REDACTED" } else { value };
     let column = line.find(value).map_or(1, |byte| byte + 1);
     let shown_line = if redacted { "REDACTED" } else { line };
     format!(
-        "  {{\n    \"RuleID\": \"standin-secret\",\n    \"Description\": {},\n    \"StartLine\": {line_number},\n    \"EndLine\": {line_number},\n    \"StartColumn\": {column},\n    \"EndColumn\": {},\n    \"Match\": {},\n    \"Secret\": {},\n    \"File\": {},\n    \"SymlinkFile\": \"\",\n    \"Commit\": \"\",\n    \"Entropy\": 4.5,\n    \"Author\": \"\",\n    \"Email\": \"\",\n    \"Date\": \"0001-01-01T00:00:00Z\",\n    \"Message\": \"\",\n    \"Tags\": [],\n    \"Line\": {},\n    \"Fingerprint\": {}\n  }}",
+        "  {{\n    \"RuleID\": \"standin-secret\",\n    \"Description\": {},\n    \"StartLine\": {line_number},\n    \"EndLine\": {line_number},\n    \"StartColumn\": {column},\n    \"EndColumn\": {},\n    \"Match\": {},\n    \"Secret\": {},\n    \"File\": {},\n    \"SymlinkFile\": \"\",\n    \"Commit\": {},\n    \"Entropy\": 4.5,\n    \"Author\": \"\",\n    \"Email\": \"\",\n    \"Date\": \"0001-01-01T00:00:00Z\",\n    \"Message\": \"\",\n    \"Tags\": [],\n    \"Line\": {},\n    \"Fingerprint\": {}\n  }}",
         quote(&format!("A stand-in leak: {shown}")),
         column + value.len(),
         quote(shown),
         quote(shown),
         quote(path),
+        quote(commit),
         quote(shown_line),
         quote(&format!(
-            "{path}:standin-secret:{line_number}:{}",
+            "{fingerprint_start}:standin-secret:{line_number}:{}",
             sha256::hex(value.as_bytes())
         )),
     )

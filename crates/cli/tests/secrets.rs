@@ -649,3 +649,543 @@ fn the_control_a_scanner_left_to_the_repository_obeys_its_gitleaksignore() {
         .unwrap();
     assert_eq!(control.status.code(), Some(0), "the control hides nothing");
 }
+
+// ---- CB-80: the scopes of commits, a range (base..head) and the whole history
+
+/// The output of git in `root`, away from any repository the test itself runs in.
+fn git_out(root: &Path, args: &[&str]) -> String {
+    let mut git = Command::new("git");
+    git.args(args).current_dir(root);
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
+        git.env_remove(name);
+    }
+    let output = git.output().unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+impl Repo {
+    /// Commits what is in the work tree, and returns the full id of the commit.
+    fn commit(&self, message: &str) -> String {
+        git(&self.root, &["add", "-A"]);
+        git(
+            &self.root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        git_out(&self.root, &["rev-parse", "HEAD"])
+    }
+
+    /// A commit that adds `path` with the planted value on its third line.
+    fn commit_secret(&self, path: &str, message: &str) -> String {
+        self.write(
+            path,
+            &format!("one\ntwo\ntoken = {}\nfour\n", self.value),
+        );
+        self.commit(message)
+    }
+
+    /// A commit that adds a file with nothing in it to find.
+    fn commit_clean(&self, path: &str, message: &str) -> String {
+        self.write(path, "nothing here\n");
+        self.commit(message)
+    }
+}
+
+/// A history of five commits: a secret added then removed, then a clean one, a secret added
+/// that stays, and a clean one. Returns the ids, oldest first.
+fn history_of_five(repo: &Repo) -> [String; 5] {
+    let first = repo.commit_secret("old.txt", "adds a secret");
+    fs::remove_file(repo.root.join("old.txt")).unwrap();
+    let second = repo.commit("removes it");
+    let third = repo.commit_clean("base.txt", "a base");
+    let fourth = repo.commit_secret("new.txt", "adds another");
+    let fifth = repo.commit_clean("last.txt", "something after");
+    [first, second, third, fourth, fifth]
+}
+
+#[test]
+fn the_history_reports_a_secret_added_then_removed_with_its_commit_and_the_staged_scope_does_not() {
+    let repo = Repo::new("history-added-removed");
+    let first = repo.commit_secret("src/app.txt", "adds a secret");
+    fs::remove_file(repo.root.join("src/app.txt")).unwrap();
+    let second = repo.commit("removes it");
+    // Something staged, so that the staged scan has a file to look at.
+    repo.write("later.txt", "nothing here\n");
+    repo.stage("later.txt");
+
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains("src/app.txt:3"), "{}", run.stdout);
+    assert!(run.stdout.contains(&first), "{}", run.stdout);
+    assert!(!run.stdout.contains(&second), "{}", run.stdout);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+
+    let document = json(&repo.run(&["--history", "--json"]));
+    assert_eq!(document["ok"], false);
+    let findings = document["diagnostics"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{document}");
+    let finding = &findings[0];
+    assert_eq!(finding["rule"], "standin-secret");
+    assert_eq!(finding["severity"], "error");
+    assert_eq!(finding["location"]["path"], "src/app.txt");
+    assert_eq!(finding["location"]["line"], 3);
+    assert!(
+        finding["message"].as_str().unwrap().contains(&first),
+        "{finding}"
+    );
+
+    // The same repository, the staged scope: the secret is not in the index.
+    let staged = repo.run(&["--staged"]);
+    assert_eq!(staged.code, Some(0), "{staged:?}");
+    assert!(!staged.stdout.contains(&first), "{}", staged.stdout);
+}
+
+#[test]
+fn a_range_reports_the_commits_of_the_range_only_not_those_of_base_or_before() {
+    let repo = Repo::new("range");
+    let [before, _removed, base, added, head] = history_of_five(&repo);
+    // base..head: the commit that adds new.txt and the one after it.
+    let run = repo.run(&["--range", &format!("{base}..{head}"), "--json"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let document = json(&run);
+    let findings = document["diagnostics"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{document}");
+    assert_eq!(findings[0]["location"]["path"], "new.txt");
+    assert!(
+        findings[0]["message"].as_str().unwrap().contains(&added),
+        "{document}"
+    );
+    for text in [&run.stdout, &run.stderr] {
+        assert!(!text.contains("old.txt"), "{text}");
+        assert!(!text.contains(&before), "{text}");
+    }
+    // The secret of base itself is not in the range, nor is the one before it.
+    let earlier = repo.run(&["--range", &format!("{before}..{base}")]);
+    assert_eq!(earlier.code, Some(1), "{earlier:?}");
+    assert!(earlier.stdout.contains("old.txt"), "{}", earlier.stdout);
+    let after = repo.run(&["--range", &format!("{added}..{head}")]);
+    assert_eq!(after.code, Some(0), "{after:?}");
+    assert!(!after.stdout.contains("new.txt"), "{}", after.stdout);
+    let past = repo.run(&["--range", &format!("{base}..{base}")]);
+    assert_eq!(past.code, Some(0), "{past:?}");
+}
+
+#[test]
+fn a_range_is_given_as_revisions_of_every_kind_and_both_spellings() {
+    let repo = Repo::new("range-revisions");
+    let [_, _, base, added, _] = history_of_five(&repo);
+    git(
+        &repo.root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "tag.gpgsign=false",
+            "tag",
+            "-a",
+            "-m",
+            "a tag",
+            "release",
+            &base,
+        ],
+    );
+    git(&repo.root, &["branch", "topic", &added]);
+    for range in [
+        "release..HEAD".to_owned(),
+        format!("{}..HEAD", &base[..12]),
+        "HEAD~2..HEAD".to_owned(),
+        "release..topic".to_owned(),
+        format!("{base}..{added}"),
+    ] {
+        for args in [
+            vec!["--range".to_owned(), range.clone()],
+            vec![format!("--range={range}")],
+        ] {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let run = repo.run(&args);
+            assert_eq!(run.code, Some(1), "{range}: {run:?}");
+            assert!(run.stdout.contains("new.txt:3"), "{range}: {}", run.stdout);
+            assert!(!run.stdout.contains("old.txt"), "{range}: {}", run.stdout);
+        }
+    }
+}
+
+#[test]
+fn a_clean_history_and_a_clean_range_exit_0() {
+    let repo = Repo::new("history-clean");
+    let first = repo.commit_clean("a.txt", "one");
+    repo.commit_clean("b.txt", "two");
+    for args in [
+        vec!["--history".to_owned()],
+        vec!["--range".to_owned(), format!("{first}..HEAD")],
+    ] {
+        let mut with_json = args.clone();
+        with_json.push("--json".to_owned());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let run = repo.run(&args);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert!(!run.stdout.contains("standin-secret"), "{}", run.stdout);
+        let with_json: Vec<&str> = with_json.iter().map(String::as_str).collect();
+        let document = json(&repo.run(&with_json));
+        assert_eq!(document["ok"], true);
+        assert!(document["diagnostics"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn nothing_in_scope_runs_no_scanner() {
+    let repo = Repo::new("history-nothing");
+    // A repository with no commit has no history.
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(!repo.record.exists(), "the scanner ran with no commit");
+    // And a range with no commit in it.
+    let head = repo.commit_secret("a.txt", "one");
+    let empty = repo.run(&["--range", &format!("{head}..{head}")]);
+    assert_eq!(empty.code, Some(0), "{empty:?}");
+    assert!(!repo.record.exists(), "the scanner ran with no commit");
+}
+
+#[test]
+fn the_scanner_is_told_the_commits_by_full_id_and_gets_codebase_s_files() {
+    let repo = Repo::new("commit-arguments");
+    let [_, _, base, _, head] = history_of_five(&repo);
+    let run = repo.run(&["--range", "HEAD~2..HEAD"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let (args, config, ignore) = repo.recorded_all();
+    // What the user typed is resolved: the scanner never sees a name, so that no revision can
+    // be taken for an option, and the range cannot change between the resolution and the scan.
+    let wanted = format!("--log-opts={}..{head}", git_out(&repo.root, &["rev-parse", "HEAD~2"]));
+    assert_eq!(base, git_out(&repo.root, &["rev-parse", "HEAD~2"]));
+    assert_eq!(
+        args.iter().filter(|arg| **arg == wanted).count(),
+        1,
+        "{args:?}"
+    );
+    assert!(!args.iter().any(|arg| arg.contains("HEAD")), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "--staged"), "{args:?}");
+    assert_protections(&repo, &args, &config, &ignore);
+
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let (args, config, ignore) = repo.recorded_all();
+    assert_eq!(
+        args.iter().filter(|arg| *arg == "--log-opts=--all").count(),
+        1,
+        "{args:?}"
+    );
+    assert_protections(&repo, &args, &config, &ignore);
+}
+
+/// What the scanner is given whatever the scope: the redaction, no way to read an allow
+/// comment, Codebase's configuration and empty ignore file outside the repository, and the git
+/// directory as the folder to scan.
+fn assert_protections(repo: &Repo, args: &[String], config: &str, ignore: &str) {
+    assert_eq!(args.first().map(String::as_str), Some("git"));
+    for wanted in [
+        "--redact=100",
+        "--ignore-gitleaks-allow",
+        "--report-format=json",
+        "--report-path=-",
+    ] {
+        assert!(args.iter().any(|arg| arg == wanted), "{wanted}: {args:?}");
+    }
+    for option in ["--config", "--gitleaks-ignore-path"] {
+        let at = args.iter().position(|arg| arg == option).unwrap();
+        let path = PathBuf::from(&args[at + 1]);
+        assert!(path.starts_with(&repo.tmp), "{option}: {path:?}");
+        assert!(!path.starts_with(&repo.root), "{option}: {path:?}");
+    }
+    assert!(config.contains("useDefault = true"), "{config}");
+    assert!(!config.contains("allowlist"), "{config}");
+    assert_eq!(ignore, "");
+    let source = PathBuf::from(args.last().unwrap());
+    assert_eq!(
+        fs::canonicalize(&source).unwrap(),
+        fs::canonicalize(repo.root.join(".git")).unwrap()
+    );
+}
+
+#[test]
+fn no_output_of_a_range_or_the_history_holds_the_value_or_its_hash() {
+    let hostile: [&[(&str, &str)]; 3] = [
+        &[("STANDIN_UNREDACTED", "1")],
+        &[("STANDIN_UNREDACTED", "1"), ("STANDIN_MODE", "chatty")],
+        &[],
+    ];
+    for env in hostile {
+        for scope in ["history", "range"] {
+            for json in [false, true] {
+                let repo = Repo::new("commits-never-the-value");
+                let [before, .., head] = history_of_five(&repo);
+                let range = format!("{before}..{head}");
+                let mut args = match scope {
+                    "history" => vec!["--history"],
+                    _ => vec!["--range", range.as_str()],
+                };
+                if json {
+                    args.push("--json");
+                }
+                let files = repo.files();
+                let run = repo.run_with(&args, env);
+                assert_eq!(run.code, Some(1), "{env:?} {args:?}: {run:?}");
+                assert_clean("stdout", &run.stdout, &repo.value);
+                assert_clean("stderr", &run.stderr, &repo.value);
+                assert_eq!(repo.files(), files, "{env:?}: the run wrote in the repository");
+                assert_eq!(
+                    fs::read_dir(&repo.tmp).unwrap().count(),
+                    0,
+                    "a file was left"
+                );
+                assert_clean(
+                    "the recorded arguments and configuration",
+                    &fs::read_to_string(&repo.record).unwrap(),
+                    &repo.value,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_unredacted_stand_in_prints_the_value_and_its_hash_for_a_commit_too() {
+    // The control of the test above: without Codebase's redaction flag, the stand-in's report of
+    // a commit holds the value and its hash, and names the commit.
+    let repo = Repo::new("commits-control");
+    let [first, ..] = history_of_five(&repo);
+    let output = Command::new(standin())
+        .args(["git", "--log-opts=--all"])
+        .current_dir(&repo.root)
+        .env("STANDIN_SECRET", &repo.value)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains(&repo.value), "{stdout}");
+    assert!(stdout.contains(&sha256::hex(repo.value.as_bytes())), "{stdout}");
+    assert!(stdout.contains(&first), "{stdout}");
+}
+
+#[test]
+fn a_gitleaksignore_of_the_repository_hides_nothing_from_a_range_or_the_history() {
+    for how in ["staged", "untracked", "committed"] {
+        let repo = Repo::new(&format!("commits-ignore-{how}"));
+        let before = repo.commit_clean("a.txt", "a base");
+        let secret = repo.commit_secret("src/app.txt", "adds a secret");
+        repo.write(
+            ".gitleaksignore",
+            &format!("{secret}:src/app.txt:standin-secret:3\n"),
+        );
+        match how {
+            "staged" => repo.stage(".gitleaksignore"),
+            "committed" => {
+                repo.commit("ignores it");
+            }
+            _ => {}
+        }
+        let range = format!("{before}..HEAD");
+        for args in [&["--history"][..], &["--range", &range][..]] {
+            let run = repo.run(args);
+            assert_eq!(run.code, Some(1), "{how} {args:?}: {run:?}");
+            assert!(run.stdout.contains("src/app.txt:3"), "{how}: {}", run.stdout);
+            assert!(run.stdout.contains(&secret), "{how}: {}", run.stdout);
+        }
+    }
+}
+
+#[test]
+fn the_control_a_scanner_left_to_the_repository_obeys_its_gitleaksignore_in_a_history() {
+    let repo = Repo::new("commits-ignore-control");
+    let secret = repo.commit_secret("src/app.txt", "adds a secret");
+    repo.write(
+        ".gitleaksignore",
+        &format!("{secret}:src/app.txt:standin-secret:3\n"),
+    );
+    let control = Command::new(standin())
+        .args(["git", "--log-opts=--all"])
+        .current_dir(&repo.root)
+        .env("STANDIN_SECRET", &repo.value)
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(0), "the control hides nothing");
+}
+
+#[test]
+fn a_gitleaks_toml_and_an_allow_comment_hide_nothing_from_the_history() {
+    let repo = Repo::new("commits-toml");
+    repo.write(".gitleaks.toml", "[allowlist]\npaths = [\"src/app.txt\"]\n");
+    repo.commit_secret("src/app.txt", "adds a secret");
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    repo.write(
+        "src/other.txt",
+        &format!("token = {} # gitleaks:allow\n", repo.value),
+    );
+    repo.commit("allowed by a comment");
+    let run = repo.run(&["--history"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains("src/other.txt:1"), "{}", run.stdout);
+}
+
+#[test]
+fn a_report_that_names_a_commit_outside_the_scope_is_refused_whole() {
+    // A scanner that reads every commit, as a faulty one might: its report cannot be taken for
+    // the result of the range.
+    let repo = Repo::new("commits-misreporting");
+    let first = repo.commit_secret("elsewhere-name.txt", "adds a secret");
+    let base = repo.commit_clean("a.txt", "one");
+    repo.commit_clean("b.txt", "two");
+    for args in [
+        vec!["--range".to_owned(), format!("{base}..HEAD")],
+        vec!["--range".to_owned(), format!("{base}..HEAD"), "--json".to_owned()],
+    ] {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let run = repo.run_with(&args, &[("STANDIN_MODE", "all-commits")]);
+        assert_eq!(run.code, Some(2), "{run:?}");
+        assert!(run.stdout.is_empty(), "{}", run.stdout);
+        assert!(run.stderr.contains("not in the scope"), "{}", run.stderr);
+        for text in [&run.stdout, &run.stderr] {
+            assert_clean("the output", text, &repo.value);
+            assert!(!text.contains("elsewhere-name"), "{text}");
+            assert!(!text.contains(&first), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_scope_is_required_once_and_a_range_has_two_commits() {
+    let repo = Repo::new("commits-usage");
+    let head = repo.commit_secret("a.txt", "one");
+    let own = format!("{head}..{head}");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["--staged", "--history"],
+        vec!["--history", "--range", &own],
+        vec!["--staged", "--range", &own],
+        vec!["--history", "--history"],
+        vec!["--range"],
+        vec!["--range="],
+        vec!["--range", "HEAD"],
+        vec!["--range", "HEAD...HEAD"],
+        vec!["--range", "..HEAD"],
+        vec!["--range", "HEAD.."],
+        vec!["--range", "HEAD..HEAD..HEAD"],
+        vec!["--range", "a b..HEAD"],
+        vec!["--range", "--history"],
+        vec!["--history", "HEAD"],
+    ];
+    for args in cases {
+        let run = repo.run(&args);
+        assert_eq!(run.code, Some(2), "{args:?}: {run:?}");
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("codebase secrets --staged"),
+            "{args:?}: {}",
+            run.stderr
+        );
+        assert!(!repo.record.exists(), "{args:?}: the scanner ran");
+    }
+}
+
+#[test]
+fn a_revision_that_is_not_a_commit_is_named_and_gives_no_result() {
+    let repo = Repo::new("commits-unknown");
+    repo.commit_secret("a.txt", "one");
+    for range in ["nosuch..HEAD", "HEAD..nosuch", "HEAD~9..HEAD"] {
+        for args in [&["--range", range][..], &["--range", range, "--json"][..]] {
+            let run = repo.run(args);
+            assert_eq!(run.code, Some(2), "{range}: {run:?}");
+            assert!(run.stdout.is_empty(), "{}", run.stdout);
+            assert!(run.stderr.contains("is not a commit"), "{}", run.stderr);
+            assert!(!repo.record.exists(), "the scanner ran");
+        }
+    }
+}
+
+#[test]
+fn a_revision_that_looks_like_an_option_is_a_revision_and_nothing_more() {
+    let repo = Repo::new("commits-option");
+    repo.commit_secret("a.txt", "one");
+    let target = repo.root.parent().unwrap().join("written-by-a-revision");
+    let option = format!("--output={}", target.display());
+    for range in [format!("{option}..HEAD"), format!("HEAD..{option}")] {
+        for args in [
+            vec!["--range".to_owned(), range.clone()],
+            vec![format!("--range={range}")],
+        ] {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let run = repo.run(&args);
+            assert_eq!(run.code, Some(2), "{range}: {run:?}");
+            assert!(run.stdout.is_empty(), "{}", run.stdout);
+            assert!(!target.exists(), "a revision was taken for an option");
+            assert!(!repo.record.exists(), "the scanner ran");
+        }
+    }
+}
+
+#[test]
+fn the_history_of_a_shallow_clone_is_refused_for_it_is_not_the_history() {
+    let repo = Repo::new("commits-shallow");
+    let [first, .., head] = history_of_five(&repo);
+    let clone = repo.root.parent().unwrap().join("shallow");
+    git(
+        &repo.root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--no-local",
+            repo.root.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        git_out(&clone, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    let mut command = repo.command(&["--history", "--json"]);
+    command.current_dir(&clone);
+    let run = Run::from(command.output().unwrap());
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("shallow"), "{}", run.stderr);
+    assert!(!repo.record.exists(), "the scanner ran");
+    // A range whose base the clone lacks says so, with the same hint.
+    let mut command = repo.command(&["--range", &format!("{first}..{head}")]);
+    command.current_dir(&clone);
+    let run = Run::from(command.output().unwrap());
+    assert_eq!(run.code, Some(2), "{run:?}");
+    assert!(run.stderr.contains("is not a commit"), "{}", run.stderr);
+    assert!(run.stderr.contains("shallow"), "{}", run.stderr);
+}
+
+#[test]
+fn a_range_does_not_read_the_staged_files_nor_the_history_the_unreachable_index() {
+    // The scopes are separate: a secret staged and not committed is in neither commit scope.
+    let repo = Repo::new("commits-not-staged");
+    let base = repo.commit_clean("a.txt", "one");
+    repo.stage_secret("staged.txt");
+    for args in [&["--history"][..], &["--range", &format!("{base}..HEAD")][..]] {
+        let run = repo.run(args);
+        assert_eq!(run.code, Some(0), "{args:?}: {run:?}");
+    }
+}

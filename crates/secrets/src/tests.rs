@@ -1,12 +1,18 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use codebase_core::adapter::{Capability, OutputFormat};
 use codebase_core::diagnostics::{Diagnostic, Location, Region, Severity};
+use codebase_core::output::{self, Status};
 
-use super::{CONFIGURATION, INTENTION, Mismatch, PROVIDER, Scan, ScanError, adapter, normalise};
+use super::{
+    CONFIGURATION, CommitId, INTENTION, Mismatch, OutsideScope, PROVIDER, Scan, ScanError, Scope,
+    adapter, commit_of, normalise, normalise_commits,
+};
 
 fn scan() -> Scan {
     Scan::new(
+        &Scope::Staged,
         Path::new("/tmp/codebase-secrets-1/gitleaks.toml"),
         Path::new("/tmp/codebase-secrets-1/ignore"),
         Path::new("/work/repo/.git"),
@@ -102,7 +108,7 @@ fn a_configuration_path_that_is_not_text_is_refused() {
         use std::os::unix::ffi::OsStrExt;
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff/gitleaks.toml"));
         assert!(matches!(
-            Scan::new(path, Path::new("/i"), Path::new("/s")),
+            Scan::new(&Scope::Staged, path, Path::new("/i"), Path::new("/s")),
             Err(ScanError::ConfigurationPath)
         ));
     }
@@ -167,4 +173,180 @@ fn a_finding_without_a_file_is_not_trusted_either() {
     let staged = vec!["a.txt".to_owned()];
     let nowhere = Diagnostic::new(PROVIDER, "r", Severity::Error, "m");
     assert!(normalise(vec![nowhere], &staged).is_err());
+}
+
+// ---- the scopes of a scan: the staged files, a range of commits, the whole history
+
+fn id(digit: char) -> CommitId {
+    CommitId::parse(&digit.to_string().repeat(40)).unwrap()
+}
+
+fn args_of(scope: &Scope) -> Vec<String> {
+    Scan::new(
+        scope,
+        Path::new("/tmp/codebase-secrets-1/gitleaks.toml"),
+        Path::new("/tmp/codebase-secrets-1/ignore"),
+        Path::new("/work/repo/.git"),
+    )
+    .unwrap()
+    .args()
+    .to_vec()
+}
+
+#[test]
+fn a_commit_is_a_full_object_id_in_lower_case_hex_and_nothing_else() {
+    let sha1 = "a".repeat(40);
+    let sha256 = "0123456789abcdef".repeat(4);
+    for good in [sha1.as_str(), sha256.as_str()] {
+        assert_eq!(CommitId::parse(good).unwrap().as_str(), good);
+    }
+    for bad in [
+        "",
+        "HEAD",
+        "main",
+        "abc1234",
+        "--output=/tmp/x",
+        "-p",
+        &"A".repeat(40),
+        &"a".repeat(39),
+        &"a".repeat(41),
+        &"a".repeat(63),
+        &format!("{} ", "a".repeat(39)),
+        &format!("{}\n", "a".repeat(39)),
+        &format!("{}g", "a".repeat(39)),
+        &format!("{}..{}", "a".repeat(40), "b".repeat(40)),
+    ] {
+        assert!(CommitId::parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_staged_scope_reads_the_index_and_the_others_read_commits() {
+    let staged = args_of(&Scope::Staged);
+    assert_eq!(staged.get(..2), Some(["git".to_owned(), "--staged".to_owned()].as_slice()));
+    assert!(!staged.iter().any(|arg| arg.starts_with("--log-opts")));
+
+    let range = args_of(&Scope::Range {
+        base: id('a'),
+        head: id('b'),
+    });
+    let wanted = format!("--log-opts={}..{}", "a".repeat(40), "b".repeat(40));
+    assert_eq!(range.first().map(String::as_str), Some("git"));
+    assert_eq!(range.iter().filter(|arg| **arg == wanted).count(), 1, "{range:?}");
+    assert!(!range.iter().any(|arg| arg == "--staged"));
+
+    let history = args_of(&Scope::History);
+    assert_eq!(history.iter().filter(|arg| *arg == "--log-opts=--all").count(), 1);
+    assert!(!history.iter().any(|arg| arg == "--staged"));
+}
+
+#[test]
+fn whatever_the_scope_the_scanner_is_given_the_same_protections() {
+    for scope in [
+        Scope::Staged,
+        Scope::Range {
+            base: id('a'),
+            head: id('b'),
+        },
+        Scope::History,
+    ] {
+        let args = args_of(&scope);
+        for wanted in [
+            "--redact=100",
+            "--ignore-gitleaks-allow",
+            "--report-format=json",
+            "--report-path=-",
+            "--no-banner",
+            "--no-color",
+        ] {
+            assert!(args.iter().any(|arg| arg == wanted), "{scope:?}: {wanted}");
+        }
+        let n = args.len();
+        assert_eq!(
+            args.get(n - 5..).map(<[String]>::to_vec),
+            Some(
+                [
+                    "--config",
+                    "/tmp/codebase-secrets-1/gitleaks.toml",
+                    "--gitleaks-ignore-path",
+                    "/tmp/codebase-secrets-1/ignore",
+                    "/work/repo/.git",
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            ),
+            "{scope:?}"
+        );
+        // One log option at most, and none that a revision could add to.
+        assert!(args.iter().filter(|arg| arg.starts_with("--log-opts")).count() <= 1);
+    }
+}
+
+fn history_findings() -> Vec<Diagnostic> {
+    // Read by the core from a report of gitleaks, so that the sentence this crate takes the
+    // commit from is the one the core writes.
+    let report = |commit: &str, file: &str| {
+        format!(r#"{{"RuleID": "github-pat", "File": "{file}", "StartLine": 1, "Commit": "{commit}"}}"#)
+    };
+    let text = format!(
+        "[{}, {}, {}]",
+        report(&"a".repeat(40), "one.txt"),
+        report(&"b".repeat(40), "one.txt"),
+        report(&"b".repeat(40), "two.txt")
+    );
+    output::read(
+        OutputFormat::GitleaksJson,
+        PROVIDER,
+        Status::Exited(1),
+        text.as_bytes(),
+    )
+    .unwrap()
+    .diagnostics
+}
+
+#[test]
+fn the_commit_of_a_finding_is_read_back_from_the_sentence_the_core_wrote() {
+    let findings = history_findings();
+    let commits: Vec<Option<&str>> = findings.iter().map(commit_of).collect();
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    assert_eq!(commits, [Some(a.as_str()), Some(b.as_str()), Some(b.as_str())]);
+    // A staged finding has none.
+    assert_eq!(commit_of(&leak("r", "a.txt", 1)), None);
+}
+
+#[test]
+fn the_same_file_and_line_in_two_commits_are_two_findings() {
+    let commits: HashSet<String> = ["a".repeat(40), "b".repeat(40)].into_iter().collect();
+    let kept = normalise_commits(history_findings(), &commits).unwrap();
+    assert_eq!(kept.len(), 3);
+    // The same leak twice in a commit is one.
+    let mut twice = history_findings();
+    twice.extend(history_findings());
+    assert_eq!(normalise_commits(twice, &commits).unwrap().len(), 3);
+}
+
+#[test]
+fn a_finding_of_a_commit_outside_the_scope_is_a_report_that_cannot_be_trusted() {
+    let commits: HashSet<String> = ["b".repeat(40)].into_iter().collect();
+    let error = normalise_commits(history_findings(), &commits).unwrap_err();
+    assert_eq!(error, OutsideScope { findings: 1 });
+    // The message counts; it names no commit, no file and no rule.
+    let text = error.to_string();
+    assert!(text.contains("1 finding"), "{text}");
+    assert!(!text.contains(&"a".repeat(40)) && !text.contains("one.txt"), "{text}");
+}
+
+#[test]
+fn a_finding_with_no_commit_or_no_file_is_not_trusted_for_a_scope_of_commits() {
+    let commits: HashSet<String> = ["b".repeat(40)].into_iter().collect();
+    // A leak that names no commit is a leak of the staged scope: not of this one.
+    assert!(normalise_commits(vec![leak("r", "a.txt", 1)], &commits).is_err());
+    let nowhere = Diagnostic::new(PROVIDER, "r", Severity::Error, "m");
+    assert!(normalise_commits(vec![nowhere], &commits).is_err());
+}
+
+#[test]
+fn a_scope_of_commits_with_nothing_in_it_has_no_findings() {
+    assert!(normalise_commits(Vec::new(), &HashSet::new()).unwrap().is_empty());
 }
