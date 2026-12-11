@@ -563,3 +563,16 @@ fn a_build_script_output_under_target_does_not_make_the_guard_remove_sources() {
         );
     }
 }
+
+#[test]
+fn a_clippy_run_does_not_print_a_count_of_files_it_does_not_know() {
+    let root = repo("count-unknown");
+    let run = lint_with(&root, &[]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let text = format!("{}{}", run.stdout, run.stderr);
+    assert!(!text.contains("0 files checked"), "{run:?}");
+    assert!(!text.contains("files checked"), "{run:?}");
+    // The JSON document keeps its field, with the value it has when the count is not known.
+    let json = lint(&root);
+    assert_eq!(document(&json)["summary"]["files_checked"], 0, "{json:?}");
+}
