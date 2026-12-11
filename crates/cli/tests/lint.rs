@@ -161,6 +161,11 @@ impl Repo {
             .env("NO_COLOR", "1")
             .env_remove("FORCE_COLOR")
             .env_remove("CLICOLOR_FORCE");
+        // The copy lives under the clone, so git would find the clone's repository above a folder
+        // that holds no repository of its own.
+        if let Some(parent) = self.root.parent() {
+            command.env("GIT_CEILING_DIRECTORIES", parent);
+        }
         command
     }
 
@@ -329,7 +334,7 @@ fn a_finding_on_a_file_git_ignores_is_dropped_and_outside_git_nothing_is_dropped
 #[test]
 fn a_link_leaving_the_root_gets_no_excerpt() {
     for provider in PROVIDERS {
-        let repo = Repo::new("link", "findings", provider);
+        let repo = Repo::outside_git("link", "findings", provider);
         let outside = repo.root.with_extension("outside.txt");
         fs::write(
             &outside,
