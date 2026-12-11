@@ -12,6 +12,7 @@ name = "codebase"
 path = "src/main.rs"
 
 [dependencies]
+codebase-conventional.workspace = true
 codebase-core.workspace = true
 thiserror.workspace = true
 

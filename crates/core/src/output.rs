@@ -39,6 +39,9 @@
 //!   `failure-note`. Other `reason`s are no finding. It gives no number of files checked.
 //!
 //! Whatever the dialect, a finding's provider is the adapter's, not a name the output claims.
+//!
+//! A dialect whose output is not a list of findings in files has a module of its own, with its own
+//! types: `commitlint-json` ([`commitlint`]), commitlint's report on a commit message.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -49,6 +52,8 @@ use serde::Deserialize;
 use crate::adapter::OutputFormat;
 use crate::diagnostics::sarif::from_sarif;
 use crate::diagnostics::{Diagnostic, Fix, Location, Region, Severity};
+
+pub mod commitlint;
 
 /// How the provider's process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
