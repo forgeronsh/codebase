@@ -3,9 +3,7 @@ _commit: v0.5.2
 _src_path: gh:forgeronsh/template
 description: Run the tasks of any repository with one command
 license: Apache-2.0
-linear_team: CB
-linear_workspace: forgeronsh
-method: nanofactory
+method: none
 owner: forgeronsh
 preset: rust
 project_name: codebase

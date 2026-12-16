@@ -1,15 +1,4 @@
 {
-  "extraKnownMarketplaces": {
-    "nanofactory": {
-      "source": {
-        "source": "github",
-        "repo": "forgeronsh/nanofactory"
-      }
-    }
-  },
-  "enabledPlugins": {
-    "nanofactory@nanofactory": true
-  },
   "hooks": {
     "SessionStart": [
       {
