@@ -14,7 +14,7 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 ## Where things are
 
 - `crates/` the Cargo workspace (see Rust below).
-- `docs/`, once there is something to put in it: user documentation only, what ships with the product, so that the README stays short. Every record of the work (research, decisions, plans, product, architecture) is a Linear document of team `CB`, never a file here.
+- `docs/`, once there is something to put in it: user documentation only, what ships with the product, so that the README stays short. Every record of the work (research, decisions, plans, product, architecture, missions) lives outside this repository, in the project's shared folder: never a file here.
 - `.prototools` the pinned versions of the tools (proto); `scripts/setup` installs them and the git hooks.
 - `scripts/lint`, `scripts/test`, `scripts/build` the steps of the CI; `scripts/check` runs them all; `scripts/banner.py` redraws `assets/banner.svg` and `assets/banner.png`.
 - `.copier-answers.yml` the answers this repository was made from (`forgeronsh/template`, Copier). `copier update` brings the template's later versions; never edit the file by hand (skill `template`).
@@ -27,11 +27,3 @@ Run `./scripts/check` before every commit: the CI runs the same script, and the 
 - An intention never depends on another intention: what two share moves down to `crates/runtime`, or to `crates/core` when it does no I/O. One crate depends on another through `[workspace.dependencies]` (`path`).
 - Libraries use thiserror, binaries anyhow.
 - `cargo fmt` what you touched; `scripts/lint` runs `cargo fmt --check` and `cargo clippy -- -D warnings`, and `cargo deny check` (advisories, licences, sources) when cargo-deny is installed.
-
-## Work method: Nanofactory
-
-The work of this repository lives in Linear with the Nanofactory method, from the Claude Code plugin `nanofactory@nanofactory` (`forgeronsh/nanofactory`).
-
-- Linear: workspace `forgeronsh`, team `CB`.
-- Git holds only code: every record of the work (research, reports, decisions, plans, product, architecture) is a Linear document or issue of the team, never a file in this repository.
-- Use the plugin's skills: `nf-run` to work a ticket, `nf-next`, `nf-plan`, `nf-decide`, `nf-bench`, `nf-review`, `nf-orchestrate`, `nf-audit`, `nf-setup`. Without the plugin, read `plugin/reference/METHOD.md` of `forgeronsh/nanofactory` before any work.
